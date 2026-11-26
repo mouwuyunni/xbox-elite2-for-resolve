@@ -1,1 +1,119 @@
-//! Phase 1: IPC commands defined in docs/SPEC.md.
+use std::sync::Arc;
+use tauri::{AppHandle, State};
+
+use crate::{
+    backend::{backend_when_ready, Backend, BackendSlot},
+    resolve::relaunch_elevated,
+    state::{
+        profile::{default_profile, AppProfile},
+        runtime::RuntimeState,
+    },
+};
+
+type BackendState<'a> = State<'a, BackendSlot>;
+
+async fn with_backend<T: Send + 'static>(
+    backend: BackendState<'_>,
+    job: impl FnOnce(&Backend) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let slot = Arc::clone(&backend);
+    tauri::async_runtime::spawn_blocking(move || job(backend_when_ready(&slot)?))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn get_runtime_state(backend: BackendState<'_>) -> Result<RuntimeState, String> {
+    with_backend(backend, |backend| {
+        backend.call(|engine| engine.runtime_state())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_profile(backend: BackendState<'_>) -> Result<AppProfile, String> {
+    with_backend(backend, |backend| backend.call(|engine| engine.profile())).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_profile(
+    backend: BackendState<'_>,
+    profile: AppProfile,
+) -> Result<(), String> {
+    with_backend(backend, move |backend| backend.save_profile(profile)).await
+}
+
+#[tauri::command]
+pub(crate) async fn reset_default_profile(backend: BackendState<'_>) -> Result<AppProfile, String> {
+    with_backend(backend, |backend| {
+        let profile = default_profile();
+        backend.save_profile(profile.clone())?;
+        Ok(profile)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn set_suspended(
+    backend: BackendState<'_>,
+    suspended: bool,
+) -> Result<(), String> {
+    with_backend(backend, move |backend| {
+        backend.call(move |engine| {
+            engine.set_suspended(suspended);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn start_coord_pick(
+    backend: BackendState<'_>,
+    target_id: String,
+    label: String,
+) -> Result<(), String> {
+    with_backend(backend, move |backend| {
+        backend.call(move |engine| engine.start_coord_pick(target_id, label))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_coord_pick(backend: BackendState<'_>) -> Result<(), String> {
+    with_backend(backend, |backend| {
+        backend.call(|engine| engine.cancel_coord_pick())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn set_telemetry_enabled(
+    backend: BackendState<'_>,
+    enabled: bool,
+) -> Result<(), String> {
+    with_backend(backend, move |backend| {
+        backend.call(move |engine| engine.set_telemetry_enabled(enabled))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn restart_as_admin(
+    app: AppHandle,
+    backend: BackendState<'_>,
+) -> Result<(), String> {
+    with_backend(backend, move |backend| {
+        let was_suspended = backend.call(|engine| engine.set_suspended(true))?;
+        match relaunch_elevated() {
+            Ok(()) => {
+                app.exit(0);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = backend.call(move |engine| engine.set_suspended(was_suspended));
+                Err(error)
+            }
+        }
+    })
+    .await
+}

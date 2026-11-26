@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -384,15 +383,6 @@ impl ProfileStore {
         }
     }
 
-    pub(crate) fn for_current_user(app_identifier: &str) -> io::Result<Self> {
-        let app_data = env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is unavailable"))?;
-        Ok(Self::in_app_data(
-            PathBuf::from(app_data).join(app_identifier),
-        ))
-    }
-
     pub(crate) fn load(&self) -> io::Result<AppProfile> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
@@ -734,7 +724,7 @@ mod tests {
 
     #[test]
     fn store_recovers_corruption_and_replaces_the_profile_on_save() {
-        let dir = env::temp_dir().join(format!("elite2-profile-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("elite2-profile-test-{}", std::process::id()));
         let store = ProfileStore::in_app_data(&dir);
         let default = default_profile();
         assert_eq!(store.load().unwrap(), default);

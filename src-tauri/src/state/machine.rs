@@ -28,6 +28,7 @@ pub(crate) enum SafetyReason {
     Panic,
     Calibration,
     UipiMismatch,
+    ProfileChanged,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,10 +149,34 @@ impl Machine {
             active_layer_id: layer.map(|layer| layer.layer_id.clone()),
             active_layer_label: layer.map(|layer| layer.layer_label.clone()),
             active_hints: self.active_hints(),
-            cursor_lock_owner: self
-                .drag_lock
-                .map_or(CursorLockOwner::None, |lock| lock.owner),
+            cursor_lock_owner: self.cursor_lock_owner(),
         }
+    }
+
+    pub(crate) fn cursor_lock_owner(&self) -> CursorLockOwner {
+        self.drag_lock
+            .map_or(CursorLockOwner::None, |lock| lock.owner)
+    }
+
+    pub(crate) fn profile(&self) -> &AppProfile {
+        &self.profile
+    }
+
+    pub(crate) fn suspended(&self) -> bool {
+        self.suspended
+    }
+
+    pub(crate) fn has_pending_bindings(&self) -> bool {
+        self.triggers.has_pending_bindings()
+    }
+
+    pub(crate) fn replace_profile(&mut self, profile: AppProfile) -> Vec<Action> {
+        let actions = self.interrupt(SafetyReason::ProfileChanged);
+        self.profile = profile;
+        self.left = Selection::default();
+        self.right = Selection::default();
+        self.displayed_stick = StickBinding::Left;
+        actions
     }
 
     pub(crate) fn set_focus(&mut self, focused: bool) -> Vec<Action> {
@@ -206,6 +231,7 @@ impl Machine {
         self.interrupt(SafetyReason::EmergencyStop)
     }
 
+    #[cfg(test)]
     pub(crate) fn panic_release(&mut self) -> Vec<Action> {
         self.suspended = true;
         self.interrupt(SafetyReason::Panic)

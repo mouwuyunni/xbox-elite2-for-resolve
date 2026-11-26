@@ -63,6 +63,10 @@ pub(super) struct TriggerEngine {
 }
 
 impl TriggerEngine {
+    pub(super) fn has_pending_bindings(&self) -> bool {
+        !self.presses.is_empty() || !self.pending_taps.is_empty()
+    }
+
     pub(super) fn active_layer(&self) -> Option<&HoldLayerConfig> {
         self.layers.last().map(|layer| &layer.config)
     }

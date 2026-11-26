@@ -1,0 +1,735 @@
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Mutex, OnceLock,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter};
+
+use crate::{
+    input::{
+        curve::{curved_velocity, displacement, normalize_deadzone, SnapbackFilter, Vector},
+        xinput::{ControllerEdges, ControllerSample, PollClock, WakeEvent, XInput, POLL_INTERVAL},
+    },
+    output::win32::{DragRequest, Executor, InputSafety, OutputError},
+    resolve::{FocusTracker, ForegroundChanges, PhysicalInput, Target},
+    state::{
+        machine::{Action, Machine, SafetyReason},
+        profile::{AppProfile, ProfileStore},
+        runtime::{CursorLockOwner, RuntimeState, TelemetryFrame},
+    },
+    windows_ui::{show_main, OverlayWindows},
+};
+
+type Job = Box<dyn FnOnce(&mut Engine) + Send>;
+pub(crate) type BackendSlot = Arc<OnceLock<Result<Backend, String>>>;
+
+pub(crate) fn backend_when_ready(slot: &BackendSlot) -> Result<&Backend, String> {
+    slot.wait().as_ref().map_err(Clone::clone)
+}
+const OWNERS: [CursorLockOwner; 3] = [
+    CursorLockOwner::LeftStick,
+    CursorLockOwner::RightStick,
+    CursorLockOwner::Trigger,
+];
+const TELEMETRY_PERIOD: Duration = Duration::from_nanos(33_333_334);
+const WORKER_STOPPED: &str = "映射线程已停止";
+
+pub(crate) struct Backend {
+    jobs: mpsc::Sender<Job>,
+    wake: Arc<WakeEvent>,
+    safety: Arc<InputSafety>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    store: ProfileStore,
+    profile_write: Mutex<()>,
+}
+
+impl Backend {
+    pub(crate) fn start(
+        app: AppHandle,
+        overlays: OverlayWindows,
+        store: ProfileStore,
+    ) -> Result<Self, String> {
+        let profile = store.load().map_err(|error| error.to_string())?;
+        let machine = Machine::new(profile).map_err(|error| error.to_string())?;
+        let wake = Arc::new(WakeEvent::new().map_err(|error| error.to_string())?);
+        let safety = Arc::new(InputSafety::default());
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (ready, startup) = mpsc::sync_channel(0);
+        let worker_safety = Arc::clone(&safety);
+        let worker_wake = Arc::clone(&wake);
+        let worker = thread::Builder::new()
+            .name("resolve-controller".into())
+            .spawn(move || {
+                let started = (|| -> windows::core::Result<_> {
+                    Ok((
+                        PollClock::new()?,
+                        PhysicalInput::new()?,
+                        FocusTracker::new()?,
+                    ))
+                })();
+                let (clock, physical, focus) = match started {
+                    Ok(resources) => resources,
+                    Err(error) => {
+                        let _ = ready.send(Err(error.to_string()));
+                        return;
+                    }
+                };
+                let mut engine =
+                    Engine::new(app, machine, focus, Arc::clone(&worker_safety), overlays);
+                if ready.send(Ok(())).is_err() {
+                    return;
+                }
+                if let Err(error) = engine.run(&clock, &physical, &worker_wake, &inbox) {
+                    worker_safety.shutdown();
+                    engine.alert("worker_failed", &error.to_string());
+                }
+                if worker_safety.releases_pending() {
+                    worker_safety.release_all();
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = startup
+            .recv()
+            .unwrap_or_else(|_| Err(WORKER_STOPPED.into()))
+        {
+            let _ = worker.join();
+            return Err(error);
+        }
+        Ok(Self {
+            jobs,
+            wake,
+            safety,
+            worker: Mutex::new(Some(worker)),
+            store,
+            profile_write: Mutex::new(()),
+        })
+    }
+
+    pub(crate) fn call<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Engine) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        if self.safety.stopped() {
+            return Err(WORKER_STOPPED.into());
+        }
+        let (reply, response) = mpsc::sync_channel(1);
+        self.jobs
+            .send(Box::new(move |engine| {
+                let result = job(engine);
+                engine.publish_state();
+                let _ = reply.send(result);
+            }))
+            .map_err(|_| WORKER_STOPPED.to_string())?;
+        self.wake.signal();
+        response.recv().map_err(|_| WORKER_STOPPED.into())
+    }
+
+    pub(crate) fn save_profile(&self, profile: AppProfile) -> Result<(), String> {
+        let _write = self
+            .profile_write
+            .lock()
+            .map_err(|error| error.to_string())?;
+        self.store
+            .save(&profile)
+            .map_err(|error| error.to_string())?;
+        self.call(move |engine| {
+            let actions = engine.machine.replace_profile(profile);
+            engine.dispatch(actions);
+        })
+    }
+
+    pub(crate) fn install_panic_hook(&self, app: &AppHandle) {
+        let safety = Arc::downgrade(&self.safety);
+        let wake = Arc::downgrade(&self.wake);
+        let app = app.clone();
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(safety) = safety.upgrade() {
+                let released = safety.shutdown();
+                if let Some(wake) = wake.upgrade() {
+                    wake.signal();
+                }
+                let (code, message) = reason_message(SafetyReason::Panic);
+                enqueue_alert(&app, code, message, released);
+            }
+            previous(info);
+        }));
+    }
+
+    pub(crate) fn stop(&self, app: &AppHandle) {
+        let mut worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(worker) = worker.take() else { return };
+        let released = self.safety.shutdown();
+        self.wake.signal();
+        let _ = worker.join();
+        let _ = app.emit(
+            "watchdog_alert",
+            WatchdogAlert {
+                code: "app_exit".into(),
+                message: release_message(
+                    "应用退出，已执行输入释放",
+                    released || !self.safety.releases_pending(),
+                ),
+            },
+        );
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct WatchdogAlert {
+    code: String,
+    message: String,
+}
+
+fn enqueue_alert(app: &AppHandle, code: &str, message: &str, released: bool) {
+    post(
+        app,
+        "watchdog_alert",
+        WatchdogAlert {
+            code: code.into(),
+            message: release_message(message, released),
+        },
+    );
+}
+
+fn release_message(message: &str, released: bool) -> String {
+    if released {
+        message.into()
+    } else {
+        format!("{message}。Windows 拒绝了部分释放事件")
+    }
+}
+
+// Wry may block a cross-thread eval while the UI is busy. Schedule emits on the UI thread.
+fn post<T: serde::Serialize + Clone + Send + 'static>(
+    app: &AppHandle,
+    event: &'static str,
+    payload: T,
+) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = handle.emit(event, payload);
+    });
+}
+
+#[derive(Default)]
+struct Axis {
+    filter: SnapbackFilter,
+    needs_neutral: bool,
+    centered_at: Option<u64>,
+}
+
+impl Axis {
+    fn rearm(&mut self) {
+        self.needs_neutral = true;
+        self.centered_at = None;
+    }
+
+    fn accept(&mut self, neutral: bool) -> bool {
+        if neutral {
+            self.needs_neutral = false;
+        }
+        !self.needs_neutral
+    }
+}
+
+pub(crate) struct Engine {
+    app: AppHandle,
+    machine: Machine,
+    xinput: XInput,
+    edges: ControllerEdges,
+    connected: bool,
+    focus: FocusTracker,
+    target: Option<Target>,
+    safety: Arc<InputSafety>,
+    executor: Executor,
+    overlays: OverlayWindows,
+    axes: [Axis; 3],
+    was_virtual: bool,
+    moving: bool,
+    last_state: Option<RuntimeState>,
+    latest_telemetry: TelemetryFrame,
+    next_telemetry: Option<Instant>,
+    telemetry_generation: Arc<AtomicU64>,
+}
+
+impl Engine {
+    fn new(
+        app: AppHandle,
+        machine: Machine,
+        focus: FocusTracker,
+        safety: Arc<InputSafety>,
+        overlays: OverlayWindows,
+    ) -> Self {
+        Self {
+            app,
+            machine,
+            focus,
+            overlays,
+            xinput: XInput::default(),
+            edges: ControllerEdges::default(),
+            connected: false,
+            target: None,
+            executor: Executor::new(Arc::clone(&safety)),
+            safety,
+            axes: Default::default(),
+            was_virtual: false,
+            moving: false,
+            last_state: None,
+            latest_telemetry: frame(ControllerSample::default(), Vector::ZERO),
+            next_telemetry: None,
+            telemetry_generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn run(
+        &mut self,
+        clock: &PollClock,
+        physical: &PhysicalInput,
+        wake: &WakeEvent,
+        inbox: &mpsc::Receiver<Job>,
+    ) -> windows::core::Result<()> {
+        let started = Instant::now();
+        let mut next_poll = started;
+        let mut last_ms = 0;
+        while !self.safety.stopped() {
+            let now = Instant::now();
+            let now_ms = now.duration_since(started).as_millis() as u64;
+            let input = physical.drain();
+            self.update_foreground(now_ms, input.foreground);
+            let manual_pointer =
+                self.target.is_some() && (input.moved || input.left_click.is_some());
+            if self.safety.releases_pending() {
+                self.safety.release_all();
+            }
+            if self.machine.calibration_target().is_some() {
+                if input.escape {
+                    self.machine.cancel_calibration();
+                } else if let Some(point) = input.left_click {
+                    if let Some(rect) = self.target.and_then(Target::client_rect) {
+                        if let Some(relative) = rect.relative_point(point) {
+                            if let Some(action) =
+                                self.machine
+                                    .pick_coordinate(relative, rect.width, rect.height)
+                            {
+                                self.dispatch(vec![action]);
+                            }
+                        }
+                    }
+                }
+            } else if manual_pointer {
+                if self.moving
+                    || self.executor.has_activity()
+                    || self.machine.has_pending_bindings()
+                {
+                    let actions = self.machine.physical_mouse_moved();
+                    self.dispatch(actions);
+                } else {
+                    self.reset_axes();
+                }
+            }
+
+            for _ in 0..16 {
+                match inbox.try_recv() {
+                    Ok(job) if !self.safety.stopped() => job(self),
+                    Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+
+            let actions = self.machine.tick(now_ms);
+            self.dispatch(actions);
+            if now >= next_poll {
+                let sample = self.xinput.poll(now_ms);
+                let motion = self.update_controller(
+                    sample,
+                    now_ms,
+                    (now_ms - last_ms).min(12),
+                    manual_pointer,
+                );
+                self.latest_telemetry = frame(sample.unwrap_or_default(), motion);
+                last_ms = now_ms;
+                next_poll += POLL_INTERVAL;
+                if next_poll <= now {
+                    next_poll = now + POLL_INTERVAL;
+                }
+            }
+            let result = self.executor.advance(self.target);
+            self.handle_output(result);
+            self.publish_state();
+            self.overlays.follow_cursor();
+            self.publish_telemetry();
+
+            let deadline = self
+                .executor
+                .deadline()
+                .into_iter()
+                .chain(self.next_telemetry)
+                .fold(next_poll, Instant::min);
+            clock.wait(wake, deadline.saturating_duration_since(Instant::now()))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn runtime_state(&self) -> RuntimeState {
+        self.machine.runtime_state()
+    }
+
+    pub(crate) fn profile(&self) -> AppProfile {
+        self.machine.profile().clone()
+    }
+
+    pub(crate) fn set_suspended(&mut self, value: bool) -> bool {
+        let previous = self.machine.suspended();
+        let actions = self.machine.set_suspended(value);
+        self.dispatch(actions);
+        previous
+    }
+
+    pub(crate) fn toggle_suspended(&mut self) {
+        self.set_suspended(!self.machine.suspended());
+    }
+
+    pub(crate) fn start_coord_pick(&mut self, id: String, label: String) {
+        let actions = self.machine.start_calibration(id, label);
+        self.dispatch(actions);
+    }
+
+    pub(crate) fn cancel_coord_pick(&mut self) {
+        self.machine.cancel_calibration();
+    }
+
+    pub(crate) fn set_telemetry_enabled(&mut self, enabled: bool) {
+        if enabled != self.next_telemetry.is_some() {
+            self.telemetry_generation.fetch_add(1, Ordering::SeqCst);
+            self.next_telemetry = enabled.then(Instant::now);
+        }
+    }
+
+    fn publish_telemetry(&mut self) {
+        let now = Instant::now();
+        if self.next_telemetry.is_none_or(|due| now < due) {
+            return;
+        }
+        self.next_telemetry = Some(now + TELEMETRY_PERIOD);
+        let generation = Arc::clone(&self.telemetry_generation);
+        let epoch = generation.load(Ordering::SeqCst);
+        let app = self.app.clone();
+        let payload = self.latest_telemetry;
+        let _ = self.app.run_on_main_thread(move || {
+            if generation.load(Ordering::SeqCst) == epoch {
+                let _ = app.emit("telemetry_frame", payload);
+            }
+        });
+    }
+
+    fn publish_state(&mut self) {
+        let state = self.machine.runtime_state();
+        if self.last_state.as_ref() != Some(&state) {
+            self.overlays.sync(&state);
+            post(&self.app, "state_changed", state.clone());
+            self.last_state = Some(state);
+        }
+    }
+
+    fn update_foreground(&mut self, now_ms: u64, changes: ForegroundChanges) {
+        let previous = self.target;
+        let (target, mismatch) = self.focus.refresh(now_ms);
+        if let Some(previous) = previous {
+            if target.is_none_or(|new| new.pid != previous.pid)
+                || changes.left_process(previous.pid)
+            {
+                self.target = None;
+                let actions = self.machine.set_focus(false);
+                self.dispatch(actions);
+            } else if target != Some(previous) {
+                // Full-screen Resolve windows can change HWND in the same process.
+                // Keyboard macros continue, but a drag belongs to its original client area.
+                self.target = target;
+                let owner = self.machine.cursor_lock_owner();
+                let actions = self.machine.release_drag(owner);
+                self.dispatch(actions);
+            }
+        }
+        self.target = target;
+        let actions = self.machine.set_uipi_mismatch(mismatch);
+        self.dispatch(actions);
+        let actions = self.machine.set_focus(target.is_some());
+        self.dispatch(actions);
+    }
+
+    fn update_controller(
+        &mut self,
+        sample: Option<ControllerSample>,
+        now_ms: u64,
+        elapsed_ms: u64,
+        manual_pointer: bool,
+    ) -> Vector {
+        let connected = sample.is_some();
+        if connected != self.connected {
+            self.connected = connected;
+            let actions = self.machine.set_connected(connected);
+            self.dispatch(actions);
+            self.reset_axes();
+            if let Some(sample) = sample {
+                self.edges.begin(sample);
+            }
+        }
+        let Some(sample) = sample else {
+            return Vector::ZERO;
+        };
+        for (key, pressed) in self.edges.update(sample) {
+            let actions = self.machine.button(key, pressed, now_ms);
+            self.dispatch(actions);
+        }
+        if manual_pointer || self.safety.releases_pending() {
+            Vector::ZERO
+        } else {
+            self.update_axes(sample, now_ms, elapsed_ms)
+        }
+    }
+
+    fn update_axes(&mut self, sample: ControllerSample, now_ms: u64, elapsed_ms: u64) -> Vector {
+        let virtual_cursor = self.machine.virtual_cursor_enabled();
+        if virtual_cursor != self.was_virtual {
+            self.reset_axes();
+            self.executor.clear_virtual_motion();
+            self.was_virtual = virtual_cursor;
+        }
+        let raw = [
+            sample.left,
+            sample.right,
+            Vector {
+                x: sample.rt - sample.lt,
+                y: 0.0,
+            },
+        ];
+        let mut motion = [Vector::ZERO; 3];
+        for (index, owner) in OWNERS.into_iter().enumerate() {
+            let Some((curve, scale)) = self.machine.axis_settings(owner) else {
+                self.axes[index].rearm();
+                let actions = self.machine.release_drag(owner);
+                self.dispatch(actions);
+                continue;
+            };
+            let axis = &mut self.axes[index];
+            let neutral = if owner == CursorLockOwner::Trigger {
+                sample.lt.max(sample.rt) <= curve.deadzone
+            } else {
+                normalize_deadzone(raw[index], curve.deadzone) == Vector::ZERO
+            };
+            if !axis.accept(neutral) {
+                continue;
+            }
+            let filtered = axis
+                .filter
+                .sample(raw[index], now_ms, curve.snapback_window_ms);
+            let velocity = curved_velocity(filtered.input, &curve, scale);
+            let is_centered = velocity == Vector::ZERO;
+            if is_centered || filtered.end_drag {
+                let centered_at = axis.centered_at.get_or_insert(now_ms);
+                if filtered.end_drag
+                    || now_ms.saturating_sub(*centered_at) >= curve.release_debounce_ms
+                {
+                    let actions = self.machine.release_drag(owner);
+                    self.dispatch(actions);
+                    if filtered.end_drag {
+                        // Snapback itself gates the rebound even if the origin was crossed between samples.
+                        self.axes[index].needs_neutral = false;
+                    }
+                }
+                continue;
+            }
+            axis.centered_at = None;
+            motion[index] = displacement(
+                Vector {
+                    x: velocity.x,
+                    y: -velocity.y,
+                },
+                elapsed_ms,
+            );
+            if !virtual_cursor {
+                let actions = self.machine.request_drag(owner);
+                self.dispatch(actions);
+            }
+        }
+
+        self.moving = motion.iter().any(|delta| *delta != Vector::ZERO);
+        let output = if virtual_cursor {
+            self.target.map_or(Ok(Vector::ZERO), |target| {
+                self.executor.move_virtual(target, motion[0])
+            })
+        } else {
+            let current = self.machine.cursor_lock_owner();
+            owner_index(current).map_or(Ok(Vector::ZERO), |index| {
+                self.executor.move_drag(current, motion[index])
+            })
+        };
+        match output {
+            Ok(output) => output,
+            Err(error) => {
+                self.handle_output(Err(error));
+                Vector::ZERO
+            }
+        }
+    }
+
+    fn reset_axes(&mut self) {
+        for axis in &mut self.axes {
+            axis.rearm();
+            axis.filter.reset();
+        }
+        self.moving = false;
+    }
+
+    fn dispatch(&mut self, actions: Vec<Action>) {
+        let mut actions = actions.into_iter().peekable();
+        let mut interrupted = false;
+        while let Some(action) = actions.next() {
+            let result = match action {
+                Action::ReleaseAllInputs(reason) => {
+                    interrupted = true;
+                    let released = self.executor.interrupt();
+                    self.reset_axes();
+                    let (code, message) = reason_message(reason);
+                    enqueue_alert(&self.app, code, message, released);
+                    Ok(())
+                }
+                Action::Macro(steps) if !interrupted || self.executor.can_restore() => {
+                    self.executor.macro_steps(steps)
+                }
+                Action::Macro(_) => Ok(()),
+                Action::StartDrag {
+                    owner,
+                    anchor,
+                    panel_switch,
+                    horizontal_only,
+                    button,
+                    handshake_delay_ms,
+                } => {
+                    self.executor.enqueue_drag(DragRequest {
+                        owner,
+                        anchor,
+                        panel_switch,
+                        horizontal_only,
+                        button,
+                        handshake_delay_ms,
+                    });
+                    Ok(())
+                }
+                Action::MouseDown(button) => {
+                    self.executor.mouse_button(button, true);
+                    Ok(())
+                }
+                Action::MouseUp(button)
+                    if !matches!(actions.peek(), Some(Action::ResetAxis(_))) =>
+                {
+                    self.executor.mouse_button(button, false);
+                    Ok(())
+                }
+                // Machine pairs drag ups with ResetAxis. Cancel the old handshake and release it
+                // immediately, before a successor is allowed to warp the cursor.
+                Action::MouseUp(_) => Ok(()),
+                Action::ResetAxis(owner) => {
+                    if let Some(index) = owner_index(owner) {
+                        self.axes[index].rearm();
+                    }
+                    self.executor.stop_drag(owner, self.target, !interrupted)
+                }
+                Action::OpenMainWindow => {
+                    let app = self.app.clone();
+                    let _ = self.app.run_on_main_thread(move || show_main(&app));
+                    Ok(())
+                }
+                Action::CoordPicked(pick) => {
+                    post(&self.app, "coord_picked", pick);
+                    Ok(())
+                }
+            };
+            if result.is_err() {
+                self.handle_output(result);
+                break;
+            }
+        }
+    }
+
+    fn handle_output(&mut self, result: Result<(), OutputError>) {
+        match result {
+            Ok(()) => {}
+            Err(OutputError::FocusChanged) => {
+                self.target = None;
+                let actions = self.machine.set_focus(false);
+                self.dispatch(actions);
+            }
+            Err(OutputError::Stopped) => {
+                self.executor.discard();
+            }
+            Err(OutputError::Failed(message)) => {
+                let released = self.executor.interrupt();
+                self.reset_axes();
+                // Drop the state machine's inverse macros because output failed partway through.
+                self.machine.emergency_stop();
+                enqueue_alert(&self.app, "output_failed", &message, released);
+            }
+        }
+    }
+
+    fn alert(&self, code: &str, message: &str) {
+        enqueue_alert(&self.app, code, message, !self.safety.releases_pending());
+    }
+}
+
+fn owner_index(owner: CursorLockOwner) -> Option<usize> {
+    OWNERS.iter().position(|&current| current == owner)
+}
+
+fn frame(sample: ControllerSample, motion: Vector) -> TelemetryFrame {
+    TelemetryFrame {
+        raw_lx: sample.left.x,
+        raw_ly: sample.left.y,
+        raw_rx: sample.right.x,
+        raw_ry: sample.right.y,
+        raw_lt: sample.lt,
+        raw_rt: sample.rt,
+        out_dx: motion.x,
+        out_dy: motion.y,
+    }
+}
+
+fn reason_message(reason: SafetyReason) -> (&'static str, &'static str) {
+    match reason {
+        SafetyReason::FocusLost => ("focus_lost", "达芬奇失焦，已执行输入释放"),
+        SafetyReason::ControllerDisconnected => {
+            ("controller_disconnected", "手柄断开，已执行输入释放")
+        }
+        SafetyReason::PhysicalMouse => ("physical_mouse", "物理鼠标接管，已执行输入释放"),
+        SafetyReason::Suspended => ("suspended", "映射已挂起，已执行输入释放"),
+        SafetyReason::EmergencyStop => ("emergency_stop", "映射急停，已执行输入释放"),
+        SafetyReason::Panic => ("panic", "映射发生异常，已执行输入释放"),
+        SafetyReason::Calibration => ("calibration", "进入标定，已执行输入释放"),
+        SafetyReason::UipiMismatch => ("uipi_mismatch", "达芬奇权限高于本工具，已执行输入释放"),
+        SafetyReason::ProfileChanged => ("profile_changed", "配置已切换，已执行输入释放"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preempted_axis_cannot_steal_back_the_lock_until_it_returns_to_neutral() {
+        let mut axis = Axis::default();
+        assert!(axis.accept(false));
+        axis.rearm();
+        assert!(!axis.accept(false));
+        assert!(!axis.accept(false));
+        assert!(axis.accept(true));
+        assert!(axis.accept(false));
+    }
+}
