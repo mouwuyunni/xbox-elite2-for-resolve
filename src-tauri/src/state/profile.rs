@@ -1,0 +1,757 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const PROFILE_VERSION: u32 = 1;
+const DEFAULT_HOLD_MS: u64 = 220;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum MouseButton {
+    Left,
+    Middle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RelativePoint {
+    pub rel_x: f64,
+    pub rel_y: f64,
+}
+
+impl RelativePoint {
+    pub(crate) fn is_valid(self) -> bool {
+        (0.0..=1.0).contains(&self.rel_x) && (0.0..=1.0).contains(&self.rel_y)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AnchorKind {
+    #[serde(rename = "drag_2d")]
+    Drag2d,
+    #[serde(rename = "drag_1d")]
+    Drag1d,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AnchorSlot {
+    pub id: String,
+    pub label: String,
+    pub kind: AnchorKind,
+    pub button: MouseButton,
+    pub pos: RelativePoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibrated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_pos: Option<RelativePoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_pos: Option<RelativePoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_switch_pos: Option<RelativePoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity_scale: Option<f64>,
+}
+
+impl AnchorSlot {
+    pub(crate) fn is_calibrated(&self) -> bool {
+        self.calibrated.unwrap_or(true)
+    }
+
+    fn is_valid(&self) -> bool {
+        !self.id.trim().is_empty()
+            && self.pos.is_valid()
+            && self.secondary_pos.is_none_or(RelativePoint::is_valid)
+            && self.reset_pos.is_none_or(RelativePoint::is_valid)
+            && self.panel_switch_pos.is_none_or(RelativePoint::is_valid)
+            && valid_scale(self.sensitivity_scale)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum StickBinding {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SlotPage {
+    pub id: String,
+    pub name: String,
+    pub stick_binding: StickBinding,
+    pub slots: Vec<AnchorSlot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InternalCommand {
+    ToggleCursorMode,
+    PrevLeftSlot,
+    NextLeftSlot,
+    PrevRightSlot,
+    NextRightSlot,
+    PrevSlotPage,
+    NextSlotPage,
+    ResetActiveSlot,
+    ToggleSuspend,
+    OpenMainWindow,
+    MouseLeftHold,
+    MouseMiddleClick,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum MacroStep {
+    KeyChord {
+        keys: Vec<String>,
+    },
+    Wait {
+        ms: u64,
+    },
+    ClickPoint {
+        pos: RelativePoint,
+        button: MouseButton,
+    },
+    Scroll {
+        delta: i32,
+    },
+    Internal {
+        command: InternalCommand,
+    },
+}
+
+impl MacroStep {
+    pub(crate) fn is_global(&self) -> bool {
+        matches!(
+            self,
+            Self::Internal {
+                command: InternalCommand::ToggleSuspend | InternalCommand::OpenMainWindow
+            }
+        )
+    }
+
+    fn is_valid(&self) -> bool {
+        match self {
+            Self::KeyChord { keys } => {
+                !keys.is_empty() && keys.iter().all(|key| !key.trim().is_empty())
+            }
+            Self::ClickPoint { pos, .. } => pos.is_valid(),
+            _ => true,
+        }
+    }
+}
+
+pub(crate) type Bindings = BTreeMap<String, TriggerConfig>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum TriggerConfig {
+    Instant {
+        action: Vec<MacroStep>,
+    },
+    #[serde(rename = "tap_hold")]
+    TapHold {
+        hold_ms: u64,
+        on_tap: Vec<MacroStep>,
+        on_hold: Vec<MacroStep>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_double_tap: Option<Vec<MacroStep>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_hold_layer: Option<Box<HoldLayerTrigger>>,
+    },
+    #[serde(rename = "momentary_toggle")]
+    MomentaryToggle {
+        on_press: Vec<MacroStep>,
+        on_release: Vec<MacroStep>,
+    },
+    #[serde(rename = "hold_layer")]
+    HoldLayer(HoldLayerConfig),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(crate) enum HoldLayerTrigger {
+    #[serde(rename = "hold_layer")]
+    HoldLayer(HoldLayerConfig),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HoldLayerConfig {
+    pub layer_id: String,
+    pub layer_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_axes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_enter: Option<Vec<MacroStep>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_exit: Option<Vec<MacroStep>>,
+    pub overrides: Bindings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cursor_overrides: Bindings,
+}
+
+impl TriggerConfig {
+    pub(crate) fn is_global(&self) -> bool {
+        match self {
+            Self::Instant { action } => {
+                !action.is_empty() && action.iter().all(MacroStep::is_global)
+            }
+            Self::TapHold {
+                on_tap,
+                on_hold,
+                on_double_tap,
+                on_hold_layer,
+                ..
+            } => {
+                on_hold_layer.is_none()
+                    && on_tap
+                        .iter()
+                        .chain(on_hold)
+                        .chain(on_double_tap.iter().flatten())
+                        .all(MacroStep::is_global)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        fn valid_steps(steps: &[MacroStep]) -> bool {
+            steps.iter().all(MacroStep::is_valid)
+        }
+        match self {
+            Self::Instant { action } => valid_steps(action),
+            Self::TapHold {
+                hold_ms,
+                on_tap,
+                on_hold,
+                on_double_tap,
+                on_hold_layer,
+            } => {
+                *hold_ms > 0
+                    && valid_steps(on_tap)
+                    && valid_steps(on_hold)
+                    && on_double_tap.as_deref().is_none_or(valid_steps)
+                    && on_hold_layer
+                        .as_deref()
+                        .is_none_or(|HoldLayerTrigger::HoldLayer(layer)| layer.is_valid())
+            }
+            Self::MomentaryToggle {
+                on_press,
+                on_release,
+            } => valid_steps(on_press) && valid_steps(on_release),
+            Self::HoldLayer(layer) => layer.is_valid(),
+        }
+    }
+}
+
+impl HoldLayerConfig {
+    fn is_valid(&self) -> bool {
+        !self.layer_id.trim().is_empty()
+            && valid_scale(self.sensitivity_scale)
+            && self
+                .on_enter
+                .iter()
+                .chain(&self.on_exit)
+                .flatten()
+                .all(MacroStep::is_valid)
+            && valid_bindings(&self.overrides)
+            && valid_bindings(&self.cursor_overrides)
+    }
+}
+
+fn valid_scale(scale: Option<f64>) -> bool {
+    scale.is_none_or(|scale| scale.is_finite() && scale > 0.0)
+}
+
+fn valid_bindings(bindings: &Bindings) -> bool {
+    bindings
+        .iter()
+        .all(|(key, trigger)| !key.trim().is_empty() && trigger.is_valid())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StickCurveConfig {
+    pub deadzone: f64,
+    pub exponent: f64,
+    pub max_speed_px_per_sec: f64,
+    pub release_debounce_ms: u64,
+    pub snapback_window_ms: u64,
+    pub handshake_delay_ms: u64,
+}
+
+impl Default for StickCurveConfig {
+    fn default() -> Self {
+        Self {
+            deadzone: 0.12,
+            exponent: 2.4,
+            max_speed_px_per_sec: 650.0,
+            release_debounce_ms: 80,
+            snapback_window_ms: 45,
+            handshake_delay_ms: 12,
+        }
+    }
+}
+
+impl StickCurveConfig {
+    fn is_valid(self) -> bool {
+        (0.0..=0.4).contains(&self.deadzone)
+            && (1.0..=4.0).contains(&self.exponent)
+            && self.max_speed_px_per_sec.is_finite()
+            && self.max_speed_px_per_sec > 0.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AppProfile {
+    pub version: u32,
+    pub active_layout_id: String,
+    pub left_stick_curve: StickCurveConfig,
+    pub right_stick_curve: StickCurveConfig,
+    pub trigger_curve: StickCurveConfig,
+    pub cursor_curve: StickCurveConfig,
+    pub pages: Vec<SlotPage>,
+    pub bindings: Bindings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cursor_overrides: Bindings,
+}
+
+impl AppProfile {
+    pub(crate) fn validate(&self) -> io::Result<()> {
+        let invalid = |field| io::Error::new(io::ErrorKind::InvalidData, field);
+        if self.version != PROFILE_VERSION || self.active_layout_id.trim().is_empty() {
+            return Err(invalid("unsupported profile version or missing layout ID"));
+        }
+        if ![
+            self.left_stick_curve,
+            self.right_stick_curve,
+            self.trigger_curve,
+            self.cursor_curve,
+        ]
+        .into_iter()
+        .all(StickCurveConfig::is_valid)
+        {
+            return Err(invalid("invalid curve settings"));
+        }
+        let mut page_ids = BTreeSet::new();
+        let mut slot_ids = BTreeSet::new();
+        for page in &self.pages {
+            if page.id.trim().is_empty() || !page_ids.insert(&page.id) {
+                return Err(invalid("missing or duplicate slot page ID"));
+            }
+            for slot in &page.slots {
+                if !slot.is_valid() || !slot_ids.insert(&slot.id) {
+                    return Err(invalid("invalid anchor slot or duplicate slot ID"));
+                }
+            }
+        }
+        if !valid_bindings(&self.bindings) || !valid_bindings(&self.cursor_overrides) {
+            return Err(invalid("invalid button binding"));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct ProfileStore {
+    path: PathBuf,
+}
+
+impl ProfileStore {
+    pub(crate) fn in_app_data(app_data_dir: impl AsRef<Path>) -> Self {
+        Self {
+            path: app_data_dir.as_ref().join("profile.json"),
+        }
+    }
+
+    pub(crate) fn for_current_user(app_identifier: &str) -> io::Result<Self> {
+        let app_data = env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is unavailable"))?;
+        Ok(Self::in_app_data(
+            PathBuf::from(app_data).join(app_identifier),
+        ))
+    }
+
+    pub(crate) fn load(&self) -> io::Result<AppProfile> {
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(default_profile()),
+            Err(error) => return Err(error),
+        };
+        Ok(serde_json::from_slice::<AppProfile>(&bytes)
+            .ok()
+            .filter(|profile| profile.validate().is_ok())
+            .unwrap_or_else(default_profile))
+    }
+
+    pub(crate) fn save(&self, profile: &AppProfile) -> io::Result<()> {
+        profile.validate()?;
+        let mut bytes = serde_json::to_vec_pretty(profile).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        let directory = self
+            .path
+            .parent()
+            .expect("profile path has an app data directory");
+        fs::create_dir_all(directory)?;
+
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+        let (temp_path, mut file) = loop {
+            let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+            let temp_path = directory.join(format!("profile.{}.{serial}.tmp", std::process::id()));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)
+            {
+                Ok(file) => break (temp_path, file),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        };
+        let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&temp_path, &self.path));
+        if result.is_err() {
+            let _ = fs::remove_file(temp_path);
+        }
+        result
+    }
+}
+
+fn chord(keys: &[&str]) -> MacroStep {
+    MacroStep::KeyChord {
+        keys: keys.iter().map(|key| (*key).into()).collect(),
+    }
+}
+
+fn instant(action: Vec<MacroStep>) -> TriggerConfig {
+    TriggerConfig::Instant { action }
+}
+
+fn shortcut(keys: &[&str]) -> TriggerConfig {
+    instant(vec![chord(keys)])
+}
+
+fn internal(command: InternalCommand) -> TriggerConfig {
+    instant(vec![MacroStep::Internal { command }])
+}
+
+fn tap_hold(on_tap: Vec<MacroStep>, on_hold: Vec<MacroStep>) -> TriggerConfig {
+    TriggerConfig::TapHold {
+        hold_ms: DEFAULT_HOLD_MS,
+        on_tap,
+        on_hold,
+        on_double_tap: None,
+        on_hold_layer: None,
+    }
+}
+
+fn bindings<const N: usize>(entries: [(&str, TriggerConfig); N]) -> Bindings {
+    entries
+        .into_iter()
+        .map(|(key, trigger)| (key.into(), trigger))
+        .collect()
+}
+
+fn page(
+    id: &str,
+    name: &str,
+    stick_binding: StickBinding,
+    kind: AnchorKind,
+    slots: &[(&str, &str)],
+) -> SlotPage {
+    SlotPage {
+        id: id.into(),
+        name: name.into(),
+        stick_binding,
+        slots: slots
+            .iter()
+            .map(|(id, label)| AnchorSlot {
+                id: (*id).into(),
+                label: (*label).into(),
+                kind,
+                button: MouseButton::Left,
+                pos: RelativePoint {
+                    rel_x: 0.0,
+                    rel_y: 0.0,
+                },
+                calibrated: Some(false),
+                secondary_pos: None,
+                reset_pos: None,
+                panel_switch_pos: None,
+                sensitivity_scale: None,
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn default_profile() -> AppProfile {
+    use InternalCommand::*;
+
+    let precision = HoldLayerConfig {
+        layer_id: "ls_precision".into(),
+        layer_label: "精调 30%".into(),
+        sensitivity_scale: Some(0.30),
+        lock_axes: None,
+        on_enter: None,
+        on_exit: None,
+        overrides: bindings([
+            ("LB", internal(PrevSlotPage)),
+            ("RB", internal(NextSlotPage)),
+            ("RS", shortcut(&["Ctrl", "Home"])),
+            ("DPAD_UP", shortcut(&["Up"])),
+            ("DPAD_DOWN", shortcut(&["Down"])),
+            ("DPAD_LEFT", shortcut(&["Left"])),
+            ("DPAD_RIGHT", shortcut(&["Right"])),
+            ("Y", shortcut(&["Alt", "P"])),
+            ("B", shortcut(&["Ctrl", "Shift", "Z"])),
+            ("X", shortcut(&["Shift", "H"])),
+            ("A", shortcut(&["Ctrl", "Shift", "W"])),
+        ]),
+        cursor_overrides: bindings([("A", internal(MouseMiddleClick))]),
+    };
+
+    let mut inspect_overrides: Bindings = [
+        "LB",
+        "RB",
+        "LS",
+        "RS",
+        "LT",
+        "DPAD_UP",
+        "DPAD_DOWN",
+        "DPAD_LEFT",
+        "DPAD_RIGHT",
+        "A",
+        "B",
+        "X",
+        "Y",
+    ]
+    .into_iter()
+    .map(|key| (key.into(), instant(vec![])))
+    .collect();
+    inspect_overrides.insert(
+        "RT".into(),
+        TriggerConfig::MomentaryToggle {
+            on_press: vec![chord(&["Ctrl", "D"])],
+            on_release: vec![chord(&["Ctrl", "D"])],
+        },
+    );
+    let inspect = HoldLayerTrigger::HoldLayer(HoldLayerConfig {
+        layer_id: "fullscreen_inspect".into(),
+        layer_label: "全屏检视".into(),
+        sensitivity_scale: None,
+        lock_axes: Some(true),
+        on_enter: Some(vec![chord(&["Ctrl", "F"])]),
+        on_exit: Some(vec![chord(&["Ctrl", "F"])]),
+        overrides: inspect_overrides,
+        cursor_overrides: Bindings::new(),
+    });
+    let inspect_binding = |on_tap| TriggerConfig::TapHold {
+        hold_ms: DEFAULT_HOLD_MS,
+        on_tap,
+        on_hold: vec![],
+        on_double_tap: None,
+        on_hold_layer: Some(Box::new(inspect.clone())),
+    };
+    let add_node = chord(&["Alt", "S"]);
+    let add_four_nodes = vec![
+        add_node.clone(),
+        MacroStep::Wait { ms: 40 },
+        add_node.clone(),
+        MacroStep::Wait { ms: 40 },
+        add_node.clone(),
+        MacroStep::Wait { ms: 40 },
+        add_node.clone(),
+    ];
+
+    AppProfile {
+        version: PROFILE_VERSION,
+        active_layout_id: "default".into(),
+        left_stick_curve: StickCurveConfig::default(),
+        right_stick_curve: StickCurveConfig::default(),
+        trigger_curve: StickCurveConfig::default(),
+        cursor_curve: StickCurveConfig::default(),
+        pages: vec![
+            page(
+                "primary_wheels",
+                "一级色轮",
+                StickBinding::Left,
+                AnchorKind::Drag2d,
+                &[
+                    ("primary_lift", "Lift 暗部"),
+                    ("primary_gamma", "Gamma 中灰"),
+                    ("primary_gain", "Gain 亮部"),
+                    ("primary_offset", "Offset 偏移"),
+                ],
+            ),
+            page(
+                "topbar_sliders",
+                "顶栏参数",
+                StickBinding::Left,
+                AnchorKind::Drag1d,
+                &[
+                    ("topbar_contrast", "对比度 Contrast"),
+                    ("topbar_pivot", "轴心 Pivot"),
+                    ("topbar_temp", "色温 Temp"),
+                    ("topbar_tint", "色调 Tint"),
+                    ("topbar_color_boost", "色彩增强 Color Boost"),
+                ],
+            ),
+            page(
+                "hdr_wheels",
+                "HDR 色轮",
+                StickBinding::Right,
+                AnchorKind::Drag2d,
+                &[
+                    ("hdr_black", "Black"),
+                    ("hdr_dark", "Dark"),
+                    ("hdr_shadow", "Shadow"),
+                    ("hdr_light", "Light"),
+                    ("hdr_highlight", "Highlight"),
+                    ("hdr_specular", "Specular"),
+                    ("hdr_global", "Global"),
+                ],
+            ),
+        ],
+        bindings: bindings([
+            ("LB", internal(PrevLeftSlot)),
+            ("RB", internal(NextLeftSlot)),
+            ("LS", TriggerConfig::HoldLayer(precision)),
+            (
+                "RS",
+                tap_hold(vec![chord(&["Ctrl", "D"])], vec![chord(&["Shift", "D"])]),
+            ),
+            ("DPAD_UP", internal(PrevRightSlot)),
+            ("DPAD_DOWN", internal(NextRightSlot)),
+            ("DPAD_LEFT", internal(PrevRightSlot)),
+            ("DPAD_RIGHT", internal(NextRightSlot)),
+            ("Y", tap_hold(vec![add_node], add_four_nodes)),
+            ("B", shortcut(&["Ctrl", "Z"])),
+            ("X", internal(ToggleCursorMode)),
+            ("A", inspect_binding(vec![chord(&["Space"])])),
+            (
+                "VIEW",
+                tap_hold(
+                    vec![],
+                    vec![MacroStep::Internal {
+                        command: ToggleSuspend,
+                    }],
+                ),
+            ),
+            ("MENU", internal(OpenMainWindow)),
+        ]),
+        cursor_overrides: bindings([(
+            "A",
+            inspect_binding(vec![MacroStep::Internal {
+                command: MouseLeftHold,
+            }]),
+        )]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn profile_round_trips_with_exact_wire_names() {
+        let profile = default_profile();
+        profile.validate().unwrap();
+        let value = serde_json::to_value(&profile).unwrap();
+        assert_eq!(value["pages"][0]["slots"][0]["kind"], "drag_2d");
+        assert_eq!(
+            value["pages"][0]["slots"][0]["pos"],
+            json!({"relX": 0.0, "relY": 0.0})
+        );
+        assert_eq!(value["pages"][1]["stickBinding"], "left");
+        assert_eq!(value["leftStickCurve"]["snapbackWindowMs"], 45);
+        assert_eq!(
+            value["bindings"]["X"]["action"][0],
+            json!({"type": "internal", "command": "toggle_cursor_mode"})
+        );
+        let a = &value["bindings"]["A"];
+        assert_eq!(a["type"], "tap_hold");
+        assert_eq!(a["holdMs"], 220);
+        assert_eq!(a["onHoldLayer"]["type"], "hold_layer");
+        assert_eq!(a["onHoldLayer"]["lockAxes"], true);
+        assert_eq!(
+            a["onHoldLayer"]["overrides"]["RT"]["type"],
+            "momentary_toggle"
+        );
+        assert_eq!(
+            a["onHoldLayer"]["onEnter"][0],
+            json!({"type": "keyChord", "keys": ["Ctrl", "F"]})
+        );
+        assert_eq!(
+            serde_json::from_value::<AppProfile>(value).unwrap(),
+            profile
+        );
+    }
+
+    #[test]
+    fn existing_profiles_can_omit_the_new_optional_fields() {
+        let mut value = serde_json::to_value(default_profile()).unwrap();
+        value.as_object_mut().unwrap().remove("cursorOverrides");
+        value["bindings"]["A"]
+            .as_object_mut()
+            .unwrap()
+            .remove("onHoldLayer");
+        value["bindings"]["LS"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cursorOverrides");
+        value["pages"][0]["slots"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("calibrated");
+        let profile: AppProfile = serde_json::from_value(value).unwrap();
+        profile.validate().unwrap();
+        assert!(profile.cursor_overrides.is_empty());
+        assert!(profile.pages[0].slots[0].is_calibrated());
+    }
+
+    #[test]
+    fn store_recovers_corruption_and_replaces_the_profile_on_save() {
+        let dir = env::temp_dir().join(format!("elite2-profile-test-{}", std::process::id()));
+        let store = ProfileStore::in_app_data(&dir);
+        let default = default_profile();
+        assert_eq!(store.load().unwrap(), default);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&store.path, b"{broken").unwrap();
+        assert_eq!(store.load().unwrap(), default);
+        assert_eq!(fs::read(&store.path).unwrap(), b"{broken");
+        let mut custom = default.clone();
+        custom.left_stick_curve.exponent = 3.0;
+        store.save(&custom).unwrap();
+        assert_eq!(store.load().unwrap(), custom);
+        custom.left_stick_curve.deadzone = 0.8;
+        assert!(store.save(&custom).is_err());
+        assert_eq!(store.load().unwrap().left_stick_curve.deadzone, 0.12);
+        fs::write(&store.path, serde_json::to_vec(&custom).unwrap()).unwrap();
+        assert_eq!(store.load().unwrap(), default);
+        fs::remove_file(&store.path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+}

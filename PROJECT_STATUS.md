@@ -1,7 +1,7 @@
 # PROJECT_STATUS.md — 项目进度与交接看板
 
 * **项目名称**：`xbox-elite2-for-resolve`
-* **当前阶段**：`Phase 0 已完成，待进入 Phase 1`
+* **当前阶段**：`Phase 1 · P1-A 已完成，待接入 P1-B 平台适配`
 * **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` v0.1 锁定。
 
 ---
@@ -14,10 +14,12 @@
 - [x] 配置多窗口（`main` / `hud` / `cursor-halo`）与系统托盘清单（`tauri.conf.json`）
 
 ### Phase 1：后端核心调色引擎（Codex 负责 `src-tauri/`）
-- [ ] `input/`：XInput 1.4 250Hz 轮询、死区、指数曲线与 Snapback 回弹滤波
+- [x] `input/curve.rs`：径向死区、指数曲线、满偏速度换算与 Snapback 回弹滤波
+- [ ] `input/`：XInput 1.4 250Hz 轮询、扳机边沿、拖拽回中消抖与重新起手
 - [ ] `resolve/`：`Resolve.exe` 前台检测、Per-Monitor DPI V2、相对客户区坐标换算与 UIPI 权限检查
 - [ ] `output/`：`SendInput` 相对位移拖拽、硬件扫描码组合键与串行宏、滚轮原语、强制 `MOUSEUP` 看门狗
-- [ ] `state/`：单光标互斥锁、4 种触发器（含 `momentary_toggle` 与 `hold_layer` 全屏检视）、默认精英二代配置 JSON
+- [x] `state/`：状态机、单光标抢占锁、4 种触发器、默认精英二代配置及 AppData JSON 持久化
+- [x] P1-A 单测：配置与 IPC payload、曲线和 Snapback、抢占和安全释放、全屏检视层嵌套释放
 - [ ] `commands.rs`：实现 `docs/SPEC.md` 第 5 节全部 Commands、Events 与坐标拾取钩子
 
 ### Phase 2：前端 M3 Expressive UI 与透明浮窗（反重力负责 `src/`）
@@ -42,11 +44,9 @@
 
 ## 下一步交接入口（可直接复制给对应 AI）
 
-### 给 Codex 的首轮指令入口
-> 请先阅读 `AGENTS.md`、`docs/SPEC.md` 和 `PROJECT_STATUS.md`。当前进入 Phase 0 & Phase 1：
-> 1. 协助确认/初始化 `src-tauri/` 目录下的 Tauri v2 Rust 工程配置（开启 `windows` crate 所需 Win32 / XInput 特性，配置 `main` / `hud` / `cursor-halo` 多窗口与 Per-Monitor DPI Aware V2 Manifest）。
-> 2. 严格按照 `docs/SPEC.md` 第 2–5 节实现状态机、单光标互斥锁、Snapback 滤波、扫描码宏与完整 IPC Commands/Events，并补充核心逻辑单元测试。
-> 3. 严禁修改 `src/` 目录，完成后更新 `PROJECT_STATUS.md`。
+### 给 Codex 的 P1-B 交接入口
+> 接入 XInput 轮询、Resolve 前台及 UIPI 检测与 SendInput 执行器。以同一单调时钟向状态机送入按键边沿和定时更新，按顺序消费抽象动作。轴抢占时取消旧握手、位移和消抖，保留该轴 Snapback 屏蔽窗，并等待下一次起手。看门狗动作优先取消待发送输出并补发鼠标与修饰键释放。
+> 使用系统 AppData 下的应用目录接入配置读写。坐标拾取后设置 `calibrated: true`，分别保存亮度环和面板切页坐标。按 `docs/SPEC.md` 第 5 节接入 Commands、Events 和遥测节流。
 
 ### 给反重力的首轮指令入口
 > 请先阅读 `AGENTS.md`、`docs/SPEC.md` 和 `PROJECT_STATUS.md`。当前进入 Phase 2：
@@ -56,8 +56,9 @@
 
 ---
 
-## 变更日志（Session Log）
+## 最近交接记录（Session Log）
 | 日期 | 协作者 | 完成内容 | 验证状态 |
 | :--- | :--- | :--- | :--- |
+| 2026-11-27 | Codex | 完成 P1-A。`src-tauri/src/input/curve.rs` 实现死区、指数曲线及 Snapback，`state/{profile,runtime,machine,trigger}.rs` 实现默认预设、配置持久化、IPC 数据模型、状态机及触发器，两个 `mod.rs` 注册模块。`docs/SPEC.md` 第 3–4 节补充可选配置字段 `onHoldLayer`、`cursorOverrides`、`calibrated`，兼容旧配置，第 5 节的 Commands、Events 和运行态 payload 契约保持原样。应用失焦时立即请求释放物理输入，检视快捷键的跨失焦恢复留待具备目标窗口身份的执行器处理。下一棒接入 Win32 适配、坐标标定和动作执行。 | `cargo check --locked`、`cargo test --locked`、`cargo clippy --locked --tests` 通过，21 个单元测试全部通过。Cargo 仍提示预留的 `windows` 依赖尚未使用。 |
 | 2026-11-27 | Codex | 完成 Phase 0。`index.html` 与 `src/main.tsx` 共用空白 React 入口，按 `#main`、`#hud`、`#cursor-halo` 区分窗口。根目录包含 Vite、TypeScript、npm 锁文件与忽略规则；`src-tauri/` 包含 Cargo 配置与锁文件、三窗口及托盘配置、DPI 清单，以及 `src/{input,output,resolve,state}/` 和 `commands.rs`。IPC 契约无变更。下一棒可从 Phase 1 输入滤波与单元测试开始。 | `npm run build`、`cargo check --locked`、`cargo test --locked` 通过（0 个测试，预留的 `windows` 依赖有未使用警告）。Windows 启动实测主窗 1080×720、HUD 360×48、光环 64×64；两浮窗隐藏、置顶、穿透，三窗均为 Per-Monitor V2。本机 Rust 工具链位于 `E:\AI\Workspace\Codex\Data\tauri-toolchain`，验证时使用其 `cargo` 和 `rustup` 子目录作为对应 HOME，并将 `cargo\bin` 加入当前终端 PATH。 |
 | 2026-11-27 | Architect | 确立技术栈（Tauri v2）、原语架构、精英二代默认键位与三份开仓规范文档 | 文档就绪 |

@@ -1,0 +1,1027 @@
+use super::{
+    profile::{
+        AnchorKind, AnchorSlot, AppProfile, InternalCommand, MacroStep, MouseButton, RelativePoint,
+        SlotPage, StickBinding, StickCurveConfig, TriggerConfig,
+    },
+    runtime::{ActiveHint, CoordPickResult, CursorLockOwner, RuntimeMode, RuntimeState},
+    trigger::{layer_binding, TriggerEffect, TriggerEngine},
+};
+use std::io;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MachineMode {
+    Idle,
+    Suspended,
+    AnchorMode,
+    CursorMode,
+    HoldSubLayer,
+    Calibrating,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SafetyReason {
+    FocusLost,
+    ControllerDisconnected,
+    PhysicalMouse,
+    Suspended,
+    EmergencyStop,
+    Panic,
+    Calibration,
+    UipiMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Action {
+    /// Resolve-bound actions must be discarded if the target loses foreground.
+    Macro(Vec<MacroStep>),
+    StartDrag {
+        owner: CursorLockOwner,
+        anchor: RelativePoint,
+        panel_switch: Option<RelativePoint>,
+        horizontal_only: bool,
+        button: MouseButton,
+        handshake_delay_ms: u64,
+    },
+    MouseDown(MouseButton),
+    MouseUp(MouseButton),
+    /// Reset the gesture and pending motion while preserving Snapback history.
+    ResetAxis(CursorLockOwner),
+    /// Cancel pending output and issue both mouse ups plus tracked key ups.
+    ReleaseAllInputs(SafetyReason),
+    OpenMainWindow,
+    CoordPicked(CoordPickResult),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CalibrationTarget {
+    pub target_id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Selection {
+    page: usize,
+    slot: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DragLock {
+    owner: CursorLockOwner,
+    button: MouseButton,
+}
+
+/// The caller supplies time, device edges, foreground, and safety events.
+/// Actions are emitted in execution order and require no platform calls here.
+pub(crate) struct Machine {
+    profile: AppProfile,
+    triggers: TriggerEngine,
+    is_focused: bool,
+    is_connected: bool,
+    uipi_mismatch: bool,
+    suspended: bool,
+    cursor_mode: bool,
+    calibration: Option<CalibrationTarget>,
+    left: Selection,
+    right: Selection,
+    displayed_stick: StickBinding,
+    drag_lock: Option<DragLock>,
+    mouse_held_by: Option<String>,
+    now_ms: u64,
+}
+
+impl Machine {
+    pub(crate) fn new(profile: AppProfile) -> io::Result<Self> {
+        profile.validate()?;
+        Ok(Self {
+            profile,
+            triggers: TriggerEngine::default(),
+            is_focused: false,
+            is_connected: false,
+            uipi_mismatch: false,
+            suspended: false,
+            cursor_mode: false,
+            calibration: None,
+            left: Selection::default(),
+            right: Selection::default(),
+            displayed_stick: StickBinding::Left,
+            drag_lock: None,
+            mouse_held_by: None,
+            now_ms: 0,
+        })
+    }
+
+    pub(crate) fn mode(&self) -> MachineMode {
+        if self.calibration.is_some() {
+            MachineMode::Calibrating
+        } else if self.suspended {
+            MachineMode::Suspended
+        } else if !self.is_focused || !self.is_connected {
+            MachineMode::Idle
+        } else if self.triggers.active_layer().is_some() {
+            MachineMode::HoldSubLayer
+        } else if self.cursor_mode {
+            MachineMode::CursorMode
+        } else {
+            MachineMode::AnchorMode
+        }
+    }
+
+    pub(crate) fn runtime_state(&self) -> RuntimeState {
+        let mode = match self.mode() {
+            MachineMode::Idle => RuntimeMode::Idle,
+            MachineMode::Suspended => RuntimeMode::Suspended,
+            MachineMode::Calibrating => RuntimeMode::Calibrating,
+            MachineMode::CursorMode => RuntimeMode::Cursor,
+            MachineMode::HoldSubLayer if self.cursor_mode => RuntimeMode::Cursor,
+            MachineMode::AnchorMode | MachineMode::HoldSubLayer => RuntimeMode::Anchor,
+        };
+        let layer = self.triggers.active_layer();
+        let (page, slot) = self.selected(self.displayed_stick);
+        RuntimeState {
+            mode,
+            is_resolve_focused: self.is_focused,
+            controller_connected: self.is_connected,
+            uipi_mismatch: self.uipi_mismatch,
+            active_page_name: page.map(|page| page.name.clone()).unwrap_or_default(),
+            active_slot_id: slot.map(|slot| slot.id.clone()).unwrap_or_default(),
+            active_slot_label: slot.map(|slot| slot.label.clone()).unwrap_or_default(),
+            active_layer_id: layer.map(|layer| layer.layer_id.clone()),
+            active_layer_label: layer.map(|layer| layer.layer_label.clone()),
+            active_hints: self.active_hints(),
+            cursor_lock_owner: self
+                .drag_lock
+                .map_or(CursorLockOwner::None, |lock| lock.owner),
+        }
+    }
+
+    pub(crate) fn set_focus(&mut self, focused: bool) -> Vec<Action> {
+        let lost_focus = self.is_focused && !focused;
+        self.is_focused = focused;
+        if lost_focus {
+            self.cursor_mode = false;
+            self.interrupt(SafetyReason::FocusLost)
+        } else {
+            vec![]
+        }
+    }
+
+    pub(crate) fn set_connected(&mut self, connected: bool) -> Vec<Action> {
+        let disconnected = self.is_connected && !connected;
+        self.is_connected = connected;
+        if disconnected {
+            let actions = self.interrupt(SafetyReason::ControllerDisconnected);
+            self.triggers.forget_buttons();
+            actions
+        } else {
+            vec![]
+        }
+    }
+
+    pub(crate) fn set_uipi_mismatch(&mut self, mismatch: bool) -> Vec<Action> {
+        let became_blocked = !self.uipi_mismatch && mismatch;
+        self.uipi_mismatch = mismatch;
+        if became_blocked {
+            self.interrupt(SafetyReason::UipiMismatch)
+        } else {
+            vec![]
+        }
+    }
+
+    pub(crate) fn set_suspended(&mut self, suspended: bool) -> Vec<Action> {
+        let just_suspended = !self.suspended && suspended;
+        self.suspended = suspended;
+        if just_suspended {
+            self.interrupt(SafetyReason::Suspended)
+        } else {
+            vec![]
+        }
+    }
+
+    pub(crate) fn physical_mouse_moved(&mut self) -> Vec<Action> {
+        self.interrupt(SafetyReason::PhysicalMouse)
+    }
+
+    pub(crate) fn emergency_stop(&mut self) -> Vec<Action> {
+        self.suspended = true;
+        self.interrupt(SafetyReason::EmergencyStop)
+    }
+
+    pub(crate) fn panic_release(&mut self) -> Vec<Action> {
+        self.suspended = true;
+        self.interrupt(SafetyReason::Panic)
+    }
+
+    pub(crate) fn start_calibration(&mut self, target_id: String, label: String) -> Vec<Action> {
+        self.calibration = Some(CalibrationTarget { target_id, label });
+        self.interrupt(SafetyReason::Calibration)
+    }
+
+    pub(crate) fn calibration_target(&self) -> Option<&CalibrationTarget> {
+        self.calibration.as_ref()
+    }
+
+    pub(crate) fn cancel_calibration(&mut self) {
+        self.calibration = None;
+    }
+
+    pub(crate) fn pick_coordinate(
+        &mut self,
+        pos: RelativePoint,
+        client_width: u32,
+        client_height: u32,
+    ) -> Option<Action> {
+        if !self.is_focused || client_width == 0 || client_height == 0 || !pos.is_valid() {
+            return None;
+        }
+        let target = self.calibration.take()?;
+        Some(Action::CoordPicked(CoordPickResult {
+            target_id: target.target_id,
+            rel_x: pos.rel_x,
+            rel_y: pos.rel_y,
+            client_width,
+            client_height,
+        }))
+    }
+
+    pub(crate) fn tick(&mut self, now_ms: u64) -> Vec<Action> {
+        self.now_ms = self.now_ms.max(now_ms);
+        let mut actions = Vec::new();
+        while let Some(effects) = self.triggers.advance_one(self.now_ms) {
+            self.apply_effects(effects, &mut actions);
+        }
+        actions
+    }
+
+    pub(crate) fn button(&mut self, key: &str, down: bool, now_ms: u64) -> Vec<Action> {
+        let mut actions = self.tick(now_ms);
+        let key = key.to_ascii_uppercase();
+        let effects = if down {
+            if self.triggers.is_held(&key) {
+                return actions;
+            }
+            let binding = self
+                .triggers
+                .binding(&self.profile, &key, self.cursor_mode)
+                .filter(|binding| self.mapping_enabled() || binding.is_global())
+                .cloned();
+            self.triggers.press(&key, self.now_ms, binding)
+        } else {
+            self.triggers.release(&key, self.now_ms)
+        };
+        self.apply_effects(effects, &mut actions);
+        actions
+    }
+
+    pub(crate) fn axes_locked(&self) -> bool {
+        self.triggers.axes_locked()
+    }
+
+    pub(crate) fn virtual_cursor_enabled(&self) -> bool {
+        self.mapping_enabled() && self.cursor_mode && !self.axes_locked()
+    }
+
+    pub(crate) fn axis_settings(&self, owner: CursorLockOwner) -> Option<(StickCurveConfig, f64)> {
+        let scale = self.triggers.sensitivity_scale();
+        if self.virtual_cursor_enabled() && owner == CursorLockOwner::LeftStick {
+            return Some((self.profile.cursor_curve, scale));
+        }
+        self.drag_target(owner).map(|target| {
+            (
+                target.curve,
+                scale * target.slot.sensitivity_scale.unwrap_or(1.0),
+            )
+        })
+    }
+
+    /// Request once per new axis gesture. A preempted gesture must rearm before retrying.
+    pub(crate) fn request_drag(&mut self, owner: CursorLockOwner) -> Vec<Action> {
+        if self.drag_lock.is_some_and(|lock| lock.owner == owner) {
+            return vec![];
+        }
+        let Some(target) = self.drag_target(owner) else {
+            return vec![];
+        };
+        let button = target.slot.button;
+        let start = Action::StartDrag {
+            owner,
+            anchor: target.anchor,
+            panel_switch: target.slot.panel_switch_pos,
+            horizontal_only: target.horizontal_only,
+            button,
+            handshake_delay_ms: target.curve.handshake_delay_ms,
+        };
+        let mut actions = Vec::new();
+        self.stop_drag(&mut actions);
+        self.drag_lock = Some(DragLock { owner, button });
+        self.displayed_stick = owner_stick(owner);
+        actions.push(start);
+        actions
+    }
+
+    pub(crate) fn release_drag(&mut self, owner: CursorLockOwner) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.drag_lock.is_some_and(|lock| lock.owner == owner) {
+            self.stop_drag(&mut actions);
+        }
+        actions
+    }
+
+    fn drag_target(&self, owner: CursorLockOwner) -> Option<DragTarget<'_>> {
+        if !self.mapping_enabled() || self.cursor_mode || self.axes_locked() {
+            return None;
+        }
+        let (_, slot) = self.selected(owner_stick(owner));
+        let slot = slot.filter(|slot| slot.is_calibrated())?;
+        let (anchor, curve) = match owner {
+            CursorLockOwner::LeftStick => (slot.pos, self.profile.left_stick_curve),
+            CursorLockOwner::RightStick => (slot.pos, self.profile.right_stick_curve),
+            CursorLockOwner::Trigger
+                if !self.triggers.axis_button_captured("LT")
+                    && !self.triggers.axis_button_captured("RT") =>
+            {
+                (slot.secondary_pos?, self.profile.trigger_curve)
+            }
+            _ => return None,
+        };
+        Some(DragTarget {
+            slot,
+            anchor,
+            curve,
+            horizontal_only: owner == CursorLockOwner::Trigger || slot.kind == AnchorKind::Drag1d,
+        })
+    }
+
+    fn mapping_enabled(&self) -> bool {
+        self.is_connected
+            && self.is_focused
+            && !self.uipi_mismatch
+            && !self.suspended
+            && self.calibration.is_none()
+    }
+
+    fn interrupt(&mut self, reason: SafetyReason) -> Vec<Action> {
+        let mut actions = vec![Action::ReleaseAllInputs(reason)];
+        if let Some(lock) = self.drag_lock.take() {
+            actions.push(Action::ResetAxis(lock.owner));
+        }
+        self.mouse_held_by = None;
+        self.capture_held_triggers();
+        let effects = self.triggers.cancel_all();
+        if self.is_focused && !self.uipi_mismatch && reason != SafetyReason::Panic {
+            for effect in effects {
+                if let TriggerEffect::Macro { mut steps, .. } = effect {
+                    steps.retain(|step| {
+                        matches!(step, MacroStep::KeyChord { .. } | MacroStep::Wait { .. })
+                    });
+                    if !steps.is_empty() {
+                        actions.push(Action::Macro(steps));
+                    }
+                }
+            }
+        }
+        actions
+    }
+
+    fn capture_held_triggers(&mut self) {
+        self.triggers.capture_held_axis_button("LT");
+        self.triggers.capture_held_axis_button("RT");
+    }
+
+    fn stop_drag(&mut self, actions: &mut Vec<Action>) {
+        if let Some(lock) = self.drag_lock.take() {
+            actions.push(Action::MouseUp(lock.button));
+            actions.push(Action::ResetAxis(lock.owner));
+        }
+    }
+
+    fn release_cursor_button(&mut self, actions: &mut Vec<Action>) {
+        if self.mouse_held_by.take().is_some() {
+            actions.push(Action::MouseUp(MouseButton::Left));
+        }
+    }
+
+    fn apply_effects(&mut self, effects: Vec<TriggerEffect>, actions: &mut Vec<Action>) {
+        for effect in effects {
+            match effect {
+                TriggerEffect::Macro { held_by, steps } => {
+                    self.apply_macro(held_by.as_deref(), steps, actions);
+                }
+                TriggerEffect::EnterLayer { key, config } if self.mapping_enabled() => {
+                    let locks_axes = config.lock_axes == Some(true);
+                    let on_enter = config.on_enter.clone();
+                    if self.triggers.activate_layer(key.clone(), config) {
+                        if locks_axes {
+                            self.stop_drag(actions);
+                            self.release_cursor_button(actions);
+                            self.capture_held_triggers();
+                        }
+                        if let Some(steps) = on_enter {
+                            self.apply_macro(Some(&key), steps, actions);
+                        }
+                    }
+                }
+                TriggerEffect::ButtonReleased(key)
+                    if self.mouse_held_by.as_deref() == Some(&key) =>
+                {
+                    self.release_cursor_button(actions);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_macro(
+        &mut self,
+        held_by: Option<&str>,
+        steps: Vec<MacroStep>,
+        actions: &mut Vec<Action>,
+    ) {
+        let mut external = Vec::new();
+        for step in steps {
+            match step {
+                MacroStep::Internal { command } if self.mapping_enabled() || step.is_global() => {
+                    if !external.is_empty() {
+                        actions.push(Action::Macro(std::mem::take(&mut external)));
+                    }
+                    self.apply_internal(command, held_by, actions);
+                }
+                MacroStep::Internal { .. } => {}
+                step @ MacroStep::ClickPoint { .. } if self.mapping_enabled() => {
+                    if !external.is_empty() {
+                        actions.push(Action::Macro(std::mem::take(&mut external)));
+                    }
+                    self.stop_drag(actions);
+                    self.release_cursor_button(actions);
+                    external.push(step);
+                }
+                step if self.mapping_enabled() => external.push(step),
+                _ => {}
+            }
+        }
+        if !external.is_empty() {
+            actions.push(Action::Macro(external));
+        }
+    }
+
+    fn apply_internal(
+        &mut self,
+        command: InternalCommand,
+        held_by: Option<&str>,
+        actions: &mut Vec<Action>,
+    ) {
+        use InternalCommand::*;
+        match command {
+            ToggleCursorMode => {
+                self.stop_drag(actions);
+                self.release_cursor_button(actions);
+                self.capture_held_triggers();
+                self.cursor_mode = !self.cursor_mode;
+            }
+            PrevLeftSlot => self.cycle_slot(StickBinding::Left, false, actions),
+            NextLeftSlot => self.cycle_slot(StickBinding::Left, true, actions),
+            PrevRightSlot => self.cycle_slot(StickBinding::Right, false, actions),
+            NextRightSlot => self.cycle_slot(StickBinding::Right, true, actions),
+            PrevSlotPage => self.cycle_page(false, actions),
+            NextSlotPage => self.cycle_page(true, actions),
+            ResetActiveSlot => {
+                let (_, slot) = self.selected(self.displayed_stick);
+                if let Some(pos) = slot.and_then(|slot| slot.reset_pos) {
+                    self.stop_drag(actions);
+                    actions.push(Action::Macro(vec![MacroStep::ClickPoint {
+                        pos,
+                        button: MouseButton::Left,
+                    }]));
+                }
+            }
+            ToggleSuspend => actions.extend(self.set_suspended(!self.suspended)),
+            OpenMainWindow => actions.push(Action::OpenMainWindow),
+            MouseLeftHold if self.virtual_cursor_enabled() && self.mouse_held_by.is_none() => {
+                actions.push(Action::MouseDown(MouseButton::Left));
+                if let Some(key) = held_by {
+                    self.mouse_held_by = Some(key.into());
+                } else {
+                    actions.push(Action::MouseUp(MouseButton::Left));
+                }
+            }
+            MouseMiddleClick if self.virtual_cursor_enabled() => {
+                actions.push(Action::MouseDown(MouseButton::Middle));
+                actions.push(Action::MouseUp(MouseButton::Middle));
+            }
+            MouseLeftHold | MouseMiddleClick => {}
+        }
+    }
+
+    fn selected(&self, stick: StickBinding) -> (Option<&SlotPage>, Option<&AnchorSlot>) {
+        let selection = match stick {
+            StickBinding::Left => self.left,
+            StickBinding::Right => self.right,
+        };
+        let page = self
+            .profile
+            .pages
+            .iter()
+            .filter(|page| page.stick_binding == stick)
+            .nth(selection.page);
+        (page, page.and_then(|page| page.slots.get(selection.slot)))
+    }
+
+    fn cycle_slot(&mut self, stick: StickBinding, forward: bool, actions: &mut Vec<Action>) {
+        let (page, _) = self.selected(stick);
+        let count = page.map_or(0, |page| page.slots.len());
+        if count > 1 {
+            self.stop_drag_for_stick(stick, actions);
+            let selection = match stick {
+                StickBinding::Left => &mut self.left,
+                StickBinding::Right => &mut self.right,
+            };
+            selection.slot = wrap(selection.slot, count, forward);
+        }
+        self.displayed_stick = stick;
+    }
+
+    fn cycle_page(&mut self, forward: bool, actions: &mut Vec<Action>) {
+        let count = self
+            .profile
+            .pages
+            .iter()
+            .filter(|page| page.stick_binding == StickBinding::Left)
+            .count();
+        if count > 1 {
+            self.stop_drag_for_stick(StickBinding::Left, actions);
+            self.left = Selection {
+                page: wrap(self.left.page, count, forward),
+                slot: 0,
+            };
+        }
+        self.displayed_stick = StickBinding::Left;
+    }
+
+    fn stop_drag_for_stick(&mut self, stick: StickBinding, actions: &mut Vec<Action>) {
+        if self
+            .drag_lock
+            .is_some_and(|lock| owner_stick(lock.owner) == stick)
+        {
+            self.stop_drag(actions);
+        }
+    }
+
+    fn active_hints(&self) -> Vec<ActiveHint> {
+        let Some(layer) = self.triggers.active_layer() else {
+            return vec![];
+        };
+        let keys: std::collections::BTreeSet<_> = layer
+            .overrides
+            .keys()
+            .chain(layer.cursor_overrides.keys().filter(|_| self.cursor_mode))
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| {
+                let label = binding_label(layer_binding(layer, key, self.cursor_mode)?)?;
+                Some(ActiveHint {
+                    key: key.clone(),
+                    label,
+                })
+            })
+            .collect()
+    }
+}
+
+struct DragTarget<'a> {
+    slot: &'a AnchorSlot,
+    anchor: RelativePoint,
+    curve: StickCurveConfig,
+    horizontal_only: bool,
+}
+
+fn owner_stick(owner: CursorLockOwner) -> StickBinding {
+    match owner {
+        CursorLockOwner::RightStick => StickBinding::Right,
+        _ => StickBinding::Left,
+    }
+}
+
+fn wrap(current: usize, count: usize, forward: bool) -> usize {
+    (current + if forward { 1 } else { count - 1 }) % count
+}
+
+fn binding_label(trigger: &TriggerConfig) -> Option<String> {
+    let steps = match trigger {
+        TriggerConfig::Instant { action } => action,
+        TriggerConfig::TapHold { on_tap, .. } => on_tap,
+        TriggerConfig::MomentaryToggle { on_press, .. } => on_press,
+        TriggerConfig::HoldLayer(layer) => return Some(layer.layer_label.clone()),
+    };
+    steps.iter().find_map(|step| match step {
+        MacroStep::KeyChord { keys } => Some(keys.join("+")),
+        MacroStep::Internal { command } => match command {
+            InternalCommand::PrevSlotPage => Some("上一槽位页".into()),
+            InternalCommand::NextSlotPage => Some("下一槽位页".into()),
+            InternalCommand::MouseMiddleClick => Some("鼠标中键".into()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::profile::default_profile;
+
+    fn point(x: f64, y: f64) -> RelativePoint {
+        RelativePoint { rel_x: x, rel_y: y }
+    }
+
+    fn key_chord(keys: &[&str]) -> MacroStep {
+        MacroStep::KeyChord {
+            keys: keys.iter().map(|key| (*key).into()).collect(),
+        }
+    }
+
+    fn chord(keys: &[&str]) -> Action {
+        Action::Macro(vec![key_chord(keys)])
+    }
+
+    fn calibrated_profile() -> AppProfile {
+        let mut profile = default_profile();
+        let lift = &mut profile.pages[0].slots[0];
+        lift.pos = point(0.2, 0.7);
+        lift.secondary_pos = Some(point(0.21, 0.8));
+        lift.calibrated = Some(true);
+        let hdr = &mut profile.pages[2].slots[0];
+        hdr.pos = point(0.7, 0.7);
+        hdr.panel_switch_pos = Some(point(0.5, 0.65));
+        hdr.button = MouseButton::Middle;
+        hdr.calibrated = Some(true);
+        profile
+    }
+
+    fn running(profile: AppProfile) -> Machine {
+        let mut machine = Machine::new(profile).unwrap();
+        assert_eq!(machine.mode(), MachineMode::Idle);
+        assert!(machine.set_focus(true).is_empty());
+        assert_eq!(machine.mode(), MachineMode::Idle);
+        assert!(machine.set_connected(true).is_empty());
+        assert_eq!(machine.mode(), MachineMode::AnchorMode);
+        machine
+    }
+
+    #[test]
+    fn cursor_lock_preempts_and_releases_the_old_mouse_button() {
+        use CursorLockOwner::*;
+
+        let mut machine = running(calibrated_profile());
+        assert_eq!(
+            machine.request_drag(LeftStick),
+            vec![Action::StartDrag {
+                owner: LeftStick,
+                anchor: point(0.2, 0.7),
+                panel_switch: Option::None,
+                horizontal_only: false,
+                button: MouseButton::Left,
+                handshake_delay_ms: 12,
+            }]
+        );
+        assert!(machine.request_drag(LeftStick).is_empty());
+        assert_eq!(
+            machine.request_drag(RightStick),
+            vec![
+                Action::MouseUp(MouseButton::Left),
+                Action::ResetAxis(LeftStick),
+                Action::StartDrag {
+                    owner: RightStick,
+                    anchor: point(0.7, 0.7),
+                    panel_switch: Some(point(0.5, 0.65)),
+                    horizontal_only: false,
+                    button: MouseButton::Middle,
+                    handshake_delay_ms: 12,
+                },
+            ]
+        );
+        assert!(machine.release_drag(LeftStick).is_empty());
+        assert_eq!(machine.runtime_state().cursor_lock_owner, RightStick);
+        assert_eq!(
+            machine.request_drag(Trigger),
+            vec![
+                Action::MouseUp(MouseButton::Middle),
+                Action::ResetAxis(RightStick),
+                Action::StartDrag {
+                    owner: Trigger,
+                    anchor: point(0.21, 0.8),
+                    panel_switch: Option::None,
+                    horizontal_only: true,
+                    button: MouseButton::Left,
+                    handshake_delay_ms: 12,
+                },
+            ]
+        );
+        assert_eq!(
+            machine.release_drag(Trigger),
+            vec![
+                Action::MouseUp(MouseButton::Left),
+                Action::ResetAxis(Trigger),
+            ]
+        );
+        assert_eq!(machine.runtime_state().cursor_lock_owner, None);
+    }
+
+    #[test]
+    fn a_macro_point_click_releases_an_active_drag_before_moving_the_pointer() {
+        let mut profile = calibrated_profile();
+        let click = MacroStep::ClickPoint {
+            pos: point(0.4, 0.6),
+            button: MouseButton::Left,
+        };
+        profile.bindings.insert(
+            "B".into(),
+            TriggerConfig::Instant {
+                action: vec![MacroStep::Wait { ms: 25 }, click.clone()],
+            },
+        );
+        let mut machine = running(profile);
+        machine.request_drag(CursorLockOwner::LeftStick);
+        assert_eq!(
+            machine.button("B", true, 0),
+            vec![
+                Action::Macro(vec![MacroStep::Wait { ms: 25 }]),
+                Action::MouseUp(MouseButton::Left),
+                Action::ResetAxis(CursorLockOwner::LeftStick),
+                Action::Macro(vec![click]),
+            ]
+        );
+        assert_eq!(
+            machine.runtime_state().cursor_lock_owner,
+            CursorLockOwner::None
+        );
+    }
+
+    #[test]
+    fn fullscreen_restores_held_rt_before_exit_and_ignores_its_late_release() {
+        let mut machine = running(calibrated_profile());
+        machine.request_drag(CursorLockOwner::LeftStick);
+        assert!(machine.button("A", true, 0).is_empty());
+        assert!(machine.tick(219).is_empty());
+        assert_eq!(
+            machine.tick(220),
+            vec![
+                Action::MouseUp(MouseButton::Left),
+                Action::ResetAxis(CursorLockOwner::LeftStick),
+                chord(&["Ctrl", "F"]),
+            ]
+        );
+        assert_eq!(machine.mode(), MachineMode::HoldSubLayer);
+        assert_eq!(machine.runtime_state().mode, RuntimeMode::Anchor);
+        assert_eq!(
+            machine.runtime_state().active_layer_id.as_deref(),
+            Some("fullscreen_inspect")
+        );
+        assert_eq!(
+            machine.runtime_state().active_hints,
+            vec![ActiveHint {
+                key: "RT".into(),
+                label: "Ctrl+D".into()
+            }]
+        );
+        assert!(machine.axes_locked());
+        assert!(machine.request_drag(CursorLockOwner::RightStick).is_empty());
+        assert!(machine.button("RB", true, 222).is_empty());
+        assert!(machine.button("RB", false, 223).is_empty());
+        assert_eq!(machine.button("RT", true, 224), vec![chord(&["Ctrl", "D"])]);
+        assert!(machine.button("RT", true, 228).is_empty());
+        assert_eq!(
+            machine.button("A", false, 240),
+            vec![chord(&["Ctrl", "D"]), chord(&["Ctrl", "F"]),]
+        );
+        assert_eq!(machine.mode(), MachineMode::AnchorMode);
+        assert!(machine.request_drag(CursorLockOwner::Trigger).is_empty());
+        assert!(machine.button("RT", false, 244).is_empty());
+        assert!(matches!(
+            machine.request_drag(CursorLockOwner::Trigger).as_slice(),
+            [Action::StartDrag {
+                owner: CursorLockOwner::Trigger,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn rt_can_toggle_repeatedly_and_is_not_restored_twice() {
+        let mut machine = running(default_profile());
+        machine.button("A", true, 0);
+        assert_eq!(machine.tick(220), vec![chord(&["Ctrl", "F"])]);
+        for now in [224, 240] {
+            assert_eq!(machine.button("RT", true, now), vec![chord(&["Ctrl", "D"])]);
+            assert_eq!(
+                machine.button("RT", false, now + 4),
+                vec![chord(&["Ctrl", "D"])]
+            );
+        }
+        assert_eq!(machine.button("A", false, 248), vec![chord(&["Ctrl", "F"])]);
+    }
+
+    #[test]
+    fn holding_rt_before_entering_fullscreen_requires_a_fresh_trigger_press() {
+        let mut machine = running(calibrated_profile());
+        assert!(machine.button("RT", true, 0).is_empty());
+        machine.request_drag(CursorLockOwner::Trigger);
+        machine.button("A", true, 4);
+        assert_eq!(
+            machine.tick(224),
+            vec![
+                Action::MouseUp(MouseButton::Left),
+                Action::ResetAxis(CursorLockOwner::Trigger),
+                chord(&["Ctrl", "F"]),
+            ]
+        );
+        assert_eq!(machine.button("A", false, 228), vec![chord(&["Ctrl", "F"])]);
+        assert!(machine.request_drag(CursorLockOwner::Trigger).is_empty());
+        assert!(machine.button("RT", false, 232).is_empty());
+        assert_eq!(machine.request_drag(CursorLockOwner::Trigger).len(), 1);
+    }
+
+    #[test]
+    fn releasing_an_outer_layer_unwinds_nested_toggles_and_layers_in_order() {
+        let mut profile = default_profile();
+        let inspect = profile.bindings.remove("A").unwrap();
+        let TriggerConfig::HoldLayer(layer) = profile.bindings.get_mut("LS").unwrap() else {
+            panic!("expected LS layer");
+        };
+        layer.overrides.insert("A".into(), inspect);
+        layer.on_exit = Some(vec![key_chord(&["Shift", "H"])]);
+        let mut machine = running(profile);
+        assert!(machine.button("LS", true, 0).is_empty());
+        assert!(machine.button("A", true, 4).is_empty());
+        assert_eq!(machine.tick(224), vec![chord(&["Ctrl", "F"])]);
+        assert_eq!(machine.button("RT", true, 228), vec![chord(&["Ctrl", "D"])]);
+        assert_eq!(
+            machine.button("LS", false, 232),
+            vec![
+                chord(&["Ctrl", "D"]),
+                chord(&["Ctrl", "F"]),
+                chord(&["Shift", "H"]),
+            ]
+        );
+        assert!(machine.button("A", false, 236).is_empty());
+        assert!(machine.button("RT", false, 240).is_empty());
+        assert_eq!(machine.mode(), MachineMode::AnchorMode);
+    }
+
+    #[test]
+    fn default_instant_tap_hold_and_cursor_overrides_are_executed() {
+        let mut machine = running(calibrated_profile());
+        machine.button("A", true, 0);
+        assert_eq!(machine.button("A", false, 50), vec![chord(&["Space"])]);
+        machine.button("RS", true, 60);
+        assert_eq!(
+            machine.button("RS", false, 100),
+            vec![chord(&["Ctrl", "D"])]
+        );
+        machine.button("RS", true, 120);
+        assert_eq!(machine.tick(340), vec![chord(&["Shift", "D"])]);
+        assert!(machine.button("RS", false, 350).is_empty());
+        assert_eq!(machine.button("B", true, 360), vec![chord(&["Ctrl", "Z"])]);
+        assert!(machine.button("B", true, 364).is_empty());
+        machine.button("X", true, 368);
+        assert!(machine.virtual_cursor_enabled());
+        machine.button("A", true, 372);
+        assert_eq!(
+            machine.button("A", false, 400),
+            vec![
+                Action::MouseDown(MouseButton::Left),
+                Action::MouseUp(MouseButton::Left),
+            ]
+        );
+        machine.button("LS", true, 404);
+        assert_eq!(
+            machine.axis_settings(CursorLockOwner::LeftStick).unwrap().1,
+            0.30
+        );
+        assert_eq!(
+            machine.button("A", true, 408),
+            vec![
+                Action::MouseDown(MouseButton::Middle),
+                Action::MouseUp(MouseButton::Middle),
+            ]
+        );
+        machine.button("LS", false, 412);
+        assert_eq!(machine.mode(), MachineMode::CursorMode);
+    }
+
+    #[test]
+    fn double_tap_supersedes_single_tap_but_does_not_swallow_a_hold() {
+        let mut profile = default_profile();
+        profile.bindings.insert(
+            "A".into(),
+            TriggerConfig::TapHold {
+                hold_ms: 220,
+                on_tap: vec![key_chord(&["Space"])],
+                on_hold: vec![key_chord(&["F"])],
+                on_double_tap: Some(vec![key_chord(&["D"])]),
+                on_hold_layer: None,
+            },
+        );
+        let mut machine = running(profile);
+        machine.button("A", true, 0);
+        assert!(machine.button("A", false, 20).is_empty());
+        assert!(machine.tick(269).is_empty());
+        assert_eq!(machine.tick(270), vec![chord(&["Space"])]);
+        machine.button("A", true, 300);
+        machine.button("A", false, 310);
+        machine.button("A", true, 400);
+        assert_eq!(machine.button("A", false, 420), vec![chord(&["D"])]);
+        assert!(machine.tick(700).is_empty());
+        machine.button("A", true, 710);
+        machine.button("A", false, 720);
+        machine.button("A", true, 730);
+        assert_eq!(machine.tick(950), vec![chord(&["Space"]), chord(&["F"])]);
+        assert!(machine.button("A", false, 954).is_empty());
+    }
+
+    #[test]
+    fn focus_loss_releases_inputs_without_sending_shortcuts_to_another_app() {
+        let mut machine = running(calibrated_profile());
+        machine.button("A", true, 0);
+        machine.tick(220);
+        machine.button("RT", true, 224);
+        assert_eq!(
+            machine.set_focus(false),
+            vec![Action::ReleaseAllInputs(SafetyReason::FocusLost)]
+        );
+        assert_eq!(machine.mode(), MachineMode::Idle);
+        assert!(machine.runtime_state().active_layer_id.is_none());
+        machine.set_focus(true);
+        assert!(machine.button("A", false, 228).is_empty());
+        assert!(machine.button("RT", false, 232).is_empty());
+        assert_eq!(machine.mode(), MachineMode::AnchorMode);
+    }
+
+    #[test]
+    fn pause_is_immediate_and_unwinds_fullscreen_while_resolve_is_still_focused() {
+        let mut machine = running(default_profile());
+        machine.button("A", true, 0);
+        machine.tick(220);
+        machine.button("RT", true, 224);
+        assert_eq!(
+            machine.set_suspended(true),
+            vec![
+                Action::ReleaseAllInputs(SafetyReason::Suspended),
+                chord(&["Ctrl", "D"]),
+                chord(&["Ctrl", "F"]),
+            ]
+        );
+        assert_eq!(machine.mode(), MachineMode::Suspended);
+        assert!(machine.button("RT", false, 228).is_empty());
+        assert!(machine.button("A", false, 232).is_empty());
+    }
+
+    #[test]
+    fn view_suspend_and_calibration_resume_the_base_mode() {
+        let mut machine = running(default_profile());
+        machine.button("X", true, 0);
+        machine.button("View", true, 4);
+        assert_eq!(
+            machine.tick(224),
+            vec![Action::ReleaseAllInputs(SafetyReason::Suspended)]
+        );
+        assert_eq!(machine.mode(), MachineMode::Suspended);
+        machine.button("View", false, 228);
+        machine.button("View", true, 232);
+        assert!(machine.tick(452).is_empty());
+        assert_eq!(machine.mode(), MachineMode::CursorMode);
+        assert_eq!(
+            machine.start_calibration("primary_lift".into(), "Lift".into()),
+            vec![Action::ReleaseAllInputs(SafetyReason::Calibration),]
+        );
+        assert_eq!(machine.mode(), MachineMode::Calibrating);
+        assert!(machine
+            .pick_coordinate(point(1.1, 0.0), 1920, 1080)
+            .is_none());
+        assert!(
+            matches!(machine.pick_coordinate(point(0.25, 0.5), 1920, 1080),
+            Some(Action::CoordPicked(CoordPickResult { target_id, .. })) if target_id == "primary_lift")
+        );
+        assert_eq!(machine.mode(), MachineMode::CursorMode);
+    }
+
+    #[test]
+    fn uncalibrated_anchors_and_inactive_environments_emit_no_drag() {
+        let mut machine = running(default_profile());
+        assert!(machine.request_drag(CursorLockOwner::LeftStick).is_empty());
+        assert_eq!(
+            machine.physical_mouse_moved(),
+            vec![Action::ReleaseAllInputs(SafetyReason::PhysicalMouse)]
+        );
+        assert_eq!(
+            machine.set_connected(false),
+            vec![Action::ReleaseAllInputs(
+                SafetyReason::ControllerDisconnected
+            )]
+        );
+        assert_eq!(machine.mode(), MachineMode::Idle);
+        assert_eq!(
+            machine.panic_release(),
+            vec![Action::ReleaseAllInputs(SafetyReason::Panic)]
+        );
+        assert_eq!(machine.mode(), MachineMode::Suspended);
+    }
+}

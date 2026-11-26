@@ -72,6 +72,7 @@ export interface AnchorSlot {
   kind: "drag_2d" | "drag_1d";    // 2D 色轮/位置拖拽，或 1D 纯水平滑块拖拽
   button: MouseButton;            // 默认 "left"；检视器平移等场景可用 "middle"
   pos: RelativePoint;             // 拖拽起手中心点
+  calibrated?: boolean;           // 默认 true。内置未标定槽位为 false，拾取 pos 后设为 true
   secondaryPos?: RelativePoint;   // 可选联动轴（如一级色轮下方的亮度环坐标）
   resetPos?: RelativePoint;       // 可选局部复位小图标坐标（单独清零该色轮）
   panelSwitchPos?: RelativePoint; // 可选面板图标坐标（激活前幂等点击切页，如 HDR 图标）
@@ -118,22 +119,26 @@ export type TriggerConfig =
       onTap: MacroStep[];
       onHold: MacroStep[];
       onDoubleTap?: MacroStep[];
+      onHoldLayer?: HoldLayerConfig; // 达到 holdMs 时进入，松手退出；onHold 在入层前执行
     }
   | {
       type: "momentary_toggle";   // 按住触发，松开自动还原（适合 Ctrl+D / Shift+H）
       onPress: MacroStep[];
       onRelease: MacroStep[];
     }
-  | {
-      type: "hold_layer";         // 按住层（如 LS 精调/扩展层、Ctrl+F 全屏检视层）
-      layerId: string;
-      layerLabel: string;         // HUD 展示的层名称
-      sensitivityScale?: number;  // 如 0.30（精调慢速档）
-      lockAxes?: boolean;         // true 时屏蔽摇杆与扳机，防止全屏检视误触调色
-      onEnter?: MacroStep[];      // 进入层时触发，如 ["Ctrl", "F"]
-      onExit?: MacroStep[];       // 离开层时自动还原，如 ["Ctrl", "F"]
-      overrides: Record<string, TriggerConfig>; // 层内子按键覆写（如 RT 闪切 Ctrl+D）
-    };
+  | HoldLayerConfig;
+
+export interface HoldLayerConfig {
+  type: "hold_layer";
+  layerId: string;
+  layerLabel: string;             // HUD 展示的层名称
+  sensitivityScale?: number;      // 如 0.30（精调慢速档）
+  lockAxes?: boolean;             // true 时屏蔽摇杆与扳机的物理移动，保留层内按键覆写
+  onEnter?: MacroStep[];          // 如 ["Ctrl", "F"]
+  onExit?: MacroStep[];           // 如 ["Ctrl", "F"]
+  overrides: Record<string, TriggerConfig>;
+  cursorOverrides?: Record<string, TriggerConfig>; // 光标模式下优先于本层 overrides
+}
 ```
 
 ### 3.3 响应曲线与全局参数
@@ -157,6 +162,7 @@ export interface AppProfile {
   cursorCurve: StickCurveConfig;
   pages: SlotPage[];
   bindings: Record<string, TriggerConfig>; // key 为标准 XInput 键名: "LB"|"RB"|"LS"|"RS"|"A"|"B"|"X"|"Y"|"DPAD_UP"|...
+  cursorOverrides?: Record<string, TriggerConfig>; // 光标模式中，层内覆写优先，再查此表与 bindings
 }
 ```
 
@@ -165,6 +171,8 @@ export interface AppProfile {
 ## 4. 默认键位模板（适配 Xbox 精英二代背键习惯）
 
 用户固件背键约定：**上排背键 = `LB / RB`**，**下排背键 = `LS / RS`**。
+
+内置槽位在拾取坐标前使用 `calibrated: false`，`pos` 仅为占位。标定后才能从该槽位起手拖拽，亮度环和切页图标也使用分别拾取的坐标。
 
 | 按键 | 默认层行为 | `LS` 按住层（30% 精调档 + 扩展层） | 全屏检视层（长按 `A` 触发 `hold_layer`） |
 | :--- | :--- | :--- | :--- |

@@ -1,0 +1,254 @@
+use crate::state::profile::StickCurveConfig;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct Vector {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Vector {
+    pub(crate) const ZERO: Self = Self { x: 0.0, y: 0.0 };
+
+    fn magnitude(self) -> f64 {
+        self.x.hypot(self.y)
+    }
+
+    fn dot(self, other: Self) -> f64 {
+        self.x * other.x + self.y * other.y
+    }
+
+    fn scale(self, factor: f64) -> Self {
+        Self {
+            x: self.x * factor,
+            y: self.y * factor,
+        }
+    }
+
+    fn bounded(self) -> Self {
+        if !self.x.is_finite() || !self.y.is_finite() {
+            return Self::ZERO;
+        }
+        let input = Self {
+            x: self.x.clamp(-1.0, 1.0),
+            y: self.y.clamp(-1.0, 1.0),
+        };
+        input.scale(1.0 / input.magnitude().max(1.0))
+    }
+}
+
+/// Normalize the usable range radially, keeping direction and a circular deadzone.
+pub(crate) fn normalize_deadzone(input: Vector, deadzone: f64) -> Vector {
+    let input = input.bounded();
+    let magnitude = input.magnitude();
+    if magnitude <= deadzone || magnitude == 0.0 {
+        return Vector::ZERO;
+    }
+    input.scale((magnitude - deadzone) / ((1.0 - deadzone) * magnitude))
+}
+
+pub(crate) fn curved_velocity(input: Vector, config: &StickCurveConfig, scale: f64) -> Vector {
+    let normalized = normalize_deadzone(input, config.deadzone);
+    let magnitude = normalized.magnitude();
+    normalized.scale(magnitude.powf(config.exponent - 1.0) * config.max_speed_px_per_sec * scale)
+}
+
+pub(crate) fn displacement(velocity: Vector, elapsed_ms: u64) -> Vector {
+    velocity.scale(elapsed_ms as f64 / 1000.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FilteredSample {
+    pub input: Vector,
+    pub end_drag: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DirectionWindow {
+    direction: Vector,
+    until_ms: u64,
+}
+
+const LARGE_DEFLECTION: f64 = 0.55;
+const CENTER_RADIUS: f64 = 0.18;
+const MAX_OVERSHOOT: f64 = 0.35;
+const MIN_MAGNITUDE_DROP: f64 = 0.10;
+const MIN_RETURN_PER_MS: f64 = 0.035;
+const RETURN_TRACK_MS: u64 = 20;
+
+/// Per-axis filter. Samples use a monotonic millisecond clock.
+#[derive(Debug, Default)]
+pub(crate) struct SnapbackFilter {
+    previous: Option<(u64, Vector)>,
+    returning: Option<DirectionWindow>,
+    blocking: Option<DirectionWindow>,
+}
+
+impl SnapbackFilter {
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn sample(&mut self, raw: Vector, now_ms: u64, window_ms: u64) -> FilteredSample {
+        let input = raw.bounded();
+        let raw_sample = FilteredSample {
+            input,
+            end_drag: false,
+        };
+        let previous = self.previous.replace((now_ms, input));
+        if window_ms == 0 {
+            self.returning = None;
+            self.blocking = None;
+            return raw_sample;
+        }
+        let magnitude = input.magnitude();
+        if let Some(block) = self.blocking.take().filter(|block| now_ms < block.until_ms) {
+            // A fresh push in the original direction can resume during the window.
+            if magnitude <= CENTER_RADIUS || input.dot(block.direction) <= 0.0 {
+                self.blocking = Some(block);
+                return FilteredSample {
+                    input: Vector::ZERO,
+                    end_drag: false,
+                };
+            }
+            self.blocking = Some(block);
+            return raw_sample;
+        }
+        let Some((previous_ms, previous_input)) = previous else {
+            return raw_sample;
+        };
+        let elapsed_ms = now_ms.saturating_sub(previous_ms);
+        let previous_magnitude = previous_input.magnitude();
+        let drop = previous_magnitude - magnitude;
+        if (1..=RETURN_TRACK_MS).contains(&elapsed_ms)
+            && previous_magnitude >= LARGE_DEFLECTION
+            && drop >= MIN_MAGNITUDE_DROP
+            && drop / elapsed_ms as f64 >= MIN_RETURN_PER_MS
+        {
+            self.returning = Some(DirectionWindow {
+                direction: previous_input,
+                until_ms: now_ms.saturating_add(RETURN_TRACK_MS),
+            });
+        }
+
+        if let Some(returning) = self
+            .returning
+            .filter(|returning| now_ms < returning.until_ms)
+        {
+            let crossed = input.dot(returning.direction) < 0.0;
+            if magnitude <= CENTER_RADIUS || (crossed && magnitude <= MAX_OVERSHOOT) {
+                self.returning = None;
+                self.blocking = Some(DirectionWindow {
+                    direction: returning.direction,
+                    until_ms: now_ms.saturating_add(window_ms),
+                });
+                return FilteredSample {
+                    input: Vector::ZERO,
+                    end_drag: true,
+                };
+            }
+            if magnitude > previous_magnitude || crossed {
+                self.returning = None;
+            }
+        } else {
+            self.returning = None;
+        }
+        raw_sample
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn horizontal(x: f64) -> Vector {
+        Vector { x, y: 0.0 }
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn radial_deadzone_remaps_remaining_range_and_preserves_direction() {
+        assert_eq!(
+            normalize_deadzone(Vector { x: 0.06, y: 0.08 }, 0.12),
+            Vector::ZERO
+        );
+        assert_close(normalize_deadzone(horizontal(0.56), 0.12).x, 0.5);
+        let diagonal = normalize_deadzone(Vector { x: -1.0, y: 1.0 }, 0.12);
+        assert_close(diagonal.magnitude(), 1.0);
+        assert_close(diagonal.x, -diagonal.y);
+        assert_eq!(normalize_deadzone(horizontal(f64::NAN), 0.12), Vector::ZERO);
+    }
+
+    #[test]
+    fn exponent_and_speed_calculate_fractional_pixel_displacement() {
+        let config = StickCurveConfig::default();
+        let half = curved_velocity(horizontal(-0.56), &config, 1.0);
+        assert_close(half.x, -0.5_f64.powf(2.4) * 650.0);
+        let full = curved_velocity(horizontal(1.0), &config, 0.30);
+        assert_close(full.x, 195.0);
+        assert_close(displacement(full, 4).x, 0.78);
+        assert_eq!(curved_velocity(Vector::ZERO, &config, 1.0), Vector::ZERO);
+    }
+
+    #[test]
+    fn fast_return_ends_drag_once_and_blocks_opposite_overshoot_for_45_ms() {
+        let mut filter = SnapbackFilter::default();
+        assert_eq!(filter.sample(horizontal(0.9), 0, 45).input, horizontal(0.9));
+        assert!(!filter.sample(horizontal(0.5), 4, 45).end_drag);
+        assert_eq!(
+            filter.sample(horizontal(-0.24), 8, 45),
+            FilteredSample {
+                input: Vector::ZERO,
+                end_drag: true,
+            }
+        );
+        assert_eq!(
+            filter.sample(horizontal(-0.35), 52, 45),
+            FilteredSample {
+                input: Vector::ZERO,
+                end_drag: false,
+            }
+        );
+        assert_eq!(
+            filter.sample(horizontal(-0.35), 53, 45).input,
+            horizontal(-0.35)
+        );
+    }
+
+    #[test]
+    fn filter_passes_slow_or_deliberate_reversals_and_can_be_disabled() {
+        let mut filter = SnapbackFilter::default();
+        filter.sample(horizontal(0.8), 0, 45);
+        filter.sample(horizontal(0.4), 25, 45);
+        assert_eq!(
+            filter.sample(horizontal(-0.25), 50, 45).input,
+            horizontal(-0.25)
+        );
+        filter.reset();
+        filter.sample(horizontal(0.8), 0, 45);
+        assert_eq!(
+            filter.sample(horizontal(-0.8), 4, 45).input,
+            horizontal(-0.8)
+        );
+        filter.reset();
+        filter.sample(horizontal(0.8), 0, 0);
+        assert_eq!(
+            filter.sample(horizontal(-0.25), 4, 0).input,
+            horizontal(-0.25)
+        );
+    }
+
+    #[test]
+    fn center_sample_stops_drag_before_a_rebound_is_seen() {
+        let mut filter = SnapbackFilter::default();
+        filter.sample(horizontal(0.8), 0, 45);
+        assert!(filter.sample(horizontal(0.1), 4, 45).end_drag);
+        assert_eq!(filter.sample(horizontal(-0.3), 8, 45).input, Vector::ZERO);
+        assert_eq!(
+            filter.sample(horizontal(0.6), 12, 45).input,
+            horizontal(0.6)
+        );
+    }
+}
