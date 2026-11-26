@@ -16,10 +16,11 @@
 
 ##  2. 强制开工、文档权限与完工门禁（Definition of Done）
 
-### 2.1 开工三步检查
+### 2.1 开工检查
 每次新会话动手写代码前，必须依次执行：
-1. 通读 `AGENTS.md`、`docs/SPEC.md`、`PROJECT_STATUS.md`。
-2. 在终端执行 `git status` 与 `git log -n 5 --stat`，确认另一位 AI 的最新代码落盘情况，禁止基于猜测开工。
+1. 在终端执行 `git status`、`git pull --rebase` 与 `git log -n 5 --stat`，拉齐远程最新代码并确认上一棒改动。
+2. **依赖自检**：若本地缺少 `node_modules/`，或本次 `git pull` 的变动包含 `package.json` / `package-lock.json`，立即执行 `npm install`（后端 Rust 依赖由 `cargo check` 自动补齐，无需手动安装）。
+3. 通读 `AGENTS.md`、`docs/SPEC.md`、`PROJECT_STATUS.md`，确认当前阶段目标与禁区后再开工。
 
 ### 2.2 文档分级修改权
 * `AGENTS.md`：**只读**。未经用户明确指示，严禁 AI 自行修改本文件。
