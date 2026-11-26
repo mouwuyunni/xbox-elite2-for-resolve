@@ -1,0 +1,195 @@
+import type {
+  AnchorKind,
+  AppProfile,
+  HoldLayerConfig,
+  InternalCommand,
+  MacroStep,
+  SlotPage,
+  StickBinding,
+  StickCurveConfig,
+  TriggerConfig,
+} from "./types";
+
+const DEFAULT_HOLD_MS = 220;
+
+const defaultCurve = (): StickCurveConfig => ({
+  deadzone: 0.12,
+  exponent: 2.4,
+  maxSpeedPxPerSec: 650,
+  releaseDebounceMs: 80,
+  snapbackWindowMs: 45,
+  handshakeDelayMs: 12,
+});
+
+const chord = (keys: string[]): MacroStep => ({ type: "keyChord", keys });
+
+const instant = (action: MacroStep[]): TriggerConfig => ({
+  type: "instant",
+  action,
+});
+
+const shortcut = (keys: string[]): TriggerConfig => instant([chord(keys)]);
+
+const internal = (command: InternalCommand): TriggerConfig =>
+  instant([{ type: "internal", command }]);
+
+const tapHold = (onTap: MacroStep[], onHold: MacroStep[]): TriggerConfig => ({
+  type: "tap_hold",
+  holdMs: DEFAULT_HOLD_MS,
+  onTap,
+  onHold,
+});
+
+const createPage = (
+  id: string,
+  name: string,
+  stickBinding: StickBinding,
+  kind: AnchorKind,
+  slots: Array<[string, string]>
+): SlotPage => ({
+  id,
+  name,
+  stickBinding,
+  slots: slots.map(([slotId, label]) => ({
+    id: slotId,
+    label,
+    kind,
+    button: "left",
+    pos: { relX: 0, relY: 0 },
+    calibrated: false,
+  })),
+});
+
+export function createDefaultProfile(): AppProfile {
+  const precisionLayer: HoldLayerConfig = {
+    type: "hold_layer",
+    layerId: "ls_precision",
+    layerLabel: "精调 30%",
+    sensitivityScale: 0.3,
+    overrides: {
+      LB: internal("prev_slot_page"),
+      RB: internal("next_slot_page"),
+      RS: shortcut(["Ctrl", "Home"]),
+      DPAD_UP: shortcut(["Up"]),
+      DPAD_DOWN: shortcut(["Down"]),
+      DPAD_LEFT: shortcut(["Left"]),
+      DPAD_RIGHT: shortcut(["Right"]),
+      Y: shortcut(["Alt", "P"]),
+      B: shortcut(["Ctrl", "Shift", "Z"]),
+      X: shortcut(["Shift", "H"]),
+      A: shortcut(["Ctrl", "Shift", "W"]),
+    },
+    cursorOverrides: {
+      A: internal("mouse_middle_click"),
+    },
+  };
+
+  const inspectOverrides: Record<string, TriggerConfig> = {};
+  for (const key of [
+    "LB",
+    "RB",
+    "LS",
+    "RS",
+    "LT",
+    "DPAD_UP",
+    "DPAD_DOWN",
+    "DPAD_LEFT",
+    "DPAD_RIGHT",
+    "A",
+    "B",
+    "X",
+    "Y",
+  ]) {
+    inspectOverrides[key] = instant([]);
+  }
+  inspectOverrides.RT = {
+    type: "momentary_toggle",
+    onPress: [chord(["Ctrl", "D"])],
+    onRelease: [chord(["Ctrl", "D"])],
+  };
+
+  const inspectLayer: HoldLayerConfig = {
+    type: "hold_layer",
+    layerId: "fullscreen_inspect",
+    layerLabel: "全屏检视",
+    lockAxes: true,
+    onEnter: [chord(["Ctrl", "F"])],
+    onExit: [chord(["Ctrl", "F"])],
+    overrides: inspectOverrides,
+  };
+
+  const inspectBinding = (onTap: MacroStep[]): TriggerConfig => ({
+    type: "tap_hold",
+    holdMs: DEFAULT_HOLD_MS,
+    onTap,
+    onHold: [],
+    onHoldLayer: structuredClone(inspectLayer),
+  });
+
+  const addNode = chord(["Alt", "S"]);
+  const addFourNodes: MacroStep[] = [
+    addNode,
+    { type: "wait", ms: 40 },
+    addNode,
+    { type: "wait", ms: 40 },
+    addNode,
+    { type: "wait", ms: 40 },
+    addNode,
+  ];
+
+  return {
+    version: 1,
+    activeLayoutId: "default",
+    leftStickCurve: defaultCurve(),
+    rightStickCurve: defaultCurve(),
+    triggerCurve: defaultCurve(),
+    cursorCurve: defaultCurve(),
+    pages: [
+      createPage("primary_wheels", "一级色轮", "left", "drag_2d", [
+        ["primary_lift", "Lift 暗部"],
+        ["primary_gamma", "Gamma 中灰"],
+        ["primary_gain", "Gain 亮部"],
+        ["primary_offset", "Offset 偏移"],
+      ]),
+      createPage("topbar_sliders", "顶栏参数", "left", "drag_1d", [
+        ["topbar_contrast", "对比度 Contrast"],
+        ["topbar_pivot", "轴心 Pivot"],
+        ["topbar_temp", "色温 Temp"],
+        ["topbar_tint", "色调 Tint"],
+        ["topbar_color_boost", "色彩增强 Color Boost"],
+      ]),
+      createPage("hdr_wheels", "HDR 色轮", "right", "drag_2d", [
+        ["hdr_black", "Black"],
+        ["hdr_dark", "Dark"],
+        ["hdr_shadow", "Shadow"],
+        ["hdr_light", "Light"],
+        ["hdr_highlight", "Highlight"],
+        ["hdr_specular", "Specular"],
+        ["hdr_global", "Global"],
+      ]),
+    ],
+    bindings: {
+      LB: internal("prev_left_slot"),
+      RB: internal("next_left_slot"),
+      LS: precisionLayer,
+      RS: tapHold([chord(["Ctrl", "D"])], [chord(["Shift", "D"])]),
+      DPAD_UP: internal("prev_right_slot"),
+      DPAD_DOWN: internal("next_right_slot"),
+      DPAD_LEFT: internal("prev_right_slot"),
+      DPAD_RIGHT: internal("next_right_slot"),
+      Y: tapHold([addNode], addFourNodes),
+      B: shortcut(["Ctrl", "Z"]),
+      X: internal("toggle_cursor_mode"),
+      A: inspectBinding([chord(["Space"])]),
+      VIEW: tapHold([], [{ type: "internal", command: "toggle_suspend" }]),
+      MENU: internal("open_main_window"),
+    },
+    cursorOverrides: {
+      A: inspectBinding([{ type: "internal", command: "mouse_left_hold" }]),
+    },
+  };
+}
+
+export function cloneProfile(profile: AppProfile): AppProfile {
+  return structuredClone(profile);
+}

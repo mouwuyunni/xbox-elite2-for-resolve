@@ -1,0 +1,422 @@
+import { cloneProfile, createDefaultProfile } from "./defaultProfile";
+import type {
+  AppProfile,
+  CoordPickResult,
+  CursorLockOwner,
+  IpcEventMap,
+  IpcEventName,
+  MockScenarioId,
+  MockScenarioMeta,
+  RuntimeState,
+  TelemetryFrame,
+  UnlistenFn,
+  WatchdogAlert,
+} from "./types";
+
+export const MOCK_SCENARIOS: MockScenarioMeta[] = [
+  { id: "anchor", label: "调色锚点", description: "Resolve 前台 · 一级色轮 Gamma" },
+  { id: "hold_precision", label: "LS 精调层", description: "30% 慢速精调 + 动态键位提示" },
+  { id: "hold_inspect", label: "全屏检视层", description: "长按 A 全屏 · RT 按住闪切对比" },
+  { id: "cursor", label: "虚拟光标", description: "悬浮光标模式 · 光环跟随激活" },
+  { id: "calibrating", label: "标定中", description: "等待左键拾取目标坐标" },
+  { id: "uipi_mismatch", label: "UIPI 告警", description: "Resolve 为管理员权限，需提权" },
+  { id: "suspended", label: "已挂起", description: "全局映射暂停，释放所有输入" },
+  { id: "idle", label: "空闲待机", description: "未聚焦 Resolve 或手柄待连接" },
+];
+
+type Listener<K extends IpcEventName> = (payload: IpcEventMap[K]) => void;
+
+type BroadcastEnvelope =
+  | { kind: "state"; state: RuntimeState; scenario: MockScenarioId }
+  | { kind: "profile"; profile: AppProfile }
+  | { kind: "alert"; alert: WatchdogAlert }
+  | { kind: "coord_picked"; result: CoordPickResult };
+
+function createScenarioState(scenario: MockScenarioId): RuntimeState {
+  const base: RuntimeState = {
+    mode: "anchor",
+    isResolveFocused: true,
+    controllerConnected: true,
+    uipiMismatch: false,
+    activePageName: "一级色轮",
+    activeSlotId: "primary_gamma",
+    activeSlotLabel: "Gamma 中灰",
+    activeLayerId: null,
+    activeLayerLabel: null,
+    activeHints: [],
+    cursorLockOwner: "none",
+  };
+
+  switch (scenario) {
+    case "idle":
+      return {
+        ...base,
+        mode: "idle",
+        isResolveFocused: false,
+        controllerConnected: false,
+        cursorLockOwner: "none",
+      };
+    case "suspended":
+      return {
+        ...base,
+        mode: "suspended",
+        isResolveFocused: true,
+        controllerConnected: true,
+        cursorLockOwner: "none",
+      };
+    case "anchor":
+      return {
+        ...base,
+        mode: "anchor",
+        cursorLockOwner: "left_stick",
+      };
+    case "cursor":
+      return {
+        ...base,
+        mode: "cursor",
+        activePageName: "虚拟光标",
+        activeSlotId: "virtual_cursor",
+        activeSlotLabel: "自由定位",
+        cursorLockOwner: "left_stick",
+      };
+    case "calibrating":
+      return {
+        ...base,
+        mode: "calibrating",
+        activePageName: "一级色轮",
+        activeSlotId: "primary_gamma",
+        activeSlotLabel: "Gamma 中灰",
+        cursorLockOwner: "none",
+      };
+    case "hold_precision":
+      return {
+        ...base,
+        mode: "anchor",
+        activeLayerId: "ls_precision",
+        activeLayerLabel: "精调 30%",
+        activeHints: [
+          { key: "LB/RB", label: "切页" },
+          { key: "RS", label: "重置节点" },
+          { key: "Y", label: "并行节点" },
+          { key: "B", label: "重做" },
+          { key: "X", label: "高亮" },
+        ],
+        cursorLockOwner: "left_stick",
+      };
+    case "hold_inspect":
+      return {
+        ...base,
+        mode: "anchor",
+        activeLayerId: "fullscreen_inspect",
+        activeLayerLabel: "全屏检视",
+        activeHints: [{ key: "RT", label: "按住 Ctrl+D 对比" }],
+        cursorLockOwner: "none",
+      };
+    case "uipi_mismatch":
+      return {
+        ...base,
+        mode: "anchor",
+        uipiMismatch: true,
+        cursorLockOwner: "none",
+      };
+  }
+}
+
+function createMockDefaultProfile(): AppProfile {
+  const profile = createDefaultProfile();
+  // Pre-calibrate two sample anchors in offline mock mode so Bento cards look informative immediately.
+  const primary = profile.pages[0];
+  if (primary?.slots[0]) {
+    primary.slots[0].pos = { relX: 0.145, relY: 0.742 };
+    primary.slots[0].secondaryPos = { relX: 0.145, relY: 0.858 };
+    primary.slots[0].calibrated = true;
+  }
+  if (primary?.slots[1]) {
+    primary.slots[1].pos = { relX: 0.285, relY: 0.742 };
+    primary.slots[1].secondaryPos = { relX: 0.285, relY: 0.858 };
+    primary.slots[1].resetPos = { relX: 0.324, relY: 0.648 };
+    primary.slots[1].calibrated = true;
+  }
+  return profile;
+}
+
+class MockBackendEngine {
+  private scenario: MockScenarioId = "anchor";
+  private state: RuntimeState = createScenarioState("anchor");
+  private preCalibrateState: RuntimeState | null = null;
+  private calibrationTargetId: string | null = null;
+  private profile: AppProfile = createMockDefaultProfile();
+  private telemetryTimer: number | null = null;
+  private telemetryPhase = 0;
+  private channel: BroadcastChannel | null = null;
+
+  private listeners: { [K in IpcEventName]: Set<Listener<K>> } = {
+    state_changed: new Set(),
+    telemetry_frame: new Set(),
+    coord_picked: new Set(),
+    watchdog_alert: new Set(),
+  };
+
+  constructor() {
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        this.channel = new BroadcastChannel("xbox-elite2-for-resolve-mock");
+        this.channel.onmessage = (event: MessageEvent<BroadcastEnvelope>) => {
+          const msg = event.data;
+          if (!msg || typeof msg !== "object") return;
+          if (msg.kind === "state") {
+            this.scenario = msg.scenario;
+            this.state = structuredClone(msg.state);
+            this.emitLocal("state_changed", structuredClone(this.state));
+          } else if (msg.kind === "profile") {
+            this.profile = cloneProfile(msg.profile);
+          } else if (msg.kind === "alert") {
+            this.emitLocal("watchdog_alert", msg.alert);
+          } else if (msg.kind === "coord_picked") {
+            this.emitLocal("coord_picked", msg.result);
+          }
+        };
+      } catch {
+        this.channel = null;
+      }
+    }
+  }
+
+  private emitLocal<K extends IpcEventName>(event: K, payload: IpcEventMap[K]) {
+    for (const listener of this.listeners[event]) {
+      listener(payload);
+    }
+  }
+
+  private broadcast(msg: BroadcastEnvelope) {
+    try {
+      this.channel?.postMessage(msg);
+    } catch {
+      // Ignore BroadcastChannel errors in restricted contexts.
+    }
+  }
+
+  private commitState(next: RuntimeState, scenario = this.scenario) {
+    this.scenario = scenario;
+    this.state = structuredClone(next);
+    this.emitLocal("state_changed", structuredClone(this.state));
+    this.broadcast({ kind: "state", state: this.state, scenario: this.scenario });
+  }
+
+  subscribe<K extends IpcEventName>(event: K, handler: Listener<K>): UnlistenFn {
+    const bucket = this.listeners[event];
+    bucket.add(handler);
+    return () => {
+      bucket.delete(handler);
+    };
+  }
+
+  getScenario(): MockScenarioId {
+    return this.scenario;
+  }
+
+  setScenario(scenario: MockScenarioId) {
+    this.preCalibrateState = null;
+    this.calibrationTargetId = null;
+    const next = createScenarioState(scenario);
+    this.commitState(next, scenario);
+    if (scenario === "uipi_mismatch") {
+      this.triggerAlert(
+        "uipi_mismatch",
+        "达芬奇权限高于本工具，已执行输入释放"
+      );
+    }
+  }
+
+  setCursorLockOwner(owner: CursorLockOwner) {
+    this.commitState({ ...this.state, cursorLockOwner: owner });
+  }
+
+  toggleResolveFocus() {
+    const focused = !this.state.isResolveFocused;
+    const mode =
+      this.state.mode === "suspended" || this.state.mode === "calibrating"
+        ? this.state.mode
+        : focused && this.state.controllerConnected
+          ? "anchor"
+          : "idle";
+    this.commitState({
+      ...this.state,
+      isResolveFocused: focused,
+      mode,
+      cursorLockOwner: focused ? this.state.cursorLockOwner : "none",
+    });
+  }
+
+  toggleControllerConnected() {
+    const connected = !this.state.controllerConnected;
+    const mode =
+      this.state.mode === "suspended" || this.state.mode === "calibrating"
+        ? this.state.mode
+        : connected && this.state.isResolveFocused
+          ? "anchor"
+          : "idle";
+    this.commitState({
+      ...this.state,
+      controllerConnected: connected,
+      mode,
+      cursorLockOwner: connected ? this.state.cursorLockOwner : "none",
+    });
+    if (!connected) {
+      this.triggerAlert("controller_disconnected", "手柄断开，已执行输入释放");
+    }
+  }
+
+  toggleUipiMismatch() {
+    const uipiMismatch = !this.state.uipiMismatch;
+    this.commitState({ ...this.state, uipiMismatch });
+    if (uipiMismatch) {
+      this.triggerAlert(
+        "uipi_mismatch",
+        "达芬奇权限高于本工具，已执行输入释放"
+      );
+    }
+  }
+
+  triggerAlert(code: string, message: string) {
+    const alert: WatchdogAlert = { code, message };
+    this.emitLocal("watchdog_alert", alert);
+    this.broadcast({ kind: "alert", alert });
+  }
+
+  simulateCoordPick(relX = 0.285, relY = 0.742) {
+    const targetId = this.calibrationTargetId ?? this.state.activeSlotId ?? "primary_gamma";
+    const result: CoordPickResult = {
+      targetId,
+      relX,
+      relY,
+      clientWidth: 2560,
+      clientHeight: 1440,
+    };
+    this.emitLocal("coord_picked", result);
+    this.broadcast({ kind: "coord_picked", result });
+    if (this.state.mode === "calibrating") {
+      const restored = this.preCalibrateState ?? createScenarioState("anchor");
+      this.preCalibrateState = null;
+      this.calibrationTargetId = null;
+      this.commitState(restored);
+    }
+  }
+
+  async getRuntimeState(): Promise<RuntimeState> {
+    return structuredClone(this.state);
+  }
+
+  async getProfile(): Promise<AppProfile> {
+    return cloneProfile(this.profile);
+  }
+
+  async saveProfile(profile: AppProfile): Promise<void> {
+    this.profile = cloneProfile(profile);
+    this.broadcast({ kind: "profile", profile: this.profile });
+  }
+
+  async resetDefaultProfile(): Promise<AppProfile> {
+    this.profile = createDefaultProfile();
+    this.broadcast({ kind: "profile", profile: this.profile });
+    return cloneProfile(this.profile);
+  }
+
+  async setSuspended(suspended: boolean): Promise<void> {
+    if (suspended) {
+      this.commitState(
+        {
+          ...this.state,
+          mode: "suspended",
+          activeLayerId: null,
+          activeLayerLabel: null,
+          activeHints: [],
+          cursorLockOwner: "none",
+        },
+        "suspended"
+      );
+      this.triggerAlert("suspended", "映射已挂起，已执行输入释放");
+    } else {
+      const nextMode =
+        this.state.isResolveFocused && this.state.controllerConnected
+          ? "anchor"
+          : "idle";
+      this.commitState(
+        {
+          ...this.state,
+          mode: nextMode,
+        },
+        nextMode === "anchor" ? "anchor" : "idle"
+      );
+    }
+  }
+
+  async startCoordPick(targetId: string, label: string): Promise<void> {
+    if (this.state.mode !== "calibrating") {
+      this.preCalibrateState = structuredClone(this.state);
+    }
+    this.calibrationTargetId = targetId;
+    this.commitState(
+      {
+        ...this.state,
+        mode: "calibrating",
+        activeSlotId: targetId,
+        activeSlotLabel: label,
+        activeLayerId: null,
+        activeLayerLabel: null,
+        activeHints: [],
+        cursorLockOwner: "none",
+      },
+      "calibrating"
+    );
+  }
+
+  async cancelCoordPick(): Promise<void> {
+    if (this.state.mode !== "calibrating") return;
+    const restored = this.preCalibrateState ?? createScenarioState("anchor");
+    this.preCalibrateState = null;
+    this.calibrationTargetId = null;
+    this.commitState(restored);
+  }
+
+  async setTelemetryEnabled(enabled: boolean): Promise<void> {
+    if (enabled && this.telemetryTimer === null && typeof window !== "undefined") {
+      this.telemetryTimer = window.setInterval(() => {
+        this.telemetryPhase += 0.09;
+        const t = this.telemetryPhase;
+        const rawLx = Number((Math.sin(t) * 0.72).toFixed(3));
+        const rawLy = Number((Math.sin(t * 0.63) * 0.58).toFixed(3));
+        const mag = Math.hypot(rawLx, rawLy);
+        const curve = this.profile.leftStickCurve;
+        const gain =
+          mag > curve.deadzone
+            ? Math.pow((mag - curve.deadzone) / (1 - curve.deadzone), curve.exponent) *
+              (curve.maxSpeedPxPerSec / 60)
+            : 0;
+        const outDx = mag > 0 ? Number(((rawLx / mag) * gain).toFixed(2)) : 0;
+        const outDy = mag > 0 ? Number(((-rawLy / mag) * gain).toFixed(2)) : 0;
+        const frame: TelemetryFrame = {
+          rawLx,
+          rawLy,
+          outDx,
+          outDy,
+          rawRx: Number((Math.cos(t * 0.5) * 0.35).toFixed(3)),
+          rawRy: Number((Math.sin(t * 0.4) * 0.28).toFixed(3)),
+          rawLt: Number(((Math.sin(t * 0.7) * 0.5 + 0.5) * 0.45).toFixed(3)),
+          rawRt: Number(((Math.cos(t * 0.7) * 0.5 + 0.5) * 0.65).toFixed(3)),
+        };
+        this.emitLocal("telemetry_frame", frame);
+      }, 33);
+    } else if (!enabled && this.telemetryTimer !== null) {
+      window.clearInterval(this.telemetryTimer);
+      this.telemetryTimer = null;
+    }
+  }
+
+  async restartAsAdmin(): Promise<void> {
+    this.commitState({ ...this.state, uipiMismatch: false });
+    this.triggerAlert("elevated_mock", "离线 Mock：已模拟以管理员权限重启");
+  }
+}
+
+export const mockBackend = new MockBackendEngine();
