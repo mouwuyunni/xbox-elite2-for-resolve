@@ -1,0 +1,35 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Xbox Elite 2 for Resolve",
+  "version": "0.1.0",
+  "identifier": "io.github.mouwuyunni.xbox-elite2-for-resolve",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main", "url": "index.html#main", "title": "Xbox Elite 2 for Resolve",
+        "width": 1080, "height": 720, "center": true, "decorations": false
+      },
+      {
+        "label": "hud", "url": "index.html#hud", "title": "HUD",
+        "width": 360, "height": 48, "visible": false, "resizable": false,
+        "transparent": true, "decorations": false, "alwaysOnTop": true,
+        "skipTaskbar": true, "shadow": false, "focus": false, "focusable": false
+      },
+      {
+        "label": "cursor-halo", "url": "index.html#cursor-halo", "title": "Cursor Halo",
+        "width": 64, "height": 64, "minWidth": 64, "minHeight": 64,
+        "maxWidth": 64, "maxHeight": 64, "visible": false, "resizable": false,
+        "transparent": true, "decorations": false, "alwaysOnTop": true,
+        "skipTaskbar": true, "shadow": false, "focus": false, "focusable": false
+      }
+    ],
+    "trayIcon": { "id": "main-tray", "iconPath": "icons/icon.ico", "tooltip": "Xbox Elite 2 for Resolve" }
+  },
+  "bundle": { "active": true, "icon": ["icons/icon.ico"] }
+}
