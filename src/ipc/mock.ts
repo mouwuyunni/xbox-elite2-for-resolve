@@ -284,12 +284,30 @@ class MockBackendEngine {
     this.broadcast({ kind: "alert", alert });
   }
 
-  simulateCoordPick(relX = 0.285, relY = 0.742) {
+  simulateCoordPick(relX?: number, relY?: number) {
     const targetId = this.calibrationTargetId ?? this.state.activeSlotId ?? "primary_gamma";
+    // Produce deterministic yet varied realistic Resolve coordinates when not explicitly supplied.
+    let hash = 0;
+    for (let i = 0; i < targetId.length; i++) {
+      hash = (hash * 31 + targetId.charCodeAt(i)) % 997;
+    }
+    const computedX = relX ?? Number((0.14 + (hash % 68) * 0.01).toFixed(3));
+    const computedY =
+      relY ??
+      Number(
+        (targetId.includes("secondaryPos")
+          ? 0.855
+          : targetId.includes("resetPos")
+            ? 0.645
+            : targetId.includes("panelSwitchPos")
+              ? 0.612
+              : 0.72 + ((hash >> 3) % 12) * 0.01
+        ).toFixed(3)
+      );
     const result: CoordPickResult = {
       targetId,
-      relX,
-      relY,
+      relX: computedX,
+      relY: computedY,
       clientWidth: 2560,
       clientHeight: 1440,
     };

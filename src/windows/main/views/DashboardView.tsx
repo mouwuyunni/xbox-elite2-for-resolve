@@ -1,6 +1,12 @@
+import { useRef, useState } from "react";
 import { motion } from "framer-motion";
 import type { AppProfile, RuntimeState, WatchdogAlert } from "../../../ipc";
 import { BENTO_CARD_VARIANTS, SPRING_SNAPPY } from "../../../styles";
+import {
+  IconDownload,
+  IconRotateCcw,
+  IconUpload,
+} from "../../../components/Icons";
 import { HudCapsule } from "../../hud";
 import { CursorHaloGraphic } from "../../halo";
 import type { MainViewId } from "../NavRail";
@@ -9,8 +15,12 @@ interface DashboardViewProps {
   state: RuntimeState;
   profile: AppProfile | null;
   alert: WatchdogAlert | null;
+  saving: boolean;
   onNavigate: (view: MainViewId) => void;
   onToggleSuspend: () => void;
+  onExportProfile: () => void;
+  onImportProfileText: (raw: string) => Promise<void>;
+  onResetDefault: () => Promise<boolean>;
 }
 
 const MODE_LABELS: Record<RuntimeState["mode"], { label: string; desc: string }> = {
@@ -32,9 +42,16 @@ export function DashboardView({
   state,
   profile,
   alert,
+  saving,
   onNavigate,
   onToggleSuspend,
+  onExportProfile,
+  onImportProfileText,
+  onResetDefault,
 }: DashboardViewProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+
   const modeInfo = MODE_LABELS[state.mode];
 
   const allSlots = profile?.pages.flatMap((page) => page.slots) ?? [];
@@ -42,6 +59,14 @@ export function DashboardView({
   const totalSlots = allSlots.length;
   const calibrationPct =
     totalSlots > 0 ? Math.round((calibratedCount / totalSlots) * 100) : 0;
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    await onImportProfileText(text);
+  };
 
   return (
     <div className="grid grid-cols-12 gap-4">
@@ -143,9 +168,9 @@ export function DashboardView({
             whileTap={{ scale: 0.96 }}
             transition={SPRING_SNAPPY}
             onClick={() => onNavigate("calibration")}
-            className="rounded-full bg-[#282A2E] px-3.5 py-1.5 text-[12px] font-semibold text-[#F2F4F8] transition-colors hover:bg-[#303338]"
+            className="rounded-full bg-[#3B82F6] px-3.5 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-[#2563EB]"
           >
-            前往标定
+            去标定坐标
           </motion.button>
         </div>
 
@@ -188,7 +213,7 @@ export function DashboardView({
               响应曲线与防抖参数
             </div>
             <div className="text-[11.5px] text-[#6F7684]">
-              已加载自 AppProfile · 左摇杆默认曲线快照
+              左摇杆当前生效曲线快照
             </div>
           </div>
           <motion.button
@@ -199,7 +224,7 @@ export function DashboardView({
             onClick={() => onNavigate("tuning")}
             className="rounded-full bg-[#282A2E] px-3 py-1 text-[11.5px] font-semibold text-[#F2F4F8] hover:bg-[#303338]"
           >
-            查看遥测
+            调校曲线
           </motion.button>
         </div>
 
@@ -211,7 +236,7 @@ export function DashboardView({
             />
             <MetricTile
               label="指数曲线"
-              value={profile.leftStickCurve.exponent.toFixed(1)}
+              value={profile.leftStickCurve.exponent.toFixed(2)}
             />
             <MetricTile
               label="满偏速度"
@@ -237,21 +262,21 @@ export function DashboardView({
         )}
       </motion.section>
 
-      {/* Bindings & safety quick card */}
+      {/* Bindings, safety & profile backup card */}
       <motion.section
         custom={3}
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="col-span-12 flex flex-col justify-between gap-4 rounded-[24px] bg-[#1E1F22] p-5 md:col-span-6"
+        className="col-span-12 flex flex-col justify-between gap-3.5 rounded-[24px] bg-[#1E1F22] p-5 md:col-span-6"
       >
         <div className="flex items-center justify-between">
           <div>
             <div className="text-[14px] font-semibold text-[#F2F4F8]">
-              精英二代按键与安全护栏
+              配置管理与安全护栏
             </div>
             <div className="text-[11.5px] text-[#6F7684]">
-              硬件扫描码宏 · 单光标互斥锁 · 失焦自动释放
+              导出 / 导入 JSON 配置 · UIPI 权限监测 · 一键恢复默认
             </div>
           </div>
           <motion.button
@@ -269,7 +294,7 @@ export function DashboardView({
         <div className="grid grid-cols-2 gap-2.5">
           <div className="rounded-[16px] bg-[#16171A] p-3">
             <div className="text-[10.5px] text-[#6F7684]">已配置按键</div>
-            <div className="mt-1 text-[18px] font-semibold text-[#F2F4F8]">
+            <div className="mt-1 text-[17px] font-semibold text-[#F2F4F8]">
               {profile ? Object.keys(profile.bindings).length : 0} 键
             </div>
             <div className="mt-0.5 text-[11px] text-[#A1A7B3]">
@@ -279,7 +304,7 @@ export function DashboardView({
           <div className="rounded-[16px] bg-[#16171A] p-3">
             <div className="text-[10.5px] text-[#6F7684]">UIPI 权限检查</div>
             <div
-              className={`mt-1 text-[18px] font-semibold ${
+              className={`mt-1 text-[17px] font-semibold ${
                 state.uipiMismatch ? "text-[#FBBF24]" : "text-[#34D399]"
               }`}
             >
@@ -291,17 +316,74 @@ export function DashboardView({
           </div>
         </div>
 
-        <div className="flex items-center justify-between rounded-[16px] bg-[#16171A] px-3.5 py-2.5">
-          <div className="text-[12px] text-[#A1A7B3]">
-            长按手柄 <span className="font-mono font-semibold text-[#F2F4F8]">View</span>{" "}
-            可随时全局挂起 / 恢复
+        {/* Profile JSON backup/restore & quick suspend row */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[16px] bg-[#16171A] px-3 py-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={(e) => void handleFileChange(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={!profile || saving}
+              onClick={onExportProfile}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#282A2E] px-3 py-1 text-[11px] font-semibold text-[#F2F4F8] transition-colors hover:bg-[#303338] disabled:opacity-45"
+            >
+              <IconDownload className="h-3.5 w-3.5 text-[#60A5FA]" />
+              <span>导出 JSON</span>
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#282A2E] px-3 py-1 text-[11px] font-semibold text-[#F2F4F8] transition-colors hover:bg-[#303338] disabled:opacity-45"
+            >
+              <IconUpload className="h-3.5 w-3.5 text-[#34D399]" />
+              <span>导入 JSON</span>
+            </button>
+            {confirmReset ? (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={async () => {
+                    const ok = await onResetDefault();
+                    if (ok) setConfirmReset(false);
+                  }}
+                  className="rounded-full bg-[#F87171]/22 px-2.5 py-1 text-[11px] font-semibold text-[#FCA5A5] hover:bg-[#F87171]/32"
+                >
+                  确认重置
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="rounded-full bg-[#282A2E] px-2 py-1 text-[11px] text-[#A1A7B3]"
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setConfirmReset(true)}
+                className="inline-flex items-center gap-1 rounded-full bg-[#1E1F22] px-2.5 py-1 text-[11px] font-medium text-[#A1A7B3] transition-colors hover:bg-[#282A2E] hover:text-[#F2F4F8]"
+              >
+                <IconRotateCcw className="h-3 w-3" />
+                <span>恢复默认</span>
+              </button>
+            )}
           </div>
+
           <button
             type="button"
             onClick={onToggleSuspend}
-            className="rounded-full bg-[#282A2E] px-3 py-1 text-[11.5px] font-semibold text-[#F2F4F8] transition-colors hover:bg-[#303338]"
+            className="rounded-full bg-[#282A2E] px-3 py-1 text-[11px] font-semibold text-[#F2F4F8] transition-colors hover:bg-[#303338]"
           >
-            {state.mode === "suspended" ? "恢复映射" : "立即挂起"}
+            {state.mode === "suspended" ? "恢复映射" : "挂起映射"}
           </button>
         </div>
       </motion.section>

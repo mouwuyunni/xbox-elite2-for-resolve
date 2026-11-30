@@ -1,10 +1,19 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { useTelemetry, type AppProfile, type StickCurveConfig } from "../../../ipc";
+import {
+  cloneProfile,
+  useTelemetry,
+  type AppProfile,
+  type StickCurveConfig,
+} from "../../../ipc";
 import { BENTO_CARD_VARIANTS, SPRING_SNAPPY } from "../../../styles";
+import { IconCheck, IconRotateCcw } from "../../../components/Icons";
 
 interface TuningViewProps {
   profile: AppProfile | null;
+  saving: boolean;
+  onSaveProfile: (next: AppProfile, successTitle?: string) => Promise<boolean>;
+  onResetDefault: () => Promise<boolean>;
 }
 
 type CurveKey =
@@ -13,48 +22,189 @@ type CurveKey =
   | "triggerCurve"
   | "cursorCurve";
 
-const CURVE_TABS: Array<{ key: CurveKey; label: string }> = [
-  { key: "leftStickCurve", label: "左摇杆" },
-  { key: "rightStickCurve", label: "右摇杆" },
-  { key: "triggerCurve", label: "扳机轴" },
-  { key: "cursorCurve", label: "虚拟光标" },
+const CURVE_TABS: Array<{ key: CurveKey; label: string; desc: string }> = [
+  { key: "leftStickCurve", label: "左摇杆", desc: "主色轮 2D 与顶栏 1D 拖拽" },
+  { key: "rightStickCurve", label: "右摇杆", desc: "HDR 色轮 2D 拖拽" },
+  { key: "triggerCurve", label: "扳机轴", desc: "LT/RT 亮度环水平拖拽" },
+  { key: "cursorCurve", label: "虚拟光标", desc: "悬浮虚拟光标移动速度" },
 ];
 
-function buildCurvePath(curve: StickCurveConfig): string {
-  const points: string[] = [];
-  const samples = 48;
-  for (let i = 0; i <= samples; i++) {
-    const xNorm = i / samples;
-    const yNorm =
-      xNorm <= curve.deadzone
-        ? 0
-        : Math.pow(
-            (xNorm - curve.deadzone) / Math.max(0.001, 1 - curve.deadzone),
-            curve.exponent
-          );
-    const svgX = 16 + xNorm * 228;
-    const svgY = 144 - yNorm * 124;
-    points.push(`${i === 0 ? "M" : "L"}${svgX.toFixed(1)},${svgY.toFixed(1)}`);
-  }
-  return points.join(" ");
+const CURVE_PRESETS: Array<{ id: string; label: string; config: StickCurveConfig }> = [
+  {
+    id: "fine",
+    label: "细腻调色",
+    config: {
+      deadzone: 0.14,
+      exponent: 2.8,
+      maxSpeedPxPerSec: 520,
+      releaseDebounceMs: 90,
+      snapbackWindowMs: 50,
+      handshakeDelayMs: 12,
+    },
+  },
+  {
+    id: "balanced",
+    label: "默认均衡",
+    config: {
+      deadzone: 0.12,
+      exponent: 2.4,
+      maxSpeedPxPerSec: 650,
+      releaseDebounceMs: 80,
+      snapbackWindowMs: 45,
+      handshakeDelayMs: 12,
+    },
+  },
+  {
+    id: "agile",
+    label: "敏捷响应",
+    config: {
+      deadzone: 0.08,
+      exponent: 1.8,
+      maxSpeedPxPerSec: 900,
+      releaseDebounceMs: 60,
+      snapbackWindowMs: 35,
+      handshakeDelayMs: 10,
+    },
+  },
+];
+
+function evaluateCurve(xNorm: number, curve: StickCurveConfig): number {
+  const clamped = Math.min(1, Math.max(0, xNorm));
+  if (clamped <= curve.deadzone) return 0;
+  return Math.pow(
+    (clamped - curve.deadzone) / Math.max(0.001, 1 - curve.deadzone),
+    curve.exponent
+  );
 }
 
-export function TuningView({ profile }: TuningViewProps) {
+function buildCurvePaths(curve: StickCurveConfig): {
+  stroke: string;
+  fill: string;
+} {
+  const points: Array<[number, number]> = [];
+  const samples = 56;
+  for (let i = 0; i <= samples; i++) {
+    const xNorm = i / samples;
+    const yNorm = evaluateCurve(xNorm, curve);
+    const svgX = 20 + xNorm * 236;
+    const svgY = 144 - yNorm * 124;
+    points.push([svgX, svgY]);
+  }
+  const stroke = points
+    .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
+    .join(" ");
+  const fill = `${stroke} L256,144 L20,144 Z`;
+  return { stroke, fill };
+}
+
+function curvesEqual(a: StickCurveConfig, b: StickCurveConfig): boolean {
+  return (
+    Math.abs(a.deadzone - b.deadzone) < 1e-6 &&
+    Math.abs(a.exponent - b.exponent) < 1e-6 &&
+    Math.abs(a.maxSpeedPxPerSec - b.maxSpeedPxPerSec) < 1e-6 &&
+    a.releaseDebounceMs === b.releaseDebounceMs &&
+    a.snapbackWindowMs === b.snapbackWindowMs &&
+    a.handshakeDelayMs === b.handshakeDelayMs
+  );
+}
+
+export function TuningView({
+  profile,
+  saving,
+  onSaveProfile,
+  onResetDefault,
+}: TuningViewProps) {
   const [selectedKey, setSelectedKey] = useState<CurveKey>("leftStickCurve");
+  const [draft, setDraft] = useState<AppProfile | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+
   // Automatically enables backend 30Hz telemetry while TuningView is mounted, and stops on unmount.
   const telemetry = useTelemetry(true);
 
-  const curve: StickCurveConfig | null = profile ? profile[selectedKey] : null;
-  const curvePath = useMemo(() => (curve ? buildCurvePath(curve) : ""), [curve]);
+  useEffect(() => {
+    setDraft(profile ? cloneProfile(profile) : null);
+    setConfirmReset(false);
+  }, [profile]);
 
-  const rawX = telemetry?.rawLx ?? 0;
-  const rawY = telemetry?.rawLy ?? 0;
-  const dotX = 64 + rawX * 48;
-  const dotY = 64 - rawY * 48;
+  const curve: StickCurveConfig | null = draft ? draft[selectedKey] : null;
+  const activeTab = CURVE_TABS.find((t) => t.key === selectedKey) ?? CURVE_TABS[0];
+
+  const isDirty = useMemo(() => {
+    if (!profile || !draft) return false;
+    return (
+      !curvesEqual(profile.leftStickCurve, draft.leftStickCurve) ||
+      !curvesEqual(profile.rightStickCurve, draft.rightStickCurve) ||
+      !curvesEqual(profile.triggerCurve, draft.triggerCurve) ||
+      !curvesEqual(profile.cursorCurve, draft.cursorCurve)
+    );
+  }, [profile, draft]);
+
+  const paths = useMemo(
+    () => (curve ? buildCurvePaths(curve) : { stroke: "", fill: "" }),
+    [curve]
+  );
+
+  // Live magnitude projected onto the currently selected curve graph
+  const liveMag = useMemo(() => {
+    if (!telemetry) return 0;
+    if (selectedKey === "rightStickCurve") {
+      return Math.min(1, Math.hypot(telemetry.rawRx, telemetry.rawRy));
+    }
+    if (selectedKey === "triggerCurve") {
+      return Math.min(1, Math.max(telemetry.rawLt, telemetry.rawRt));
+    }
+    return Math.min(1, Math.hypot(telemetry.rawLx, telemetry.rawLy));
+  }, [telemetry, selectedKey]);
+
+  const liveCurveX = 20 + liveMag * 236;
+  const liveCurveY = curve ? 144 - evaluateCurve(liveMag, curve) * 124 : 144;
+
+  const updateCurveField = <K extends keyof StickCurveConfig>(
+    field: K,
+    value: StickCurveConfig[K]
+  ) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        [selectedKey]: {
+          ...prev[selectedKey],
+          [field]: value,
+        },
+      };
+    });
+  };
+
+  const applyPreset = (config: StickCurveConfig) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        [selectedKey]: { ...config },
+      };
+    });
+  };
+
+  const handleSave = async () => {
+    if (!draft) return;
+    await onSaveProfile(draft, "手感曲线已保存并热更新至引擎");
+  };
+
+  const handleRevert = () => {
+    if (!profile) return;
+    setDraft(cloneProfile(profile));
+  };
+
+  const handleConfirmReset = async () => {
+    const ok = await onResetDefault();
+    if (ok) {
+      setConfirmReset(false);
+    }
+  };
 
   return (
     <div className="grid grid-cols-12 gap-4">
-      {/* Left: Curve readout & preview */}
+      {/* Left: Interactive Curve Editor */}
       <motion.section
         custom={0}
         variants={BENTO_CARD_VARIANTS}
@@ -66,18 +216,18 @@ export function TuningView({ profile }: TuningViewProps) {
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-[16px] font-semibold text-[#F2F4F8]">
-                非线性手感曲线
+                非线性手感曲线编辑
               </h2>
-              <span className="rounded-full bg-[#282A2E] px-2.5 py-0.5 text-[10.5px] font-medium text-[#A1A7B3]">
-                P2-B 解锁滑块实时编辑
-              </span>
+              {isDirty && (
+                <span className="rounded-full bg-[#FBBF24]/18 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#FBBF24]">
+                  未保存修改
+                </span>
+              )}
             </div>
-            <p className="mt-0.5 text-[12px] text-[#6F7684]">
-              径向死区 + 指数增益 + Snapback 回弹滤波参数只读预览
-            </p>
+            <p className="mt-0.5 text-[12px] text-[#6F7684]">{activeTab.desc}</p>
           </div>
 
-          <div className="flex items-center gap-1 rounded-full bg-[#16171A] p-1">
+          <div className="flex flex-wrap items-center gap-1 rounded-full bg-[#16171A] p-1">
             {CURVE_TABS.map((tab) => {
               const active = tab.key === selectedKey;
               return (
@@ -103,64 +253,229 @@ export function TuningView({ profile }: TuningViewProps) {
           </div>
         </div>
 
-        {/* SVG curve chart */}
-        <div className="rounded-[20px] bg-[#16171A] p-4">
-          <svg viewBox="0 0 260 160" className="h-[180px] w-full">
+        {/* Interactive SVG Response Curve + Live Input Marker */}
+        <div className="relative rounded-[20px] bg-[#16171A] p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-medium text-[#6F7684]">
+              输入偏转 (0% → 100%) / 输出速度响应
+            </span>
+            <div className="flex items-center gap-1.5">
+              {CURVE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => applyPreset(preset.config)}
+                  className="rounded-full bg-[#1E1F22] px-2.5 py-0.5 text-[10.5px] font-medium text-[#A1A7B3] transition-colors hover:bg-[#282A2E] hover:text-[#F2F4F8]"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <svg viewBox="0 0 276 162" className="h-[172px] w-full">
+            <defs>
+              <linearGradient id="m3CurveFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#3B82F6" stopOpacity="0.28" />
+                <stop offset="100%" stopColor="#3B82F6" stopOpacity="0" />
+              </linearGradient>
+            </defs>
             {/* Subtle grid lines */}
             <g stroke="#282A2E" strokeWidth="1">
-              <line x1="16" y1="144" x2="244" y2="144" />
-              <line x1="16" y1="20" x2="16" y2="144" />
-              <line x1="16" y1="82" x2="244" y2="82" strokeDasharray="3 4" />
-              <line x1="130" y1="20" x2="130" y2="144" strokeDasharray="3 4" />
+              <line x1="20" y1="144" x2="256" y2="144" />
+              <line x1="20" y1="20" x2="20" y2="144" />
+              <line x1="20" y1="82" x2="256" y2="82" strokeDasharray="3 4" />
+              <line x1="138" y1="20" x2="138" y2="144" strokeDasharray="3 4" />
             </g>
-            {/* Deadzone shaded area */}
+            {/* Deadzone shaded zone */}
             {curve && (
               <rect
-                x="16"
+                x="20"
                 y="20"
-                width={curve.deadzone * 228}
+                width={curve.deadzone * 236}
                 height="124"
-                fill="rgba(59, 130, 246, 0.10)"
+                fill="rgba(59, 130, 246, 0.12)"
                 rx="4"
               />
             )}
             {/* Linear reference */}
             <line
-              x1="16"
+              x1="20"
               y1="144"
-              x2="244"
+              x2="256"
               y2="20"
               stroke="#363940"
               strokeDasharray="4 4"
               strokeWidth="1.2"
             />
+            {/* Area under curve */}
+            {paths.fill && <path d={paths.fill} fill="url(#m3CurveFill)" />}
             {/* Active exponential curve */}
-            {curvePath && (
+            {paths.stroke && (
               <path
-                d={curvePath}
+                d={paths.stroke}
                 fill="none"
                 stroke="#3B82F6"
                 strokeWidth="2.8"
                 strokeLinecap="round"
               />
             )}
+            {/* Live telemetry marker on curve */}
+            {telemetry && curve && (
+              <g>
+                <line
+                  x1={liveCurveX}
+                  y1={144}
+                  x2={liveCurveX}
+                  y2={liveCurveY}
+                  stroke="#60A5FA"
+                  strokeOpacity="0.45"
+                  strokeDasharray="2 3"
+                  strokeWidth="1.2"
+                />
+                <circle
+                  cx={liveCurveX}
+                  cy={liveCurveY}
+                  r="6"
+                  fill="rgba(59,130,246,0.28)"
+                />
+                <circle cx={liveCurveX} cy={liveCurveY} r="3.4" fill="#F2F4F8" />
+              </g>
+            )}
           </svg>
         </div>
 
-        {/* Parameter readouts */}
+        {/* 6 Interactive M3 Sliders */}
         {curve && (
-          <div className="grid grid-cols-3 gap-2.5">
-            <ParamCard label="径向死区" value={`${(curve.deadzone * 100).toFixed(0)}%`} />
-            <ParamCard label="指数斜率" value={curve.exponent.toFixed(2)} />
-            <ParamCard label="满偏速度" value={`${curve.maxSpeedPxPerSec} px/s`} />
-            <ParamCard label="回中释放消抖" value={`${curve.releaseDebounceMs} ms`} />
-            <ParamCard label="Snapback 屏蔽" value={`${curve.snapbackWindowMs} ms`} />
-            <ParamCard label="拖拽握手延时" value={`${curve.handshakeDelayMs} ms`} />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <CurveSlider
+              label="径向死区"
+              hint="屏蔽摇杆中心轻微漂移"
+              value={curve.deadzone}
+              min={0}
+              max={0.4}
+              step={0.01}
+              display={`${Math.round(curve.deadzone * 100)}%`}
+              onChange={(v) => updateCurveField("deadzone", Number(v.toFixed(2)))}
+            />
+            <CurveSlider
+              label="指数非线性斜率"
+              hint="越大则小幅度推杆越细腻"
+              value={curve.exponent}
+              min={1}
+              max={4}
+              step={0.05}
+              display={curve.exponent.toFixed(2)}
+              onChange={(v) => updateCurveField("exponent", Number(v.toFixed(2)))}
+            />
+            <CurveSlider
+              label="满偏最大速度"
+              hint="推满摇杆时的每秒像素位移"
+              value={curve.maxSpeedPxPerSec}
+              min={100}
+              max={2000}
+              step={10}
+              display={`${Math.round(curve.maxSpeedPxPerSec)} px/s`}
+              onChange={(v) => updateCurveField("maxSpeedPxPerSec", Math.round(v))}
+            />
+            <CurveSlider
+              label="回中释放消抖"
+              hint="摇杆回中后延时松开鼠标键"
+              value={curve.releaseDebounceMs}
+              min={0}
+              max={300}
+              step={5}
+              display={`${curve.releaseDebounceMs} ms`}
+              onChange={(v) => updateCurveField("releaseDebounceMs", Math.round(v))}
+            />
+            <CurveSlider
+              label="Snapback 回弹滤波"
+              hint="松手过冲反向屏蔽窗口"
+              value={curve.snapbackWindowMs}
+              min={0}
+              max={150}
+              step={5}
+              display={`${curve.snapbackWindowMs} ms`}
+              onChange={(v) => updateCurveField("snapbackWindowMs", Math.round(v))}
+            />
+            <CurveSlider
+              label="拖拽起手握手延时"
+              hint="跳转锚点后等待 Resolve 响应"
+              value={curve.handshakeDelayMs}
+              min={0}
+              max={60}
+              step={1}
+              display={`${curve.handshakeDelayMs} ms`}
+              onChange={(v) => updateCurveField("handshakeDelayMs", Math.round(v))}
+            />
           </div>
         )}
+
+        {/* Save / Revert / Reset Default Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[18px] bg-[#16171A] px-3.5 py-2.5">
+          <div className="flex items-center gap-2">
+            {confirmReset ? (
+              <>
+                <span className="text-[11.5px] font-medium text-[#FBBF24]">
+                  恢复默认将重置全部曲线与锚点坐标，确定？
+                </span>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleConfirmReset()}
+                  className="rounded-full bg-[#F87171]/22 px-3 py-1 text-[11px] font-semibold text-[#FCA5A5] hover:bg-[#F87171]/32"
+                >
+                  确认恢复
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="rounded-full bg-[#282A2E] px-2.5 py-1 text-[11px] text-[#A1A7B3] hover:text-[#F2F4F8]"
+                >
+                  取消
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setConfirmReset(true)}
+                className="flex items-center gap-1.5 rounded-full bg-[#1E1F22] px-3 py-1.5 text-[11.5px] font-medium text-[#A1A7B3] transition-colors hover:bg-[#282A2E] hover:text-[#F2F4F8]"
+              >
+                <IconRotateCcw className="h-3.5 w-3.5" />
+                <span>恢复出厂预设</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isDirty && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleRevert}
+                className="rounded-full bg-[#282A2E] px-3.5 py-1.5 text-[11.5px] font-semibold text-[#A1A7B3] hover:text-[#F2F4F8]"
+              >
+                撤销修改
+              </button>
+            )}
+            <motion.button
+              type="button"
+              disabled={!isDirty || saving}
+              whileHover={isDirty ? { scale: 1.02 } : undefined}
+              whileTap={isDirty ? { scale: 0.96 } : undefined}
+              transition={SPRING_SNAPPY}
+              onClick={() => void handleSave()}
+              className="flex items-center gap-1.5 rounded-full bg-[#3B82F6] px-4 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-[#2563EB] disabled:bg-[#282A2E] disabled:text-[#6F7684]"
+            >
+              <IconCheck className="h-3.5 w-3.5" />
+              <span>{saving ? "保存中..." : "应用并保存"}</span>
+            </motion.button>
+          </div>
+        </div>
       </motion.section>
 
-      {/* Right: Live 30Hz Telemetry card */}
+      {/* Right: Live 30Hz Telemetry Dashboard */}
       <motion.section
         custom={1}
         variants={BENTO_CARD_VARIANTS}
@@ -171,44 +486,54 @@ export function TuningView({ profile }: TuningViewProps) {
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-[15px] font-semibold text-[#F2F4F8]">
-              实时 30Hz 遥测流
+              实时 30Hz 摇杆与扳机遥测
             </h3>
             <p className="mt-0.5 text-[11.5px] text-[#6F7684]">
-              打开本页自动启流，切换其他页面自动停流
+              打开本页自动启流，切换页面自动停流零开销
             </p>
           </div>
           <span className="flex items-center gap-1.5 rounded-full bg-[#34D399]/16 px-2.5 py-1 text-[10.5px] font-semibold text-[#34D399]">
             <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" />
-            {telemetry ? "接收中" : "等待帧"}
+            {telemetry ? "30Hz 活跃" : "等待帧"}
           </span>
         </div>
 
-        {/* 2D Stick vector preview */}
-        <div className="flex items-center justify-center rounded-[20px] bg-[#16171A] py-5">
-          <svg width="128" height="128" viewBox="0 0 128 128">
-            <circle cx="64" cy="64" r="52" fill="#121316" />
-            <circle
-              cx="64"
-              cy="64"
-              r={curve ? curve.deadzone * 52 : 7}
-              fill="rgba(59,130,246,0.14)"
-            />
-            <line x1="12" y1="64" x2="116" y2="64" stroke="#282A2E" strokeWidth="1" />
-            <line x1="64" y1="12" x2="64" y2="116" stroke="#282A2E" strokeWidth="1" />
-            <line
-              x1="64"
-              y1="64"
-              x2={dotX}
-              y2={dotY}
-              stroke="#3B82F6"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-            <circle cx={dotX} cy={dotY} r="5.5" fill="#60A5FA" />
-          </svg>
+        {/* Dual Stick Vector Pads */}
+        <div className="grid grid-cols-2 gap-3">
+          <StickVectorPad
+            title="左摇杆 LS"
+            x={telemetry?.rawLx ?? 0}
+            y={telemetry?.rawLy ?? 0}
+            deadzone={draft?.leftStickCurve.deadzone ?? 0.12}
+            accent="#3B82F6"
+          />
+          <StickVectorPad
+            title="右摇杆 RS"
+            x={telemetry?.rawRx ?? 0}
+            y={telemetry?.rawRy ?? 0}
+            deadzone={draft?.rightStickCurve.deadzone ?? 0.12}
+            accent="#38BDF8"
+          />
         </div>
 
-        {/* Numeric telemetry readout */}
+        {/* Live Trigger Bars */}
+        <div className="flex flex-col gap-2.5 rounded-[20px] bg-[#16171A] p-3.5">
+          <div className="text-[11px] font-medium text-[#6F7684]">
+            左右模拟扳机（亮度环联动）
+          </div>
+          <TriggerBar
+            label="LT 左扳机"
+            value={telemetry?.rawLt ?? 0}
+            deadzone={draft?.triggerCurve.deadzone ?? 0.12}
+          />
+          <TriggerBar
+            label="RT 右扳机"
+            value={telemetry?.rawRt ?? 0}
+            deadzone={draft?.triggerCurve.deadzone ?? 0.12}
+          />
+        </div>
+
+        {/* Numeric Telemetry Readouts */}
         <div className="grid grid-cols-2 gap-2">
           <ParamCard
             label="左摇杆 Raw (LX, LY)"
@@ -235,15 +560,148 @@ export function TuningView({ profile }: TuningViewProps) {
             }
           />
           <ParamCard
-            label="左右扳机 (LT / RT)"
+            label="实时输出速率"
             value={
               telemetry
-                ? `${Math.round(telemetry.rawLt * 100)}% / ${Math.round(telemetry.rawRt * 100)}%`
-                : "0% / 0%"
+                ? `${Math.hypot(telemetry.outDx, telemetry.outDy).toFixed(1)} px/帧`
+                : "0.0 px/帧"
             }
           />
         </div>
       </motion.section>
+    </div>
+  );
+}
+
+interface CurveSliderProps {
+  label: string;
+  hint: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  display: string;
+  onChange: (value: number) => void;
+}
+
+function CurveSlider({
+  label,
+  hint,
+  value,
+  min,
+  max,
+  step,
+  display,
+  onChange,
+}: CurveSliderProps) {
+  const pct = Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
+
+  return (
+    <div className="rounded-[18px] bg-[#16171A] px-3.5 py-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[12px] font-semibold text-[#F2F4F8]">{label}</span>
+        <span className="font-mono text-[12.5px] font-semibold text-[#60A5FA]">
+          {display}
+        </span>
+      </div>
+      <div className="mt-0.5 text-[10.5px] text-[#6F7684]">{hint}</div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        style={{
+          background: `linear-gradient(to right, #3B82F6 0%, #3B82F6 ${pct}%, #282A2E ${pct}%, #282A2E 100%)`,
+        }}
+        className="m3-slider mt-2.5"
+      />
+    </div>
+  );
+}
+
+function StickVectorPad({
+  title,
+  x,
+  y,
+  deadzone,
+  accent,
+}: {
+  title: string;
+  x: number;
+  y: number;
+  deadzone: number;
+  accent: string;
+}) {
+  const dotX = 60 + Math.max(-1, Math.min(1, x)) * 44;
+  const dotY = 60 - Math.max(-1, Math.min(1, y)) * 44;
+  const mag = Math.min(1, Math.hypot(x, y));
+
+  return (
+    <div className="flex flex-col items-center rounded-[20px] bg-[#16171A] p-3">
+      <div className="mb-1.5 flex w-full items-center justify-between text-[11px]">
+        <span className="font-medium text-[#A1A7B3]">{title}</span>
+        <span className="font-mono text-[10.5px] text-[#6F7684]">
+          {Math.round(mag * 100)}%
+        </span>
+      </div>
+      <svg width="120" height="120" viewBox="0 0 120 120">
+        <circle cx="60" cy="60" r="48" fill="#121316" />
+        <circle
+          cx="60"
+          cy="60"
+          r={Math.max(4, deadzone * 48)}
+          fill="rgba(59,130,246,0.14)"
+        />
+        <line x1="12" y1="60" x2="108" y2="60" stroke="#282A2E" strokeWidth="1" />
+        <line x1="60" y1="12" x2="60" y2="108" stroke="#282A2E" strokeWidth="1" />
+        <line
+          x1="60"
+          y1="60"
+          x2={dotX}
+          y2={dotY}
+          stroke={accent}
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+        <circle cx={dotX} cy={dotY} r="5" fill={accent} />
+        <circle cx={dotX} cy={dotY} r="2" fill="#F2F4F8" />
+      </svg>
+    </div>
+  );
+}
+
+function TriggerBar({
+  label,
+  value,
+  deadzone,
+}: {
+  label: string;
+  value: number;
+  deadzone: number;
+}) {
+  const pct = Math.min(100, Math.max(0, Math.round(value * 100)));
+  const active = value > deadzone;
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="font-medium text-[#D5DAE3]">{label}</span>
+        <span className="font-mono text-[#A1A7B3]">{pct}%</span>
+      </div>
+      <div className="relative h-2 overflow-hidden rounded-full bg-[#282A2E]">
+        <div
+          style={{ width: `${Math.min(100, deadzone * 100)}%` }}
+          className="absolute inset-y-0 left-0 bg-[#363940]"
+        />
+        <div
+          style={{ width: `${pct}%` }}
+          className={`relative h-full rounded-full transition-[width] duration-75 ${
+            active ? "bg-[#3B82F6]" : "bg-[#6F7684]"
+          }`}
+        />
+      </div>
     </div>
   );
 }
