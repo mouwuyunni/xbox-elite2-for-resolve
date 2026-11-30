@@ -1,13 +1,15 @@
 import type { ComponentType, SVGProps } from "react";
 import { motion } from "framer-motion";
-import { isMockMode } from "../../ipc";
+import { APP_VERSION, type UpdateCheckResult } from "../../config/release";
 import { SPRING_EXPRESSIVE, SPRING_SNAPPY } from "../../styles";
 import {
   IconCrosshair,
   IconCurve,
   IconDashboard,
   IconGamepad,
+  IconHistory,
   IconMenuCollapse,
+  IconRefresh,
 } from "../../components/Icons";
 
 export type MainViewId = "dashboard" | "calibration" | "tuning" | "bindings";
@@ -49,32 +51,46 @@ export const NAV_ITEMS: NavItem[] = [
 interface NavRailProps {
   activeView: MainViewId;
   collapsed: boolean;
-  layoutId: string;
+  checkingUpdate: boolean;
+  updateResult: UpdateCheckResult | null;
   onSelect: (view: MainViewId) => void;
   onToggleCollapse: () => void;
+  onCheckUpdate: () => void;
+  onOpenChangelog: () => void;
 }
 
 export function NavRail({
   activeView,
   collapsed,
-  layoutId,
+  checkingUpdate,
+  updateResult,
   onSelect,
   onToggleCollapse,
+  onCheckUpdate,
+  onOpenChangelog,
 }: NavRailProps) {
-  const mock = isMockMode();
+  const hasUpdate = updateResult?.status === "update_available";
 
   return (
     <motion.aside
       initial={false}
-      animate={{ width: collapsed ? 76 : 216 }}
+      animate={{ width: collapsed ? 80 : 220 }}
       transition={SPRING_EXPRESSIVE}
-      className="flex h-full shrink-0 flex-col justify-between bg-[#16171A] px-3 py-3"
+      style={{ backgroundColor: "var(--m3-surface-rail)" }}
+      className="flex h-full shrink-0 flex-col justify-between px-3 py-3.5 transition-colors duration-200"
     >
       <div className="flex flex-col gap-3">
-        {/* Collapse toggle button */}
-        <div className={`flex ${collapsed ? "justify-center" : "justify-between px-1"}`}>
+        {/* Top rail collapse toggle */}
+        <div
+          className={`flex items-center ${
+            collapsed ? "justify-center" : "justify-between px-1.5"
+          }`}
+        >
           {!collapsed && (
-            <span className="self-center text-[11px] font-semibold tracking-wider text-[#6F7684] uppercase">
+            <span
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[11px] font-semibold tracking-wider uppercase"
+            >
               工作区导航
             </span>
           )}
@@ -84,13 +100,17 @@ export function NavRail({
             transition={SPRING_SNAPPY}
             onClick={onToggleCollapse}
             title={collapsed ? "展开侧边导航" : "折叠侧边导航"}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#1E1F22] text-[#A1A7B3] transition-colors hover:bg-[#282A2E] hover:text-[#F2F4F8]"
+            style={{
+              backgroundColor: "var(--m3-surface-card)",
+              color: "var(--m3-text-muted)",
+            }}
+            className="m3-morph-pill flex h-9 w-9 items-center justify-center shadow-[0_1px_4px_rgba(15,23,42,0.06)] hover:opacity-85"
           >
             <IconMenuCollapse className="h-4 w-4" />
           </motion.button>
         </div>
 
-        {/* Navigation items */}
+        {/* M3 Expressive Navigation Items (Secondary Container pill indicator) */}
         <nav className="flex flex-col gap-1.5" aria-label="主功能导航">
           {NAV_ITEMS.map((item) => {
             const active = item.id === activeView;
@@ -101,34 +121,44 @@ export function NavRail({
                 type="button"
                 onClick={() => onSelect(item.id)}
                 title={collapsed ? `${item.label} (${item.subtitle})` : undefined}
-                className={`relative flex h-12 items-center rounded-[16px] transition-colors ${
+                style={{
+                  color: active
+                    ? "var(--m3-on-secondary-container)"
+                    : "var(--m3-text-muted)",
+                }}
+                className={`relative flex h-12 items-center rounded-full transition-colors ${
                   collapsed ? "justify-center px-0" : "gap-3 px-3.5"
-                } ${
-                  active
-                    ? "text-[#F2F4F8]"
-                    : "text-[#A1A7B3] hover:bg-[#1E1F22] hover:text-[#F2F4F8]"
                 }`}
               >
                 {active && (
                   <motion.div
                     layoutId="nav-rail-active-pill"
                     transition={SPRING_EXPRESSIVE}
-                    className="absolute inset-0 rounded-[16px] bg-[#282A2E]"
+                    style={{ backgroundColor: "var(--m3-secondary-container)" }}
+                    className="absolute inset-0 rounded-full"
                   />
                 )}
-                <span
-                  className={`relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-[12px] transition-colors ${
-                    active ? "bg-[#3B82F6] text-white" : "text-current"
-                  }`}
-                >
-                  <Icon className="h-[18px] w-[18px]" />
+                <span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
+                  <Icon className="h-[19px] w-[19px]" />
                 </span>
                 {!collapsed && (
                   <div className="relative z-10 flex min-w-0 flex-col text-left">
-                    <span className="truncate text-[13px] font-semibold leading-tight">
+                    <span
+                      className={`truncate text-[13.5px] leading-tight ${
+                        active ? "font-semibold" : "font-medium"
+                      }`}
+                    >
                       {item.label}
                     </span>
-                    <span className="truncate text-[10.5px] text-[#6F7684]">
+                    <span
+                      style={{
+                        color: active
+                          ? "var(--m3-on-secondary-container)"
+                          : "var(--m3-text-subtle)",
+                        opacity: active ? 0.72 : 1,
+                      }}
+                      className="truncate text-[10.5px]"
+                    >
                       {item.subtitle}
                     </span>
                   </div>
@@ -139,35 +169,115 @@ export function NavRail({
         </nav>
       </div>
 
-      {/* Bottom runtime environment chip */}
+      {/* Bottom Version / Check Update / Changelog Card (Screenshot 2 location) */}
       <div
-        className={`rounded-[16px] bg-[#1E1F22] ${
-          collapsed ? "flex justify-center p-2" : "px-3 py-2.5"
+        style={{
+          backgroundColor: "var(--m3-surface-card)",
+          boxShadow: "var(--m3-card-shadow)",
+        }}
+        className={`rounded-[22px] transition-colors ${
+          collapsed ? "flex flex-col items-center gap-2 p-2" : "p-3"
         }`}
       >
         {collapsed ? (
-          <span
-            title={mock ? "离线 Mock 模式" : "Tauri 原生连接"}
-            className={`h-2.5 w-2.5 rounded-full ${
-              mock ? "bg-[#FBBF24]" : "bg-[#34D399]"
-            }`}
-          />
+          <>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={onCheckUpdate}
+              title={
+                hasUpdate && updateResult
+                  ? `发现新版本 ${updateResult.latestVersion}`
+                  : "检查 GitHub 更新"
+              }
+              style={{
+                backgroundColor: hasUpdate
+                  ? "var(--m3-primary)"
+                  : "var(--m3-surface-recessed)",
+                color: hasUpdate ? "var(--m3-on-primary)" : "var(--m3-text)",
+              }}
+              className="m3-morph-pill relative flex h-9 w-9 items-center justify-center"
+            >
+              <IconRefresh
+                className={`h-4 w-4 ${checkingUpdate ? "animate-spin" : ""}`}
+              />
+              {hasUpdate && (
+                <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[#F59E0B] ring-2 ring-white" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenChangelog}
+              title={`更新日志 (v${APP_VERSION})`}
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="m3-morph-pill flex h-7 w-7 items-center justify-center hover:opacity-80"
+            >
+              <IconHistory className="h-3.5 w-3.5" />
+            </button>
+          </>
         ) : (
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-[#6F7684]">数据通道</span>
-              <span
-                className={`font-semibold ${
-                  mock ? "text-[#FBBF24]" : "text-[#34D399]"
-                }`}
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span
+                  style={{ color: "var(--m3-text)" }}
+                  className="font-mono text-[12px] font-semibold"
+                >
+                  v{APP_VERSION}
+                </span>
+                {hasUpdate && updateResult && (
+                  <span
+                    style={{
+                      backgroundColor: "var(--m3-primary)",
+                      color: "var(--m3-on-primary)",
+                    }}
+                    className="rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-semibold"
+                  >
+                    {updateResult.latestVersion}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onOpenChangelog}
+                style={{ color: "var(--m3-text-muted)" }}
+                className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-75"
               >
-                {mock ? "离线 Mock" : "Tauri IPC"}
+                <IconHistory className="h-3 w-3" />
+                <span>更新日志</span>
+              </button>
+            </div>
+
+            <motion.button
+              type="button"
+              disabled={checkingUpdate}
+              whileTap={{ scale: 0.96 }}
+              transition={SPRING_SNAPPY}
+              onClick={onCheckUpdate}
+              style={
+                hasUpdate
+                  ? {
+                      backgroundColor: "var(--m3-primary)",
+                      color: "var(--m3-on-primary)",
+                    }
+                  : {
+                      backgroundColor: "var(--m3-primary-container)",
+                      color: "var(--m3-on-primary-container)",
+                    }
+              }
+              className="m3-morph-pill flex w-full items-center justify-center gap-1.5 py-2 text-[12px] font-semibold disabled:opacity-60"
+            >
+              <IconRefresh
+                className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`}
+              />
+              <span>
+                {checkingUpdate
+                  ? "正在检查..."
+                  : hasUpdate
+                    ? "查看新版本"
+                    : "检查更新"}
               </span>
-            </div>
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-[#6F7684]">当前布局</span>
-              <span className="font-mono text-[#A1A7B3]">{layoutId}</span>
-            </div>
+            </motion.button>
           </div>
         )}
       </div>

@@ -1,52 +1,21 @@
 @import "tailwindcss";
 
 @theme {
-  /* Material 3 Expressive Dark Surface Hierarchy (Borderless Tonal Depth) */
-  --color-m3-canvas: #121316;
-  --color-m3-rail: #16171A;
-  --color-m3-card: #1E1F22;
-  --color-m3-elevated: #282A2E;
-  --color-m3-hover: #303338;
-  --color-m3-accent: #3B82F6;
-  --color-m3-accent-soft: #1E3A5F;
-  --color-m3-accent-bright: #60A5FA;
-
-  /* Semantic Status Tones (Muted, High-Legibility on Dark Surfaces) */
-  --color-m3-ok: #34D399;
-  --color-m3-warn: #FBBF24;
-  --color-m3-danger: #F87171;
-  --color-m3-cyan: #38BDF8;
-  --color-m3-violet: #A78BFA;
-
-  /* Typography Hierarchy */
-  --color-m3-text: #F2F4F8;
-  --color-m3-text-muted: #A1A7B3;
-  --color-m3-text-subtle: #6F7684;
-
-  /* Expressive Shape Radii */
-  --radius-bento: 24px;
-  --radius-panel: 20px;
+  /* Base Expressive Radii & Typography */
+  --radius-bento: 28px;
+  --radius-panel: 22px;
   --radius-pill: 9999px;
-  --radius-tile: 16px;
+  --radius-tile: 18px;
 
   --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-}
-
-:root {
-  color-scheme: dark;
-  --m3-canvas: #121316;
-  --m3-rail: #16171A;
-  --m3-card: #1E1F22;
-  --m3-elevated: #282A2E;
-  --m3-accent: #3B82F6;
 }
 
 /*
  * Transparent overlay guardrail:
  * NEVER assign a solid background color to html, body, or #root globally.
  * `hud` and `cursor-halo` rely on strict alpha transparency over DaVinci Resolve.
- * `#121316` is applied exclusively to the `main` window container.
+ * Theme surfaces are scoped exclusively to `.m3-theme-light` / `.m3-theme-dark` on the `main` shell.
  */
 html,
 body,
@@ -56,7 +25,6 @@ body,
   width: 100%;
   height: 100%;
   background-color: transparent;
-  color: #F2F4F8;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -70,13 +38,147 @@ body {
 #root[data-window="hud"],
 #root[data-window="cursor-halo"] {
   background-color: transparent;
+  color: #F2F4F8;
   overflow: hidden;
 }
 
-/* Subtle custom scrollbar strictly for scrollable areas inside the main window */
+/* ============================================================================
+ * Material 3 Expressive — Light Tonal Palette (Default for Main Configurator)
+ * Seed: #2563EB (Cobalt Blue) -> Soft tinted alabaster surfaces & pill containers
+ * ============================================================================ */
+.m3-theme-light {
+  color-scheme: light;
+  --m3-surface: #F6F8FC;
+  --m3-surface-rail: #EDF2FA;
+  --m3-surface-card: #FFFFFF;
+  --m3-surface-recessed: #EEF3FA;
+  --m3-surface-elevated: #E3ECF8;
+  --m3-surface-hover: #D6E3F6;
+
+  --m3-primary: #2563EB;
+  --m3-primary-hover: #1D4ED8;
+  --m3-on-primary: #FFFFFF;
+  --m3-primary-container: #D3E3FD;
+  --m3-on-primary-container: #062E6F;
+
+  --m3-secondary-container: #D7E5FC;
+  --m3-on-secondary-container: #082B5E;
+
+  --m3-tertiary-container: #E8E1FF;
+  --m3-on-tertiary-container: #311B73;
+
+  --m3-text: #161B26;
+  --m3-text-muted: #505A6E;
+  --m3-text-subtle: #748096;
+
+  --m3-ok-bg: rgba(16, 185, 129, 0.14);
+  --m3-ok-text: #047857;
+  --m3-ok-dot: #10B981;
+
+  --m3-warn-bg: rgba(245, 158, 11, 0.16);
+  --m3-warn-text: #B45309;
+  --m3-warn-banner-bg: #FEF5E3;
+  --m3-warn-banner-sub: #8A5410;
+
+  --m3-danger-bg: rgba(239, 68, 68, 0.13);
+  --m3-danger-text: #B91C1C;
+  --m3-danger-banner-bg: #FEECEE;
+
+  --m3-cyan-bg: rgba(14, 165, 233, 0.14);
+  --m3-cyan-text: #0369A1;
+
+  --m3-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(37, 99, 235, 0.045);
+  --m3-float-shadow: 0 16px 42px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --m3-track: #DCE6F5;
+  --m3-grid-line: #DCE4F0;
+  --m3-ref-line: #B8C5DA;
+  --m3-pad-bg: #FFFFFF;
+  --m3-scroll-thumb: #CBD7EB;
+  --m3-scroll-thumb-hover: #AEBEDB;
+  --m3-scrim: rgba(15, 23, 42, 0.34);
+}
+
+/* ============================================================================
+ * Material 3 Expressive — Dark Tonal Palette (Aligned with AGENTS.md §3)
+ * ============================================================================ */
+.m3-theme-dark {
+  color-scheme: dark;
+  --m3-surface: #121316;
+  --m3-surface-rail: #16171A;
+  --m3-surface-card: #1E1F22;
+  --m3-surface-recessed: #16171A;
+  --m3-surface-elevated: #282A2E;
+  --m3-surface-hover: #32353B;
+
+  --m3-primary: #3B82F6;
+  --m3-primary-hover: #60A5FA;
+  --m3-on-primary: #FFFFFF;
+  --m3-primary-container: #1C3559;
+  --m3-on-primary-container: #D3E3FD;
+
+  --m3-secondary-container: #223452;
+  --m3-on-secondary-container: #D3E3FD;
+
+  --m3-tertiary-container: #2E254A;
+  --m3-on-tertiary-container: #DDD6FE;
+
+  --m3-text: #F2F4F8;
+  --m3-text-muted: #A1A7B3;
+  --m3-text-subtle: #737B8B;
+
+  --m3-ok-bg: rgba(52, 211, 153, 0.16);
+  --m3-ok-text: #34D399;
+  --m3-ok-dot: #34D399;
+
+  --m3-warn-bg: rgba(251, 191, 36, 0.17);
+  --m3-warn-text: #FBBF24;
+  --m3-warn-banner-bg: #2A2318;
+  --m3-warn-banner-sub: #D4B475;
+
+  --m3-danger-bg: rgba(248, 113, 113, 0.18);
+  --m3-danger-text: #FCA5A5;
+  --m3-danger-banner-bg: #2B1D20;
+
+  --m3-cyan-bg: rgba(56, 189, 248, 0.16);
+  --m3-cyan-text: #38BDF8;
+
+  --m3-card-shadow: 0 2px 12px rgba(0, 0, 0, 0.24);
+  --m3-float-shadow: 0 18px 46px rgba(0, 0, 0, 0.56);
+  --m3-track: #282A2E;
+  --m3-grid-line: #282A2E;
+  --m3-ref-line: #3C414B;
+  --m3-pad-bg: #121316;
+  --m3-scroll-thumb: #282A2E;
+  --m3-scroll-thumb-hover: #383B42;
+  --m3-scrim: rgba(0, 0, 0, 0.56);
+}
+
+/* M3 Expressive Shape Morphing: pills gently square on press */
+.m3-morph-pill {
+  border-radius: 9999px;
+  transition:
+    border-radius 220ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 160ms ease,
+    color 160ms ease,
+    transform 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.m3-morph-pill:active:not(:disabled) {
+  border-radius: 12px;
+}
+
+/* M3 Expressive Bento Card */
+.m3-bento {
+  background-color: var(--m3-surface-card);
+  border-radius: 28px;
+  box-shadow: var(--m3-card-shadow);
+  transition: background-color 200ms ease, box-shadow 200ms ease;
+}
+
+/* Custom scrollbar inside main window */
 .m3-scroll {
   scrollbar-width: thin;
-  scrollbar-color: #282A2E transparent;
+  scrollbar-color: var(--m3-scroll-thumb) transparent;
 }
 
 .m3-scroll::-webkit-scrollbar {
@@ -89,20 +191,20 @@ body {
 }
 
 .m3-scroll::-webkit-scrollbar-thumb {
-  background-color: #282A2E;
+  background-color: var(--m3-scroll-thumb);
   border-radius: 9999px;
 }
 
 .m3-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: #363940;
+  background-color: var(--m3-scroll-thumb-hover);
 }
 
-/* Material 3 Expressive Range Slider */
+/* Material 3 Expressive Range Slider (Thick Expressive Track + Pill Handle) */
 .m3-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 8px;
+  height: 10px;
   border-radius: 9999px;
   outline: none;
   cursor: pointer;
@@ -111,29 +213,27 @@ body {
 .m3-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 22px;
   border-radius: 9999px;
-  background-color: #F2F4F8;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.35), 0 4px 10px rgba(0, 0, 0, 0.45);
-  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease;
+  background-color: var(--m3-primary);
+  box-shadow: 0 0 0 3px var(--m3-surface-recessed), 0 3px 10px rgba(37, 99, 235, 0.35);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), width 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .m3-slider:hover::-webkit-slider-thumb {
-  transform: scale(1.12);
-  background-color: #FFFFFF;
+  transform: scale(1.08);
 }
 
 .m3-slider:active::-webkit-slider-thumb {
-  transform: scale(1.18);
-  box-shadow: 0 0 0 5px rgba(59, 130, 246, 0.45), 0 4px 12px rgba(0, 0, 0, 0.55);
+  width: 12px;
+  transform: scale(1.12);
 }
 
 .m3-slider::-moz-range-thumb {
-  width: 18px;
-  height: 18px;
-  border: none;
+  width: 16px;
+  height: 22px;
+  border: 3px solid var(--m3-surface-recessed);
   border-radius: 9999px;
-  background-color: #F2F4F8;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.35), 0 4px 10px rgba(0, 0, 0, 0.45);
+  background-color: var(--m3-primary);
 }

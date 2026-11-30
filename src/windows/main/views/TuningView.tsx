@@ -118,7 +118,6 @@ export function TuningView({
   const [draft, setDraft] = useState<AppProfile | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
-  // Automatically enables backend 30Hz telemetry while TuningView is mounted, and stops on unmount.
   const telemetry = useTelemetry(true);
 
   useEffect(() => {
@@ -144,7 +143,6 @@ export function TuningView({
     [curve]
   );
 
-  // Live magnitude projected onto the currently selected curve graph
   const liveMag = useMemo(() => {
     if (!telemetry) return 0;
     if (selectedKey === "rightStickCurve") {
@@ -210,24 +208,38 @@ export function TuningView({
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="col-span-12 flex flex-col gap-4 rounded-[24px] bg-[#1E1F22] p-5 lg:col-span-7"
+        className="m3-bento col-span-12 flex flex-col gap-4 p-6 lg:col-span-7"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-[16px] font-semibold text-[#F2F4F8]">
+              <h2 className="text-[17px] font-bold tracking-tight">
                 非线性手感曲线编辑
               </h2>
               {isDirty && (
-                <span className="rounded-full bg-[#FBBF24]/18 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#FBBF24]">
+                <span
+                  style={{
+                    backgroundColor: "var(--m3-warn-bg)",
+                    color: "var(--m3-warn-text)",
+                  }}
+                  className="rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
+                >
                   未保存修改
                 </span>
               )}
             </div>
-            <p className="mt-0.5 text-[12px] text-[#6F7684]">{activeTab.desc}</p>
+            <p
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="mt-0.5 text-[12px]"
+            >
+              {activeTab.desc}
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 rounded-full bg-[#16171A] p-1">
+          <div
+            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+            className="flex flex-wrap items-center gap-1 rounded-full p-1"
+          >
             {CURVE_TABS.map((tab) => {
               const active = tab.key === selectedKey;
               return (
@@ -235,15 +247,17 @@ export function TuningView({
                   key={tab.key}
                   type="button"
                   onClick={() => setSelectedKey(tab.key)}
-                  className={`relative rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
-                    active ? "text-white" : "text-[#A1A7B3] hover:text-[#F2F4F8]"
-                  }`}
+                  style={{
+                    color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
+                  }}
+                  className="relative rounded-full px-3 py-1 text-[11.5px] font-semibold transition-colors"
                 >
                   {active && (
                     <motion.span
                       layoutId="curve-tab-pill"
                       transition={SPRING_SNAPPY}
-                      className="absolute inset-0 rounded-full bg-[#3B82F6]"
+                      style={{ backgroundColor: "var(--m3-primary)" }}
+                      className="absolute inset-0 rounded-full"
                     />
                   )}
                   <span className="relative z-10">{tab.label}</span>
@@ -254,18 +268,28 @@ export function TuningView({
         </div>
 
         {/* Interactive SVG Response Curve + Live Input Marker */}
-        <div className="relative rounded-[20px] bg-[#16171A] p-4">
+        <div
+          style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+          className="relative rounded-[22px] p-4"
+        >
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-[11px] font-medium text-[#6F7684]">
+            <span
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[11px] font-medium"
+            >
               输入偏转 (0% → 100%) / 输出速度响应
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               {CURVE_PRESETS.map((preset) => (
                 <button
                   key={preset.id}
                   type="button"
                   onClick={() => applyPreset(preset.config)}
-                  className="rounded-full bg-[#1E1F22] px-2.5 py-0.5 text-[10.5px] font-medium text-[#A1A7B3] transition-colors hover:bg-[#282A2E] hover:text-[#F2F4F8]"
+                  style={{
+                    backgroundColor: "var(--m3-surface-card)",
+                    color: "var(--m3-text-muted)",
+                  }}
+                  className="m3-morph-pill px-2.5 py-0.5 text-[10.5px] font-semibold hover:opacity-85"
                 >
                   {preset.label}
                 </button>
@@ -280,47 +304,41 @@ export function TuningView({
                 <stop offset="100%" stopColor="#3B82F6" stopOpacity="0" />
               </linearGradient>
             </defs>
-            {/* Subtle grid lines */}
-            <g stroke="#282A2E" strokeWidth="1">
+            <g stroke="var(--m3-grid-line)" strokeWidth="1">
               <line x1="20" y1="144" x2="256" y2="144" />
               <line x1="20" y1="20" x2="20" y2="144" />
               <line x1="20" y1="82" x2="256" y2="82" strokeDasharray="3 4" />
               <line x1="138" y1="20" x2="138" y2="144" strokeDasharray="3 4" />
             </g>
-            {/* Deadzone shaded zone */}
             {curve && (
               <rect
                 x="20"
                 y="20"
                 width={curve.deadzone * 236}
                 height="124"
-                fill="rgba(59, 130, 246, 0.12)"
+                fill="rgba(59, 130, 246, 0.14)"
                 rx="4"
               />
             )}
-            {/* Linear reference */}
             <line
               x1="20"
               y1="144"
               x2="256"
               y2="20"
-              stroke="#363940"
+              stroke="var(--m3-ref-line)"
               strokeDasharray="4 4"
               strokeWidth="1.2"
             />
-            {/* Area under curve */}
             {paths.fill && <path d={paths.fill} fill="url(#m3CurveFill)" />}
-            {/* Active exponential curve */}
             {paths.stroke && (
               <path
                 d={paths.stroke}
                 fill="none"
-                stroke="#3B82F6"
-                strokeWidth="2.8"
+                stroke="var(--m3-primary)"
+                strokeWidth="3"
                 strokeLinecap="round"
               />
             )}
-            {/* Live telemetry marker on curve */}
             {telemetry && curve && (
               <g>
                 <line
@@ -328,7 +346,7 @@ export function TuningView({
                   y1={144}
                   x2={liveCurveX}
                   y2={liveCurveY}
-                  stroke="#60A5FA"
+                  stroke="var(--m3-primary)"
                   strokeOpacity="0.45"
                   strokeDasharray="2 3"
                   strokeWidth="1.2"
@@ -336,16 +354,16 @@ export function TuningView({
                 <circle
                   cx={liveCurveX}
                   cy={liveCurveY}
-                  r="6"
-                  fill="rgba(59,130,246,0.28)"
+                  r="6.5"
+                  fill="rgba(37,99,235,0.22)"
                 />
-                <circle cx={liveCurveX} cy={liveCurveY} r="3.4" fill="#F2F4F8" />
+                <circle cx={liveCurveX} cy={liveCurveY} r="3.6" fill="var(--m3-primary)" />
               </g>
             )}
           </svg>
         </div>
 
-        {/* 6 Interactive M3 Sliders */}
+        {/* 6 Interactive M3 Expressive Sliders */}
         {curve && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <CurveSlider
@@ -412,25 +430,39 @@ export function TuningView({
         )}
 
         {/* Save / Revert / Reset Default Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[18px] bg-[#16171A] px-3.5 py-2.5">
+        <div
+          style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-[20px] px-4 py-3"
+        >
           <div className="flex items-center gap-2">
             {confirmReset ? (
               <>
-                <span className="text-[11.5px] font-medium text-[#FBBF24]">
-                  恢复默认将重置全部曲线与锚点坐标，确定？
+                <span
+                  style={{ color: "var(--m3-danger-text)" }}
+                  className="text-[11.5px] font-semibold"
+                >
+                  恢复默认将重置全部曲线与锚点，确定？
                 </span>
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => void handleConfirmReset()}
-                  className="rounded-full bg-[#F87171]/22 px-3 py-1 text-[11px] font-semibold text-[#FCA5A5] hover:bg-[#F87171]/32"
+                  style={{
+                    backgroundColor: "var(--m3-danger-text)",
+                    color: "#FFFFFF",
+                  }}
+                  className="m3-morph-pill px-3 py-1 text-[11px] font-semibold"
                 >
                   确认恢复
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmReset(false)}
-                  className="rounded-full bg-[#282A2E] px-2.5 py-1 text-[11px] text-[#A1A7B3] hover:text-[#F2F4F8]"
+                  style={{
+                    backgroundColor: "var(--m3-surface-card)",
+                    color: "var(--m3-text-muted)",
+                  }}
+                  className="m3-morph-pill px-2.5 py-1 text-[11px]"
                 >
                   取消
                 </button>
@@ -440,7 +472,11 @@ export function TuningView({
                 type="button"
                 disabled={saving}
                 onClick={() => setConfirmReset(true)}
-                className="flex items-center gap-1.5 rounded-full bg-[#1E1F22] px-3 py-1.5 text-[11.5px] font-medium text-[#A1A7B3] transition-colors hover:bg-[#282A2E] hover:text-[#F2F4F8]"
+                style={{
+                  backgroundColor: "var(--m3-surface-card)",
+                  color: "var(--m3-text-muted)",
+                }}
+                className="m3-morph-pill flex items-center gap-1.5 px-3.5 py-1.5 text-[11.5px] font-semibold hover:opacity-85"
               >
                 <IconRotateCcw className="h-3.5 w-3.5" />
                 <span>恢复出厂预设</span>
@@ -454,7 +490,11 @@ export function TuningView({
                 type="button"
                 disabled={saving}
                 onClick={handleRevert}
-                className="rounded-full bg-[#282A2E] px-3.5 py-1.5 text-[11.5px] font-semibold text-[#A1A7B3] hover:text-[#F2F4F8]"
+                style={{
+                  backgroundColor: "var(--m3-surface-card)",
+                  color: "var(--m3-text-muted)",
+                }}
+                className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold"
               >
                 撤销修改
               </button>
@@ -466,7 +506,18 @@ export function TuningView({
               whileTap={isDirty ? { scale: 0.96 } : undefined}
               transition={SPRING_SNAPPY}
               onClick={() => void handleSave()}
-              className="flex items-center gap-1.5 rounded-full bg-[#3B82F6] px-4 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-[#2563EB] disabled:bg-[#282A2E] disabled:text-[#6F7684]"
+              style={
+                isDirty
+                  ? {
+                      backgroundColor: "var(--m3-primary)",
+                      color: "var(--m3-on-primary)",
+                    }
+                  : {
+                      backgroundColor: "var(--m3-surface-elevated)",
+                      color: "var(--m3-text-subtle)",
+                    }
+              }
+              className="m3-morph-pill flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-semibold"
             >
               <IconCheck className="h-3.5 w-3.5" />
               <span>{saving ? "保存中..." : "应用并保存"}</span>
@@ -481,19 +532,29 @@ export function TuningView({
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="col-span-12 flex flex-col justify-between gap-4 rounded-[24px] bg-[#1E1F22] p-5 lg:col-span-5"
+        className="m3-bento col-span-12 flex flex-col justify-between gap-4 p-6 lg:col-span-5"
       >
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-[15px] font-semibold text-[#F2F4F8]">
-              实时 30Hz 摇杆与扳机遥测
-            </h3>
-            <p className="mt-0.5 text-[11.5px] text-[#6F7684]">
+            <h3 className="text-[15.5px] font-bold">实时 30Hz 摇杆与扳机遥测</h3>
+            <p
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="mt-0.5 text-[11.5px]"
+            >
               打开本页自动启流，切换页面自动停流零开销
             </p>
           </div>
-          <span className="flex items-center gap-1.5 rounded-full bg-[#34D399]/16 px-2.5 py-1 text-[10.5px] font-semibold text-[#34D399]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" />
+          <span
+            style={{
+              backgroundColor: "var(--m3-ok-bg)",
+              color: "var(--m3-ok-text)",
+            }}
+            className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10.5px] font-semibold"
+          >
+            <span
+              style={{ backgroundColor: "var(--m3-ok-dot)" }}
+              className="h-1.5 w-1.5 rounded-full"
+            />
             {telemetry ? "30Hz 活跃" : "等待帧"}
           </span>
         </div>
@@ -505,20 +566,26 @@ export function TuningView({
             x={telemetry?.rawLx ?? 0}
             y={telemetry?.rawLy ?? 0}
             deadzone={draft?.leftStickCurve.deadzone ?? 0.12}
-            accent="#3B82F6"
+            accent="#2563EB"
           />
           <StickVectorPad
             title="右摇杆 RS"
             x={telemetry?.rawRx ?? 0}
             y={telemetry?.rawRy ?? 0}
             deadzone={draft?.rightStickCurve.deadzone ?? 0.12}
-            accent="#38BDF8"
+            accent="#0EA5E9"
           />
         </div>
 
         {/* Live Trigger Bars */}
-        <div className="flex flex-col gap-2.5 rounded-[20px] bg-[#16171A] p-3.5">
-          <div className="text-[11px] font-medium text-[#6F7684]">
+        <div
+          style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+          className="flex flex-col gap-2.5 rounded-[22px] p-4"
+        >
+          <div
+            style={{ color: "var(--m3-text-subtle)" }}
+            className="text-[11px] font-semibold"
+          >
             左右模拟扳机（亮度环联动）
           </div>
           <TriggerBar
@@ -534,7 +601,7 @@ export function TuningView({
         </div>
 
         {/* Numeric Telemetry Readouts */}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           <ParamCard
             label="左摇杆 Raw (LX, LY)"
             value={
@@ -597,14 +664,25 @@ function CurveSlider({
   const pct = Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
 
   return (
-    <div className="rounded-[18px] bg-[#16171A] px-3.5 py-3">
+    <div
+      style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+      className="rounded-[20px] px-4 py-3"
+    >
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[12px] font-semibold text-[#F2F4F8]">{label}</span>
-        <span className="font-mono text-[12.5px] font-semibold text-[#60A5FA]">
+        <span className="text-[12.5px] font-semibold">{label}</span>
+        <span
+          style={{ color: "var(--m3-primary)" }}
+          className="font-mono text-[13px] font-bold"
+        >
           {display}
         </span>
       </div>
-      <div className="mt-0.5 text-[10.5px] text-[#6F7684]">{hint}</div>
+      <div
+        style={{ color: "var(--m3-text-subtle)" }}
+        className="mt-0.5 text-[10.5px]"
+      >
+        {hint}
+      </div>
       <input
         type="range"
         min={min}
@@ -613,9 +691,9 @@ function CurveSlider({
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
         style={{
-          background: `linear-gradient(to right, #3B82F6 0%, #3B82F6 ${pct}%, #282A2E ${pct}%, #282A2E 100%)`,
+          background: `linear-gradient(to right, var(--m3-primary) 0%, var(--m3-primary) ${pct}%, var(--m3-track) ${pct}%, var(--m3-track) 100%)`,
         }}
-        className="m3-slider mt-2.5"
+        className="m3-slider mt-3"
       />
     </div>
   );
@@ -639,34 +717,45 @@ function StickVectorPad({
   const mag = Math.min(1, Math.hypot(x, y));
 
   return (
-    <div className="flex flex-col items-center rounded-[20px] bg-[#16171A] p-3">
+    <div
+      style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+      className="flex flex-col items-center rounded-[22px] p-3.5"
+    >
       <div className="mb-1.5 flex w-full items-center justify-between text-[11px]">
-        <span className="font-medium text-[#A1A7B3]">{title}</span>
-        <span className="font-mono text-[10.5px] text-[#6F7684]">
+        <span
+          style={{ color: "var(--m3-text-muted)" }}
+          className="font-semibold"
+        >
+          {title}
+        </span>
+        <span
+          style={{ color: "var(--m3-text-subtle)" }}
+          className="font-mono text-[10.5px]"
+        >
           {Math.round(mag * 100)}%
         </span>
       </div>
       <svg width="120" height="120" viewBox="0 0 120 120">
-        <circle cx="60" cy="60" r="48" fill="#121316" />
+        <circle cx="60" cy="60" r="48" fill="var(--m3-pad-bg)" />
         <circle
           cx="60"
           cy="60"
           r={Math.max(4, deadzone * 48)}
-          fill="rgba(59,130,246,0.14)"
+          fill="rgba(37,99,235,0.14)"
         />
-        <line x1="12" y1="60" x2="108" y2="60" stroke="#282A2E" strokeWidth="1" />
-        <line x1="60" y1="12" x2="60" y2="108" stroke="#282A2E" strokeWidth="1" />
+        <line x1="12" y1="60" x2="108" y2="60" stroke="var(--m3-grid-line)" strokeWidth="1" />
+        <line x1="60" y1="12" x2="60" y2="108" stroke="var(--m3-grid-line)" strokeWidth="1" />
         <line
           x1="60"
           y1="60"
           x2={dotX}
           y2={dotY}
           stroke={accent}
-          strokeWidth="2.2"
+          strokeWidth="2.4"
           strokeLinecap="round"
         />
-        <circle cx={dotX} cy={dotY} r="5" fill={accent} />
-        <circle cx={dotX} cy={dotY} r="2" fill="#F2F4F8" />
+        <circle cx={dotX} cy={dotY} r="5.5" fill={accent} />
+        <circle cx={dotX} cy={dotY} r="2.2" fill="#FFFFFF" />
       </svg>
     </div>
   );
@@ -687,19 +776,28 @@ function TriggerBar({
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center justify-between text-[11px]">
-        <span className="font-medium text-[#D5DAE3]">{label}</span>
-        <span className="font-mono text-[#A1A7B3]">{pct}%</span>
+        <span className="font-semibold">{label}</span>
+        <span
+          style={{ color: "var(--m3-text-muted)" }}
+          className="font-mono"
+        >
+          {pct}%
+        </span>
       </div>
-      <div className="relative h-2 overflow-hidden rounded-full bg-[#282A2E]">
+      <div
+        style={{ backgroundColor: "var(--m3-track)" }}
+        className="relative h-2.5 overflow-hidden rounded-full"
+      >
         <div
           style={{ width: `${Math.min(100, deadzone * 100)}%` }}
-          className="absolute inset-y-0 left-0 bg-[#363940]"
+          className="absolute inset-y-0 left-0 bg-black/8 dark:bg-white/10"
         />
         <div
-          style={{ width: `${pct}%` }}
-          className={`relative h-full rounded-full transition-[width] duration-75 ${
-            active ? "bg-[#3B82F6]" : "bg-[#6F7684]"
-          }`}
+          style={{
+            width: `${pct}%`,
+            backgroundColor: active ? "var(--m3-primary)" : "var(--m3-text-subtle)",
+          }}
+          className="relative h-full rounded-full transition-[width] duration-75"
         />
       </div>
     </div>
@@ -708,11 +806,17 @@ function TriggerBar({
 
 function ParamCard({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-[16px] bg-[#16171A] px-3 py-2.5">
-      <div className="text-[10.5px] text-[#6F7684]">{label}</div>
-      <div className="mt-0.5 font-mono text-[13px] font-semibold text-[#F2F4F8]">
-        {value}
+    <div
+      style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+      className="rounded-[18px] px-3.5 py-2.5"
+    >
+      <div
+        style={{ color: "var(--m3-text-subtle)" }}
+        className="text-[10.5px] font-medium"
+      >
+        {label}
       </div>
+      <div className="mt-0.5 font-mono text-[13px] font-bold">{value}</div>
     </div>
   );
 }

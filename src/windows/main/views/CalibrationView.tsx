@@ -91,30 +91,48 @@ export function CalibrationView({
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="flex flex-col gap-4 rounded-[24px] bg-[#1E1F22] p-5"
+        className="m3-bento flex flex-col gap-4 p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[16px] bg-[#3B82F6]/20 text-[#60A5FA]">
+            <div
+              style={{
+                backgroundColor: "var(--m3-primary-container)",
+                color: "var(--m3-on-primary-container)",
+              }}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[16px]"
+            >
               <IconCrosshair className="h-5 w-5" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-[16px] font-semibold text-[#F2F4F8]">
+                <h2 className="text-[17px] font-bold tracking-tight">
                   相对客户区坐标标定工作台
                 </h2>
-                <span className="rounded-full bg-[#16171A] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#60A5FA]">
+                <span
+                  style={{
+                    backgroundColor: "var(--m3-primary-container)",
+                    color: "var(--m3-on-primary-container)",
+                  }}
+                  className="rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold"
+                >
                   {stats.done} / {stats.total} 主锚点已标定
                 </span>
               </div>
-              <p className="mt-1 text-[12.5px] text-[#A1A7B3]">
-                点击任意槽位点位卡即可进入拾取，再切回 DaVinci Resolve 窗口左键点击目标点自动写入保存。
+              <p
+                style={{ color: "var(--m3-text-muted)" }}
+                className="mt-1 text-[12.5px]"
+              >
+                点击任意槽位点位卡进入拾取，切回 DaVinci Resolve 窗口左键点击目标点自动写入保存。
               </p>
             </div>
           </div>
 
           {/* Page filter pills */}
-          <div className="flex flex-wrap items-center gap-1 rounded-full bg-[#16171A] p-1">
+          <div
+            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+            className="flex flex-wrap items-center gap-1 rounded-full p-1"
+          >
             <FilterTab
               active={selectedPageId === "all"}
               label="全部页面"
@@ -141,27 +159,44 @@ export function CalibrationView({
               transition={SPRING_EXPRESSIVE}
               className="overflow-hidden"
             >
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-[#1A263A] px-4 py-3.5">
+              <div
+                style={{
+                  backgroundColor: "var(--m3-primary-container)",
+                  color: "var(--m3-on-primary-container)",
+                }}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-4 py-3.5"
+              >
                 <div className="flex items-center gap-3">
                   <motion.span
-                    animate={{ scale: [1, 1.18, 1], opacity: [1, 0.55, 1] }}
+                    animate={{ scale: [1, 1.16, 1], opacity: [1, 0.6, 1] }}
                     transition={{ duration: 1.2, repeat: Infinity, ease: "easeInOut" }}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#3B82F6] text-white"
+                    style={{
+                      backgroundColor: "var(--m3-primary)",
+                      color: "var(--m3-on-primary)",
+                    }}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
                   >
                     <IconCrosshair className="h-4 w-4" />
                   </motion.span>
                   <div>
-                    <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-[#F2F4F8]">
+                    <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold">
                       <span>
-                        正在拾取：{pendingPick?.displayLabel ?? (state.activeSlotLabel || "目标点")}
+                        正在拾取：
+                        {pendingPick?.displayLabel ?? (state.activeSlotLabel || "目标点")}
                       </span>
                       {guidedQueueRemaining > 0 && (
-                        <span className="rounded-full bg-[#3B82F6]/28 px-2 py-0.5 text-[10.5px] font-semibold text-[#93C5FD]">
+                        <span
+                          style={{
+                            backgroundColor: "var(--m3-primary)",
+                            color: "var(--m3-on-primary)",
+                          }}
+                          className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                        >
                           连续引导 · 剩余 {guidedQueueRemaining} 项
                         </span>
                       )}
                     </div>
-                    <div className="mt-0.5 text-[11.5px] text-[#93C5FD]">
+                    <div className="mt-0.5 text-[11.5px] opacity-80">
                       请切回 DaVinci Resolve 窗口，物理鼠标左键点击目标点完成拾取（按 ESC 取消）
                     </div>
                   </div>
@@ -174,7 +209,11 @@ export function CalibrationView({
                       whileTap={{ scale: 0.95 }}
                       transition={SPRING_SNAPPY}
                       onClick={() => mockBackend.simulateCoordPick()}
-                      className="rounded-full bg-[#3B82F6] px-3.5 py-1.5 text-[11.5px] font-semibold text-white hover:bg-[#2563EB]"
+                      style={{
+                        backgroundColor: "var(--m3-primary)",
+                        color: "var(--m3-on-primary)",
+                      }}
+                      className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold"
                     >
                       Mock 模拟点击拾取
                     </motion.button>
@@ -184,7 +223,11 @@ export function CalibrationView({
                     whileTap={{ scale: 0.95 }}
                     transition={SPRING_SNAPPY}
                     onClick={onCancelPick}
-                    className="rounded-full bg-[#282A2E] px-3.5 py-1.5 text-[11.5px] font-semibold text-[#F2F4F8] hover:bg-[#303338]"
+                    style={{
+                      backgroundColor: "var(--m3-surface-card)",
+                      color: "var(--m3-text)",
+                    }}
+                    className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold"
                   >
                     取消拾取
                   </motion.button>
@@ -210,17 +253,24 @@ export function CalibrationView({
               variants={BENTO_CARD_VARIANTS}
               initial="initial"
               animate="animate"
-              className="col-span-12 rounded-[24px] bg-[#1E1F22] p-5"
+              className="m3-bento col-span-12 p-6"
             >
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <h3 className="text-[15px] font-semibold text-[#F2F4F8]">
-                    {page.name}
-                  </h3>
-                  <span className="rounded-full bg-[#16171A] px-2.5 py-0.5 text-[11px] text-[#A1A7B3]">
+                  <h3 className="text-[15.5px] font-bold">{page.name}</h3>
+                  <span
+                    style={{
+                      backgroundColor: "var(--m3-surface-recessed)",
+                      color: "var(--m3-text-muted)",
+                    }}
+                    className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                  >
                     {page.stickBinding === "left" ? "左摇杆绑定" : "右摇杆绑定"}
                   </span>
-                  <span className="font-mono text-[11.5px] text-[#A1A7B3]">
+                  <span
+                    style={{ color: "var(--m3-text-subtle)" }}
+                    className="font-mono text-[11.5px]"
+                  >
                     {calibratedCount} / {page.slots.length}
                   </span>
                 </div>
@@ -232,7 +282,11 @@ export function CalibrationView({
                   whileTap={{ scale: 0.96 }}
                   transition={SPRING_SNAPPY}
                   onClick={() => onStartGuidedPage(page.id)}
-                  className="flex items-center gap-1.5 rounded-full bg-[#3B82F6]/18 px-3.5 py-1.5 text-[11.5px] font-semibold text-[#60A5FA] transition-colors hover:bg-[#3B82F6]/28 disabled:opacity-45"
+                  style={{
+                    backgroundColor: "var(--m3-primary-container)",
+                    color: "var(--m3-on-primary-container)",
+                  }}
+                  className="m3-morph-pill flex items-center gap-1.5 px-4 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
                 >
                   <IconSparkles className="h-3.5 w-3.5" />
                   <span>
@@ -253,30 +307,41 @@ export function CalibrationView({
                   return (
                     <div
                       key={slot.id}
-                      className={`flex flex-col justify-between gap-3 rounded-[20px] p-4 transition-colors ${
-                        isSlotPicking
-                          ? "bg-[#1D283B]"
+                      style={{
+                        backgroundColor: isSlotPicking
+                          ? "var(--m3-primary-container)"
                           : isActiveRuntime
-                            ? "bg-[#24262B]"
-                            : "bg-[#16171A]"
-                      }`}
+                            ? "var(--m3-surface-elevated)"
+                            : "var(--m3-surface-recessed)",
+                      }}
+                      className="flex flex-col justify-between gap-3 rounded-[22px] p-4 transition-colors"
                     >
                       {/* Slot Header */}
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="truncate text-[13.5px] font-semibold text-[#F2F4F8]">
+                          <div className="truncate text-[14px] font-semibold">
                             {slot.label}
                           </div>
-                          <div className="mt-0.5 font-mono text-[10.5px] text-[#6F7684]">
+                          <div
+                            style={{ color: "var(--m3-text-subtle)" }}
+                            className="mt-0.5 font-mono text-[10.5px]"
+                          >
                             {slot.id} · {slot.kind === "drag_2d" ? "2D 拖拽" : "1D 水平"}
                           </div>
                         </div>
                         <span
-                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${
+                          style={
                             calibrated
-                              ? "bg-[#34D399]/16 text-[#34D399]"
-                              : "bg-[#282A2E] text-[#A1A7B3]"
-                          }`}
+                              ? {
+                                  backgroundColor: "var(--m3-ok-bg)",
+                                  color: "var(--m3-ok-text)",
+                                }
+                              : {
+                                  backgroundColor: "var(--m3-surface-card)",
+                                  color: "var(--m3-text-muted)",
+                                }
+                          }
+                          className="shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
                         >
                           {calibrated ? "已标定" : "待标定"}
                         </span>
@@ -305,13 +370,15 @@ export function CalibrationView({
                           return (
                             <div
                               key={field}
-                              className={`group relative flex flex-col justify-between rounded-[14px] p-2.5 transition-colors ${
-                                isPickingThis
-                                  ? "bg-[#3B82F6]/26"
-                                  : point
-                                    ? "bg-[#1E1F22] hover:bg-[#282A2E]"
-                                    : "bg-[#1E1F22]/65 hover:bg-[#282A2E]"
-                              }`}
+                              style={{
+                                backgroundColor: isPickingThis
+                                  ? "var(--m3-primary)"
+                                  : "var(--m3-surface-card)",
+                                color: isPickingThis
+                                  ? "var(--m3-on-primary)"
+                                  : "var(--m3-text)",
+                              }}
+                              className="group relative flex flex-col justify-between rounded-[16px] p-2.5 transition-all hover:opacity-92"
                             >
                               <button
                                 type="button"
@@ -320,27 +387,27 @@ export function CalibrationView({
                                 onClick={() => onStartPick(slot, field)}
                                 className="flex w-full flex-col items-start text-left"
                               >
-                                <div className="flex w-full items-center justify-between gap-1">
-                                  <span
-                                    className={`text-[10px] font-medium ${
-                                      isPickingThis
-                                        ? "text-[#93C5FD]"
-                                        : field === "pos" && !calibrated
-                                          ? "text-[#60A5FA]"
-                                          : "text-[#6F7684]"
-                                    }`}
-                                  >
-                                    {meta.short}
-                                  </span>
-                                </div>
+                                <span
+                                  style={{
+                                    color: isPickingThis
+                                      ? "rgba(255,255,255,0.85)"
+                                      : field === "pos" && !calibrated
+                                        ? "var(--m3-primary)"
+                                        : "var(--m3-text-subtle)",
+                                  }}
+                                  className="text-[10px] font-semibold"
+                                >
+                                  {meta.short}
+                                </span>
                                 <div
-                                  className={`mt-1 w-full truncate font-mono text-[11px] font-medium ${
-                                    isPickingThis
-                                      ? "text-white"
+                                  style={{
+                                    color: isPickingThis
+                                      ? "#FFFFFF"
                                       : point
-                                        ? "text-[#F2F4F8]"
-                                        : "text-[#6F7684]"
-                                  }`}
+                                        ? "var(--m3-text)"
+                                        : "var(--m3-text-subtle)",
+                                  }}
+                                  className="mt-1 w-full truncate font-mono text-[11px] font-semibold"
                                 >
                                   {isPickingThis ? "等待点击..." : formatPoint(point)}
                                 </div>
@@ -359,13 +426,24 @@ export function CalibrationView({
                                         slot.panelSwitchPos!
                                       )
                                     }
-                                    className="inline-flex items-center gap-1 rounded-full bg-[#3B82F6]/16 px-1.5 py-0.5 text-[9.5px] font-medium text-[#60A5FA] hover:bg-[#3B82F6]/28"
+                                    style={{
+                                      backgroundColor: "var(--m3-primary-container)",
+                                      color: "var(--m3-on-primary-container)",
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold"
                                   >
                                     <IconCopy className="h-2.5 w-2.5" />
                                     <span>同步本页</span>
                                   </button>
                                 ) : (
-                                  <span className="text-[9.5px] text-[#6F7684]/80">
+                                  <span
+                                    style={{
+                                      color: isPickingThis
+                                        ? "rgba(255,255,255,0.75)"
+                                        : "var(--m3-text-subtle)",
+                                    }}
+                                    className="text-[9.5px]"
+                                  >
                                     {point ? "点击重拾" : "未拾取"}
                                   </span>
                                 )}
@@ -376,7 +454,8 @@ export function CalibrationView({
                                     disabled={saving}
                                     title={`清除${meta.label}`}
                                     onClick={() => onClearCoord(slot, field)}
-                                    className="flex h-4 w-4 items-center justify-center rounded-full text-[#6F7684] opacity-70 transition-colors hover:bg-[#F87171]/20 hover:text-[#F87171] hover:opacity-100"
+                                    style={{ color: "var(--m3-text-subtle)" }}
+                                    className="flex h-4 w-4 items-center justify-center rounded-full opacity-75 transition-colors hover:bg-[#EF4444]/18 hover:text-[#DC2626] hover:opacity-100"
                                   >
                                     <IconClose className="h-2.5 w-2.5" />
                                   </button>
@@ -388,8 +467,14 @@ export function CalibrationView({
                       </div>
 
                       {/* Per-slot sensitivity scale fine-tune */}
-                      <div className="flex items-center justify-between gap-2 rounded-[12px] bg-[#1E1F22]/75 px-2.5 py-1.5">
-                        <span className="text-[10.5px] text-[#6F7684]">
+                      <div
+                        style={{ backgroundColor: "var(--m3-surface-card)" }}
+                        className="flex items-center justify-between gap-2 rounded-[14px] px-3 py-1.5"
+                      >
+                        <span
+                          style={{ color: "var(--m3-text-subtle)" }}
+                          className="text-[10.5px] font-medium"
+                        >
                           单槽位灵敏度
                         </span>
                         <div className="flex items-center gap-1">
@@ -407,11 +492,18 @@ export function CalibrationView({
                                     preset === 1.0 ? undefined : preset
                                   )
                                 }
-                                className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                                style={
                                   active
-                                    ? "bg-[#3B82F6] text-white"
-                                    : "bg-[#16171A] text-[#A1A7B3] hover:text-[#F2F4F8]"
-                                }`}
+                                    ? {
+                                        backgroundColor: "var(--m3-primary)",
+                                        color: "var(--m3-on-primary)",
+                                      }
+                                    : {
+                                        backgroundColor: "var(--m3-surface-recessed)",
+                                        color: "var(--m3-text-muted)",
+                                      }
+                                }
+                                className="rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors"
                               >
                                 {preset.toFixed(1)}×
                               </button>
@@ -444,15 +536,17 @@ function FilterTab({
     <button
       type="button"
       onClick={onClick}
-      className={`relative rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
-        active ? "text-white" : "text-[#A1A7B3] hover:text-[#F2F4F8]"
-      }`}
+      style={{
+        color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
+      }}
+      className="relative rounded-full px-3.5 py-1 text-[11.5px] font-semibold transition-colors"
     >
       {active && (
         <motion.span
           layoutId="calibration-page-filter-pill"
           transition={SPRING_SNAPPY}
-          className="absolute inset-0 rounded-full bg-[#3B82F6]"
+          style={{ backgroundColor: "var(--m3-primary)" }}
+          className="absolute inset-0 rounded-full"
         />
       )}
       <span className="relative z-10">{label}</span>

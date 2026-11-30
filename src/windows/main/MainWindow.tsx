@@ -12,18 +12,23 @@ import {
   type RelativePoint,
 } from "../../ipc";
 import {
+  checkGitHubUpdate,
+  type UpdateCheckResult,
+} from "../../config/release";
+import {
   SPRING_EXPRESSIVE,
   SPRING_SNAPPY,
   VIEW_TRANSITION_VARIANTS,
 } from "../../styles";
 import { IconShieldAlert } from "../../components/Icons";
 import { MockControlBar } from "../../components/MockControlBar";
+import { UpdateModal } from "../../components/UpdateModal";
 import {
   ToastViewport,
   type ToastItem,
   type ToastTone,
 } from "../../components/Toast";
-import { TitleBar } from "./TitleBar";
+import { TitleBar, type ThemeMode } from "./TitleBar";
 import { NavRail, type MainViewId } from "./NavRail";
 import { DashboardView } from "./views/DashboardView";
 import { CalibrationView } from "./views/CalibrationView";
@@ -40,16 +45,36 @@ import {
   type PendingCoordPick,
 } from "./calibrationUtils";
 
+const THEME_STORAGE_KEY = "xd-resolve-theme";
+
+function loadInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "dark" || saved === "light") {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return "light";
+}
+
 export function MainWindow() {
   const { state } = useRuntimeState();
   const { profile, error: profileError, reload, save, resetDefault } = useProfile();
   const { alert, dismiss } = useWatchdogAlert(6000);
 
+  const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const [activeView, setActiveView] = useState<MainViewId>("dashboard");
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [suspending, setSuspending] = useState(false);
   const [restartingAdmin, setRestartingAdmin] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Update checker & changelog dialog state
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
 
   const [pendingPick, setPendingPick] = useState<PendingCoordPick | null>(null);
   const [guidedQueueRemaining, setGuidedQueueRemaining] = useState(0);
@@ -62,6 +87,18 @@ export function MainWindow() {
   const advancingQueueRef = useRef(false);
   const toastIdRef = useRef(0);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: ThemeMode = prev === "light" ? "dark" : "light";
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage write errors
+      }
+      return next;
+    });
+  }, []);
 
   const dismissToast = useCallback((id: number) => {
     const timer = toastTimersRef.current.get(id);
@@ -93,6 +130,39 @@ export function MainWindow() {
       timers.clear();
     };
   }, []);
+
+  const handleCheckUpdate = useCallback(
+    async (openDialogAfter = true) => {
+      setCheckingUpdate(true);
+      if (openDialogAfter) {
+        setUpdateModalOpen(true);
+      }
+      const res = await checkGitHubUpdate();
+      setUpdateResult(res);
+      setCheckingUpdate(false);
+
+      if (res.status === "update_available") {
+        pushToast("info", `发现新版本 ${res.latestVersion}`, "可在更新弹窗中下载新版 EXE");
+      } else if (res.status === "up_to_date") {
+        pushToast("success", "当前已是最新版本", `本地版本 v${res.currentVersion}`);
+      } else if (res.status === "no_release") {
+        pushToast("warn", "暂未检测到公开 Release", res.message);
+      } else {
+        pushToast("error", "检查更新失败", res.message);
+      }
+    },
+    [pushToast]
+  );
+
+  const handleCopyDownloadUrl = useCallback(
+    (url: string) => {
+      void navigator.clipboard
+        ?.writeText(url)
+        .then(() => pushToast("success", "已复制下载链接", url))
+        .catch(() => pushToast("warn", "复制失败，请直接点击下载按钮"));
+    },
+    [pushToast]
+  );
 
   const handleSaveProfile = useCallback(
     async (
@@ -250,7 +320,6 @@ export function MainWindow() {
 
   useCoordPicked(handleCoordPicked);
 
-  // Sync local pending indicator if backend leaves calibrating mode externally (e.g. ESC in Resolve)
   useEffect(() => {
     if (state.mode !== "calibrating" && !advancingQueueRef.current) {
       guidedQueueRef.current = [];
@@ -259,7 +328,6 @@ export function MainWindow() {
     }
   }, [state.mode]);
 
-  // Allow pressing ESC while main window is focused to cancel calibration cleanly
   useEffect(() => {
     if (state.mode !== "calibrating") return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -377,9 +445,19 @@ export function MainWindow() {
   };
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[#121316] text-[#F2F4F8]">
+    <div
+      style={{
+        backgroundColor: "var(--m3-surface)",
+        color: "var(--m3-text)",
+      }}
+      className={`${
+        theme === "light" ? "m3-theme-light" : "m3-theme-dark"
+      } flex h-full w-full flex-col overflow-hidden transition-colors duration-200`}
+    >
       <TitleBar
         state={state}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
         onToggleSuspend={() => void handleToggleSuspend()}
         suspending={suspending}
       />
@@ -388,12 +466,18 @@ export function MainWindow() {
         <NavRail
           activeView={activeView}
           collapsed={railCollapsed}
-          layoutId={profile?.activeLayoutId ?? "default"}
+          checkingUpdate={checkingUpdate}
+          updateResult={updateResult}
           onSelect={setActiveView}
           onToggleCollapse={() => setRailCollapsed((prev) => !prev)}
+          onCheckUpdate={() => void handleCheckUpdate(true)}
+          onOpenChangelog={() => setUpdateModalOpen(true)}
         />
 
-        <main className="m3-scroll flex-1 overflow-y-auto bg-[#121316] p-5">
+        <main
+          style={{ backgroundColor: "var(--m3-surface)" }}
+          className="m3-scroll flex-1 overflow-y-auto p-5 transition-colors duration-200"
+        >
           <div className="mx-auto flex max-w-[1160px] flex-col gap-4 pb-10">
             {/* UIPI privilege mismatch banner */}
             <AnimatePresence>
@@ -403,17 +487,30 @@ export function MainWindow() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -8 }}
                   transition={SPRING_EXPRESSIVE}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-[#2A2318] px-4 py-3"
+                  style={{ backgroundColor: "var(--m3-warn-banner-bg)" }}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-4 py-3.5"
                 >
                   <div className="flex items-center gap-3">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FBBF24]/20 text-[#FBBF24]">
+                    <span
+                      style={{
+                        backgroundColor: "var(--m3-warn-bg)",
+                        color: "var(--m3-warn-text)",
+                      }}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+                    >
                       <IconShieldAlert className="h-4 w-4" />
                     </span>
                     <div>
-                      <div className="text-[13px] font-semibold text-[#FDE68A]">
+                      <div
+                        style={{ color: "var(--m3-warn-text)" }}
+                        className="text-[13px] font-semibold"
+                      >
                         检测到 UIPI 权限隔离（DaVinci Resolve 正在以管理员身份运行）
                       </div>
-                      <div className="text-[11.5px] text-[#D4B475]">
+                      <div
+                        style={{ color: "var(--m3-warn-banner-sub)" }}
+                        className="text-[11.5px]"
+                      >
                         普通权限无法向管理员窗口发送模拟输入，请提权重启本工具以恢复映射。
                       </div>
                     </div>
@@ -424,7 +521,7 @@ export function MainWindow() {
                     whileTap={{ scale: 0.96 }}
                     transition={SPRING_SNAPPY}
                     onClick={() => void handleRestartAsAdmin()}
-                    className="rounded-full bg-[#FBBF24] px-3.5 py-1.5 text-[12px] font-semibold text-[#121316] hover:bg-[#F59E0B]"
+                    className="m3-morph-pill bg-[#F59E0B] px-4 py-1.5 text-[12px] font-semibold text-white hover:bg-[#D97706]"
                   >
                     {restartingAdmin ? "正在请求提权..." : "以管理员重启"}
                   </motion.button>
@@ -440,21 +537,38 @@ export function MainWindow() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={SPRING_EXPRESSIVE}
-                  className="flex items-center justify-between gap-3 rounded-[18px] bg-[#1E1F22] px-4 py-2.5"
+                  style={{
+                    backgroundColor: "var(--m3-surface-card)",
+                    boxShadow: "var(--m3-card-shadow)",
+                  }}
+                  className="flex items-center justify-between gap-3 rounded-[20px] px-4 py-2.5"
                 >
                   <div className="flex items-center gap-2.5 text-[12px]">
-                    <span className="rounded-full bg-[#FBBF24]/18 px-2 py-0.5 text-[10.5px] font-semibold text-[#FBBF24]">
+                    <span
+                      style={{
+                        backgroundColor: "var(--m3-warn-bg)",
+                        color: "var(--m3-warn-text)",
+                      }}
+                      className="rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
+                    >
                       看门狗通知
                     </span>
-                    <span className="text-[#F2F4F8]">{alert.message}</span>
-                    <span className="font-mono text-[10.5px] text-[#6F7684]">
+                    <span>{alert.message}</span>
+                    <span
+                      style={{ color: "var(--m3-text-subtle)" }}
+                      className="font-mono text-[10.5px]"
+                    >
                       ({alert.code})
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={dismiss}
-                    className="rounded-full bg-[#282A2E] px-2.5 py-0.5 text-[11px] text-[#A1A7B3] hover:text-[#F2F4F8]"
+                    style={{
+                      backgroundColor: "var(--m3-surface-recessed)",
+                      color: "var(--m3-text-muted)",
+                    }}
+                    className="m3-morph-pill px-3 py-1 text-[11px] font-medium hover:opacity-80"
                   >
                     知道了
                   </button>
@@ -464,12 +578,19 @@ export function MainWindow() {
 
             {/* Profile load error banner */}
             {profileError && (
-              <div className="flex items-center justify-between rounded-[18px] bg-[#2B1D20] px-4 py-3 text-[12px] text-[#FCA5A5]">
+              <div
+                style={{
+                  backgroundColor: "var(--m3-danger-banner-bg)",
+                  color: "var(--m3-danger-text)",
+                }}
+                className="flex items-center justify-between rounded-[20px] px-4 py-3 text-[12px]"
+              >
                 <span>读取配置失败：{profileError}</span>
                 <button
                   type="button"
                   onClick={() => void reload()}
-                  className="rounded-full bg-[#3A2529] px-3 py-1 font-semibold text-[#FECACA]"
+                  style={{ backgroundColor: "var(--m3-danger-bg)" }}
+                  className="m3-morph-pill px-3 py-1 font-semibold"
                 >
                   重试
                 </button>
@@ -492,7 +613,6 @@ export function MainWindow() {
                     alert={alert}
                     saving={saving}
                     onNavigate={setActiveView}
-                    onToggleSuspend={() => void handleToggleSuspend()}
                     onExportProfile={handleExportProfile}
                     onImportProfileText={handleImportProfileText}
                     onResetDefault={handleResetDefault}
@@ -528,6 +648,14 @@ export function MainWindow() {
         </main>
       </div>
 
+      <UpdateModal
+        open={updateModalOpen}
+        checking={checkingUpdate}
+        result={updateResult}
+        onClose={() => setUpdateModalOpen(false)}
+        onCheckNow={() => void handleCheckUpdate(false)}
+        onCopyUrl={handleCopyDownloadUrl}
+      />
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />
       <MockControlBar windowLabel="main" state={state} />
     </div>

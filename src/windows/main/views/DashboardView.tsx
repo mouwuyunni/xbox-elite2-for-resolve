@@ -17,7 +17,6 @@ interface DashboardViewProps {
   alert: WatchdogAlert | null;
   saving: boolean;
   onNavigate: (view: MainViewId) => void;
-  onToggleSuspend: () => void;
   onExportProfile: () => void;
   onImportProfileText: (raw: string) => Promise<void>;
   onResetDefault: () => Promise<boolean>;
@@ -44,7 +43,6 @@ export function DashboardView({
   alert,
   saving,
   onNavigate,
-  onToggleSuspend,
   onExportProfile,
   onImportProfileText,
   onResetDefault,
@@ -70,27 +68,46 @@ export function DashboardView({
 
   return (
     <div className="grid grid-cols-12 gap-4">
-      {/* Hero runtime status + live overlay preview */}
+      {/* Hero runtime status + live dark Resolve viewport preview */}
       <motion.section
         custom={0}
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="col-span-12 flex flex-col justify-between gap-5 rounded-[24px] bg-[#1E1F22] p-5 lg:col-span-7"
+        className="m3-bento col-span-12 flex flex-col justify-between gap-5 p-6 lg:col-span-7"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#3B82F6]/18 px-3 py-1 text-[11px] font-semibold text-[#60A5FA]">
+            <span
+              style={{
+                backgroundColor: "var(--m3-primary-container)",
+                color: "var(--m3-on-primary-container)",
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold"
+            >
               实时运行态
             </span>
-            <h2 className="mt-2.5 text-[22px] font-semibold tracking-tight text-[#F2F4F8]">
+            <h2 className="mt-2.5 text-[26px] font-bold tracking-tight">
               {modeInfo.label}
             </h2>
-            <p className="mt-1 text-[12.5px] text-[#A1A7B3]">{modeInfo.desc}</p>
+            <p
+              style={{ color: "var(--m3-text-muted)" }}
+              className="mt-1 text-[12.5px]"
+            >
+              {modeInfo.desc}
+            </p>
           </div>
-          <div className="rounded-[16px] bg-[#16171A] px-3.5 py-2.5 text-right">
-            <div className="text-[10.5px] text-[#6F7684]">光标互斥锁</div>
-            <div className="mt-0.5 text-[12.5px] font-semibold text-[#F2F4F8]">
+          <div
+            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+            className="rounded-[18px] px-4 py-2.5 text-right"
+          >
+            <div
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[10.5px] font-medium"
+            >
+              光标互斥锁
+            </div>
+            <div className="mt-0.5 text-[12.5px] font-semibold">
               {LOCK_LABELS[state.cursorLockOwner]}
             </div>
           </div>
@@ -98,66 +115,108 @@ export function DashboardView({
 
         {/* Active page / slot / layer summary tiles */}
         <div className="grid grid-cols-3 gap-2.5">
-          <div className="rounded-[16px] bg-[#16171A] p-3">
-            <div className="text-[10.5px] text-[#6F7684]">当前激活页</div>
-            <div className="mt-1 truncate text-[13px] font-semibold text-[#F2F4F8]">
+          <div
+            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+            className="rounded-[18px] p-3.5"
+          >
+            <div
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[10.5px] font-medium"
+            >
+              当前激活页
+            </div>
+            <div className="mt-1 truncate text-[13.5px] font-semibold">
               {state.activePageName || "—"}
             </div>
           </div>
-          <div className="rounded-[16px] bg-[#16171A] p-3">
-            <div className="text-[10.5px] text-[#6F7684]">激活调色槽位</div>
-            <div className="mt-1 truncate text-[13px] font-semibold text-[#F2F4F8]">
+          <div
+            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+            className="rounded-[18px] p-3.5"
+          >
+            <div
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[10.5px] font-medium"
+            >
+              激活调色槽位
+            </div>
+            <div className="mt-1 truncate text-[13.5px] font-semibold">
               {state.activeSlotLabel || "—"}
             </div>
           </div>
-          <div className="rounded-[16px] bg-[#16171A] p-3">
-            <div className="text-[10.5px] text-[#6F7684]">按住修饰层</div>
-            <div className="mt-1 truncate text-[13px] font-semibold text-[#60A5FA]">
+          <div
+            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+            className="rounded-[18px] p-3.5"
+          >
+            <div
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[10.5px] font-medium"
+            >
+              按住修饰层
+            </div>
+            <div
+              style={{ color: "var(--m3-primary)" }}
+              className="mt-1 truncate text-[13.5px] font-semibold"
+            >
               {state.activeLayerLabel ?? "默认层"}
             </div>
           </div>
         </div>
 
-        {/* Live embedded preview of HUD + Cursor Halo */}
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-[20px] bg-[#16171A] px-4 py-3">
+        {/* Always-dark DaVinci viewport stage for authentic HUD + Cursor Halo preview */}
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-[22px] bg-[#15171C] px-4 py-3.5 text-[#F2F4F8]">
           <div className="min-w-0 flex-1">
-            <div className="mb-1.5 text-[10.5px] font-medium text-[#6F7684]">
-              HUD 胶囊实时形态镜像
+            <div className="mb-1.5 text-[10.5px] font-medium text-[#8B93A3]">
+              达芬奇暗场悬浮镜像（HUD 实时形态）
             </div>
             <div className="flex items-center">
               <HudCapsule state={state} alert={alert} />
             </div>
           </div>
           <div className="flex shrink-0 flex-col items-center">
-            <div className="mb-0.5 text-[10px] font-medium text-[#6F7684]">
+            <div className="mb-0.5 text-[10px] font-medium text-[#8B93A3]">
               光环 64×64
             </div>
-            <div className="rounded-[16px] bg-[#121316]">
+            <div className="rounded-[16px] bg-[#0F1115]">
               <CursorHaloGraphic state={state} />
             </div>
           </div>
         </div>
       </motion.section>
 
-      {/* Calibration completion Bento card */}
+      {/* Calibration completion Bento card with M3 Expressive Thick Progress Bars */}
       <motion.section
         custom={1}
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="col-span-12 flex flex-col justify-between gap-4 rounded-[24px] bg-[#1E1F22] p-5 lg:col-span-5"
+        className="m3-bento col-span-12 flex flex-col justify-between gap-4 p-6 lg:col-span-5"
       >
-        <div className="flex items-start justify-between">
+        <div className="flex items-start justify-between gap-2">
           <div>
-            <div className="text-[11px] font-semibold text-[#6F7684]">锚点坐标覆盖率</div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-[30px] font-semibold tracking-tight text-[#F2F4F8]">
+            <div
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[11px] font-semibold"
+            >
+              锚点坐标覆盖率 · 布局{" "}
+              <span className="font-mono">{profile?.activeLayoutId ?? "default"}</span>
+            </div>
+            <div className="mt-1.5 flex items-baseline gap-2.5">
+              <span className="text-[36px] font-bold leading-none tracking-tight">
                 {calibratedCount}
-                <span className="text-[16px] font-normal text-[#6F7684]">
+                <span
+                  style={{ color: "var(--m3-text-subtle)" }}
+                  className="text-[18px] font-medium"
+                >
                   /{totalSlots}
                 </span>
               </span>
-              <span className="rounded-full bg-[#282A2E] px-2.5 py-0.5 text-[11px] font-semibold text-[#60A5FA]">
+              <span
+                style={{
+                  backgroundColor: "var(--m3-primary-container)",
+                  color: "var(--m3-on-primary-container)",
+                }}
+                className="rounded-full px-2.5 py-0.5 font-mono text-[11.5px] font-semibold"
+              >
                 {calibrationPct}%
               </span>
             </div>
@@ -168,7 +227,11 @@ export function DashboardView({
             whileTap={{ scale: 0.96 }}
             transition={SPRING_SNAPPY}
             onClick={() => onNavigate("calibration")}
-            className="rounded-full bg-[#3B82F6] px-3.5 py-1.5 text-[12px] font-semibold text-white transition-colors hover:bg-[#2563EB]"
+            style={{
+              backgroundColor: "var(--m3-primary)",
+              color: "var(--m3-on-primary)",
+            }}
+            className="m3-morph-pill px-4 py-2 text-[12px] font-semibold"
           >
             去标定坐标
           </motion.button>
@@ -180,20 +243,42 @@ export function DashboardView({
             const total = page.slots.length;
             const ratio = total > 0 ? (done / total) * 100 : 0;
             return (
-              <div key={page.id} className="rounded-[16px] bg-[#16171A] p-3">
-                <div className="flex items-center justify-between text-[12px]">
-                  <span className="font-medium text-[#F2F4F8]">{page.name}</span>
-                  <span className="font-mono text-[11px] text-[#A1A7B3]">
+              <button
+                key={page.id}
+                type="button"
+                onClick={() => onNavigate("calibration")}
+                style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+                className="rounded-[18px] p-3.5 text-left transition-opacity hover:opacity-88"
+              >
+                <div className="flex items-center justify-between text-[12.5px]">
+                  <span className="font-semibold">{page.name}</span>
+                  <span
+                    style={{ color: "var(--m3-text-muted)" }}
+                    className="font-mono text-[11px]"
+                  >
                     {done}/{total} · {page.stickBinding === "left" ? "左摇杆" : "右摇杆"}
                   </span>
                 </div>
-                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[#282A2E]">
+                {/* M3 Expressive Thick Linear Progress + End Stop Indicator */}
+                <div
+                  style={{ backgroundColor: "var(--m3-track)" }}
+                  className="relative mt-2.5 h-2.5 overflow-hidden rounded-full"
+                >
                   <div
-                    style={{ width: `${ratio}%` }}
-                    className="h-full rounded-full bg-[#3B82F6] transition-all duration-300"
+                    style={{
+                      width: `${ratio}%`,
+                      backgroundColor: "var(--m3-primary)",
+                    }}
+                    className="h-full rounded-full transition-all duration-300"
                   />
+                  {ratio < 100 && (
+                    <span
+                      style={{ backgroundColor: "var(--m3-primary)" }}
+                      className="absolute top-1/2 right-1 h-1.5 w-1.5 -translate-y-1/2 rounded-full opacity-65"
+                    />
+                  )}
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
@@ -205,14 +290,15 @@ export function DashboardView({
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="col-span-12 rounded-[24px] bg-[#1E1F22] p-5 md:col-span-6"
+        className="m3-bento col-span-12 p-6 md:col-span-6"
       >
-        <div className="mb-3.5 flex items-center justify-between">
+        <div className="mb-4 flex items-center justify-between">
           <div>
-            <div className="text-[14px] font-semibold text-[#F2F4F8]">
-              响应曲线与防抖参数
-            </div>
-            <div className="text-[11.5px] text-[#6F7684]">
+            <div className="text-[15px] font-semibold">响应曲线与防抖参数</div>
+            <div
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[11.5px]"
+            >
               左摇杆当前生效曲线快照
             </div>
           </div>
@@ -222,7 +308,11 @@ export function DashboardView({
             whileTap={{ scale: 0.96 }}
             transition={SPRING_SNAPPY}
             onClick={() => onNavigate("tuning")}
-            className="rounded-full bg-[#282A2E] px-3 py-1 text-[11.5px] font-semibold text-[#F2F4F8] hover:bg-[#303338]"
+            style={{
+              backgroundColor: "var(--m3-surface-elevated)",
+              color: "var(--m3-text)",
+            }}
+            className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold"
           >
             调校曲线
           </motion.button>
@@ -256,27 +346,34 @@ export function DashboardView({
             />
           </div>
         ) : (
-          <div className="rounded-[16px] bg-[#16171A] p-4 text-xs text-[#6F7684]">
+          <div
+            style={{
+              backgroundColor: "var(--m3-surface-recessed)",
+              color: "var(--m3-text-subtle)",
+            }}
+            className="rounded-[18px] p-4 text-xs"
+          >
             正在读取配置...
           </div>
         )}
       </motion.section>
 
-      {/* Bindings, safety & profile backup card */}
+      {/* Bindings, safety & M3 Expressive Connected Button Group for Backup */}
       <motion.section
         custom={3}
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="col-span-12 flex flex-col justify-between gap-3.5 rounded-[24px] bg-[#1E1F22] p-5 md:col-span-6"
+        className="m3-bento col-span-12 flex flex-col justify-between gap-4 p-6 md:col-span-6"
       >
         <div className="flex items-center justify-between">
           <div>
-            <div className="text-[14px] font-semibold text-[#F2F4F8]">
-              配置管理与安全护栏
-            </div>
-            <div className="text-[11.5px] text-[#6F7684]">
-              导出 / 导入 JSON 配置 · UIPI 权限监测 · 一键恢复默认
+            <div className="text-[15px] font-semibold">配置管理与安全护栏</div>
+            <div
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[11.5px]"
+            >
+              JSON 备份导入 · UIPI 权限监测 · 一键恢复默认
             </div>
           </div>
           <motion.button
@@ -285,67 +382,88 @@ export function DashboardView({
             whileTap={{ scale: 0.96 }}
             transition={SPRING_SNAPPY}
             onClick={() => onNavigate("bindings")}
-            className="rounded-full bg-[#282A2E] px-3 py-1 text-[11.5px] font-semibold text-[#F2F4F8] hover:bg-[#303338]"
+            style={{
+              backgroundColor: "var(--m3-surface-elevated)",
+              color: "var(--m3-text)",
+            }}
+            className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold"
           >
             键位总览
           </motion.button>
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
-          <div className="rounded-[16px] bg-[#16171A] p-3">
-            <div className="text-[10.5px] text-[#6F7684]">已配置按键</div>
-            <div className="mt-1 text-[17px] font-semibold text-[#F2F4F8]">
+          <div
+            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+            className="rounded-[18px] p-3.5"
+          >
+            <div
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[10.5px] font-medium"
+            >
+              已配置按键
+            </div>
+            <div className="mt-1 text-[18px] font-bold">
               {profile ? Object.keys(profile.bindings).length : 0} 键
             </div>
-            <div className="mt-0.5 text-[11px] text-[#A1A7B3]">
+            <div
+              style={{ color: "var(--m3-text-muted)" }}
+              className="mt-0.5 text-[11px]"
+            >
               含 LS 精调层 · A 全屏检视层
             </div>
           </div>
-          <div className="rounded-[16px] bg-[#16171A] p-3">
-            <div className="text-[10.5px] text-[#6F7684]">UIPI 权限检查</div>
+          <div
+            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+            className="rounded-[18px] p-3.5"
+          >
             <div
-              className={`mt-1 text-[17px] font-semibold ${
-                state.uipiMismatch ? "text-[#FBBF24]" : "text-[#34D399]"
-              }`}
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="text-[10.5px] font-medium"
+            >
+              UIPI 权限检查
+            </div>
+            <div
+              style={{
+                color: state.uipiMismatch
+                  ? "var(--m3-warn-text)"
+                  : "var(--m3-ok-text)",
+              }}
+              className="mt-1 text-[18px] font-bold"
             >
               {state.uipiMismatch ? "权限不匹配" : "正常一致"}
             </div>
-            <div className="mt-0.5 text-[11px] text-[#A1A7B3]">
+            <div
+              style={{ color: "var(--m3-text-muted)" }}
+              className="mt-0.5 text-[11px]"
+            >
               {state.uipiMismatch ? "需要管理员提权" : "可向 Resolve 正常注入"}
             </div>
           </div>
         </div>
 
-        {/* Profile JSON backup/restore & quick suspend row */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[16px] bg-[#16171A] px-3 py-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/json,.json"
-              onChange={(e) => void handleFileChange(e)}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={!profile || saving}
-              onClick={onExportProfile}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#282A2E] px-3 py-1 text-[11px] font-semibold text-[#F2F4F8] transition-colors hover:bg-[#303338] disabled:opacity-45"
+        {/* M3 Expressive Connected Button Group — single clean horizontal row! */}
+        <div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={(e) => void handleFileChange(e)}
+            className="hidden"
+          />
+
+          {confirmReset ? (
+            <div
+              style={{ backgroundColor: "var(--m3-danger-banner-bg)" }}
+              className="flex items-center justify-between gap-2 rounded-full px-4 py-2"
             >
-              <IconDownload className="h-3.5 w-3.5 text-[#60A5FA]" />
-              <span>导出 JSON</span>
-            </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#282A2E] px-3 py-1 text-[11px] font-semibold text-[#F2F4F8] transition-colors hover:bg-[#303338] disabled:opacity-45"
-            >
-              <IconUpload className="h-3.5 w-3.5 text-[#34D399]" />
-              <span>导入 JSON</span>
-            </button>
-            {confirmReset ? (
-              <div className="inline-flex items-center gap-1">
+              <span
+                style={{ color: "var(--m3-danger-text)" }}
+                className="text-[11.5px] font-semibold"
+              >
+                确认清空当前标定并恢复默认？
+              </span>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   disabled={saving}
@@ -353,38 +471,76 @@ export function DashboardView({
                     const ok = await onResetDefault();
                     if (ok) setConfirmReset(false);
                   }}
-                  className="rounded-full bg-[#F87171]/22 px-2.5 py-1 text-[11px] font-semibold text-[#FCA5A5] hover:bg-[#F87171]/32"
+                  style={{
+                    backgroundColor: "var(--m3-danger-text)",
+                    color: "#FFFFFF",
+                  }}
+                  className="m3-morph-pill px-3 py-1 text-[11px] font-semibold"
                 >
                   确认重置
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmReset(false)}
-                  className="rounded-full bg-[#282A2E] px-2 py-1 text-[11px] text-[#A1A7B3]"
+                  style={{
+                    backgroundColor: "var(--m3-surface-card)",
+                    color: "var(--m3-text-muted)",
+                  }}
+                  className="m3-morph-pill px-2.5 py-1 text-[11px] font-medium"
                 >
                   取消
                 </button>
               </div>
-            ) : (
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                disabled={!profile || saving}
+                onClick={onExportProfile}
+                style={{
+                  backgroundColor: "var(--m3-surface-elevated)",
+                  color: "var(--m3-text)",
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-l-full rounded-r-[8px] py-2.5 text-[12px] font-semibold transition-opacity hover:opacity-85 disabled:opacity-45"
+              >
+                <IconDownload
+                  style={{ color: "var(--m3-primary)" }}
+                  className="h-3.5 w-3.5"
+                />
+                <span>导出 JSON</span>
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => fileInputRef.current?.click()}
+                style={{
+                  backgroundColor: "var(--m3-surface-elevated)",
+                  color: "var(--m3-text)",
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-[8px] py-2.5 text-[12px] font-semibold transition-opacity hover:opacity-85 disabled:opacity-45"
+              >
+                <IconUpload
+                  style={{ color: "var(--m3-ok-text)" }}
+                  className="h-3.5 w-3.5"
+                />
+                <span>导入 JSON</span>
+              </button>
               <button
                 type="button"
                 disabled={saving}
                 onClick={() => setConfirmReset(true)}
-                className="inline-flex items-center gap-1 rounded-full bg-[#1E1F22] px-2.5 py-1 text-[11px] font-medium text-[#A1A7B3] transition-colors hover:bg-[#282A2E] hover:text-[#F2F4F8]"
+                style={{
+                  backgroundColor: "var(--m3-surface-elevated)",
+                  color: "var(--m3-text-muted)",
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-l-[8px] rounded-r-full py-2.5 text-[12px] font-semibold transition-opacity hover:opacity-85 disabled:opacity-45"
               >
-                <IconRotateCcw className="h-3 w-3" />
+                <IconRotateCcw className="h-3.5 w-3.5" />
                 <span>恢复默认</span>
               </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={onToggleSuspend}
-            className="rounded-full bg-[#282A2E] px-3 py-1 text-[11px] font-semibold text-[#F2F4F8] transition-colors hover:bg-[#303338]"
-          >
-            {state.mode === "suspended" ? "恢复映射" : "挂起映射"}
-          </button>
+            </div>
+          )}
         </div>
       </motion.section>
     </div>
@@ -393,11 +549,17 @@ export function DashboardView({
 
 function MetricTile({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-[16px] bg-[#16171A] p-3">
-      <div className="text-[10.5px] text-[#6F7684]">{label}</div>
-      <div className="mt-1 font-mono text-[14px] font-semibold text-[#F2F4F8]">
-        {value}
+    <div
+      style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+      className="rounded-[18px] p-3"
+    >
+      <div
+        style={{ color: "var(--m3-text-subtle)" }}
+        className="text-[10.5px] font-medium"
+      >
+        {label}
       </div>
+      <div className="mt-1 font-mono text-[14.5px] font-bold">{value}</div>
     </div>
   );
 }
