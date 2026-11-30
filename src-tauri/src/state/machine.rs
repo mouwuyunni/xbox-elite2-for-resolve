@@ -145,7 +145,10 @@ impl Machine {
             uipi_mismatch: self.uipi_mismatch,
             active_page_name: page.map(|page| page.name.clone()).unwrap_or_default(),
             active_slot_id: slot.map(|slot| slot.id.clone()).unwrap_or_default(),
-            active_slot_label: slot.map(|slot| slot.label.clone()).unwrap_or_default(),
+            active_slot_label: match &self.calibration {
+                Some(target) => target.label.clone(),
+                None => slot.map(|slot| slot.label.clone()).unwrap_or_default(),
+            },
             active_layer_id: layer.map(|layer| layer.layer_id.clone()),
             active_layer_label: layer.map(|layer| layer.layer_label.clone()),
             active_hints: self.active_hints(),
@@ -1015,10 +1018,11 @@ mod tests {
         assert!(machine.tick(452).is_empty());
         assert_eq!(machine.mode(), MachineMode::CursorMode);
         assert_eq!(
-            machine.start_calibration("primary_lift".into(), "Lift".into()),
+            machine.start_calibration("primary_lift".into(), "Lift reset point".into()),
             vec![Action::ReleaseAllInputs(SafetyReason::Calibration),]
         );
         assert_eq!(machine.mode(), MachineMode::Calibrating);
+        assert_eq!(machine.runtime_state().active_slot_label, "Lift reset point");
         assert!(machine
             .pick_coordinate(point(1.1, 0.0), 1920, 1080)
             .is_none());
