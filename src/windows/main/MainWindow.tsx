@@ -166,6 +166,37 @@ export function MainWindow() {
     pushToast,
   });
 
+  const { cancelPick } = calibration;
+  const lastSyncedLayoutIdRef = useRef<string | null>(null);
+  const profileActiveLayoutId = profile?.activeLayoutId;
+
+  // Keep open configurator snapshot synced when the controller switches layouts (prev_layout / next_layout)
+  useEffect(() => {
+    const runtimeLayoutId = state.activeLayoutId;
+    if (!runtimeLayoutId || !profileActiveLayoutId) return;
+
+    if (profileActiveLayoutId === runtimeLayoutId) {
+      lastSyncedLayoutIdRef.current = null;
+      return;
+    }
+
+    if (saving) return;
+    if (lastSyncedLayoutIdRef.current === runtimeLayoutId) return;
+
+    lastSyncedLayoutIdRef.current = runtimeLayoutId;
+    if (state.mode === "calibrating") {
+      void cancelPick();
+    }
+    void reload();
+  }, [
+    state.activeLayoutId,
+    state.mode,
+    profileActiveLayoutId,
+    saving,
+    reload,
+    cancelPick,
+  ]);
+
   const handleSwitchLayout = useCallback(
     (layoutId: string) => {
       const current = profileRef.current;

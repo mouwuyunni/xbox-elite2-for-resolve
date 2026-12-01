@@ -181,17 +181,25 @@ export function useProfile(): {
   const [profile, setProfile] = useState<AppProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
   const reload = useCallback(async () => {
+    const seq = ++seqRef.current;
     setLoading(true);
     setError(null);
     try {
       const loaded = await ipc.getProfile();
-      setProfile(loaded);
+      if (seqRef.current === seq) {
+        setProfile(loaded);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (seqRef.current === seq) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoading(false);
+      if (seqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -200,13 +208,19 @@ export function useProfile(): {
   }, [reload]);
 
   const save = useCallback(async (next: AppProfile) => {
+    const seq = ++seqRef.current;
     await ipc.saveProfile(next);
-    setProfile(next);
+    if (seqRef.current === seq) {
+      setProfile(next);
+    }
   }, []);
 
   const resetDefault = useCallback(async () => {
+    const seq = ++seqRef.current;
     const next = await ipc.resetDefaultProfile();
-    setProfile(next);
+    if (seqRef.current === seq) {
+      setProfile(next);
+    }
   }, []);
 
   return { profile, loading, error, reload, save, resetDefault };

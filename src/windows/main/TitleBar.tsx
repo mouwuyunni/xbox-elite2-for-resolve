@@ -79,7 +79,7 @@ export function TitleBar({
             style={{ color: "var(--m3-text)" }}
             className="truncate text-[14px] font-semibold tracking-tight"
           >
-            Xbox Elite 2 for Resolve
+            XD Resolve
           </span>
           <span
             data-tauri-drag-region

@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.1.2";
+export const APP_VERSION = "0.1.3";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -16,6 +16,15 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.1.3",
+    date: "2026-12-01",
+    items: [
+      { kind: "新增", text: "多布局坐标预设（单屏 / 双屏等）：支持总览与标定页一键切换、新建（可复制当前坐标）与删除，旧版四类坐标自动无损迁移" },
+      { kind: "新增", text: "支持手柄快捷键切换布局，切换时轻震提示、同步刷新配置台并广播当前布局名称" },
+      { kind: "新增", text: "屏幕边缘分段重抓（Re-center Drag）：长行程拖拽贴近屏边自动松键回锚续拖，手感页支持开关与触发边距调节" },
+    ],
+  },
   {
     version: "v0.1.2",
     date: "2026-12-01",
