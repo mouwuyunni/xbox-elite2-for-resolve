@@ -43,6 +43,8 @@ export const INITIAL_RUNTIME_STATE: RuntimeState = {
   activeHints: [],
   cursorLockOwner: "none",
   isVirtualMouseDown: false,
+  activeLayoutId: "default",
+  activeLayoutName: "默认单屏",
 };
 
 // Serialized telemetry toggle queue prevents out-of-order IPC calls during rapid hide/restore or tab switching.

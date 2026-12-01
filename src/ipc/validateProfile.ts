@@ -43,6 +43,8 @@ const VALID_INTERNAL_COMMANDS = new Set<InternalCommand>([
   "open_main_window",
   "mouse_left_hold",
   "mouse_middle_click",
+  "prev_layout",
+  "next_layout",
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -358,6 +360,65 @@ export function validateAppProfile(input: unknown): string | null {
     profile.hudPosition !== "hidden"
   ) {
     return `hudPosition 必须为 "bottom" | "top" | "hidden"`;
+  }
+
+  if (profile.recenterDrag !== undefined) {
+    if (!isRecord(profile.recenterDrag)) return "recenterDrag 必须为对象";
+    const rc = profile.recenterDrag;
+    if (typeof rc.enabled !== "boolean") return "recenterDrag.enabled 必须为布尔值";
+    if (
+      !isFiniteNumber(rc.edgeMarginPx) ||
+      rc.edgeMarginPx < 8 ||
+      rc.edgeMarginPx > 120
+    ) {
+      return "recenterDrag.edgeMarginPx 必须在 8 ~ 120 之间";
+    }
+  }
+
+  if (profile.layouts !== undefined) {
+    if (!Array.isArray(profile.layouts)) return "layouts 必须为数组";
+    const layoutIds = new Set<string>();
+    for (let i = 0; i < profile.layouts.length; i++) {
+      const layout = profile.layouts[i];
+      const layoutPath = `layouts[${i}]`;
+      if (!isRecord(layout)) return `${layoutPath} 必须为对象`;
+      if (typeof layout.id !== "string" || layout.id.trim().length === 0) {
+        return `${layoutPath}.id 不能为空`;
+      }
+      if (layoutIds.has(layout.id)) {
+        return `${layoutPath}.id "${layout.id}" 重复`;
+      }
+      layoutIds.add(layout.id);
+      if (typeof layout.name !== "string" || layout.name.trim().length === 0) {
+        return `${layoutPath}.name 不能为空`;
+      }
+      if (!isRecord(layout.coords)) return `${layoutPath}.coords 必须为对象`;
+      for (const [slotId, coords] of Object.entries(layout.coords)) {
+        const cPath = `${layoutPath}.coords.${slotId}`;
+        if (!isRecord(coords)) return `${cPath} 必须为对象`;
+        const posErr = validateRelativePoint(coords.pos, `${cPath}.pos`);
+        if (posErr) return posErr;
+        if (coords.calibrated !== undefined && typeof coords.calibrated !== "boolean") {
+          return `${cPath}.calibrated 必须为布尔值`;
+        }
+        for (const optField of [
+          "secondaryPos",
+          "resetPos",
+          "panelSwitchPos",
+        ] as const) {
+          if (coords[optField] !== undefined) {
+            const err = validateRelativePoint(
+              coords[optField],
+              `${cPath}.${optField}`
+            );
+            if (err) return err;
+          }
+        }
+      }
+    }
+    if (profile.layouts.length > 0 && !layoutIds.has(profile.activeLayoutId)) {
+      return `activeLayoutId "${profile.activeLayoutId}" 不在 layouts 列表中`;
+    }
   }
 
   return null;

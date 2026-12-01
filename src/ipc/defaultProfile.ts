@@ -1,11 +1,15 @@
 import type {
   AnchorKind,
+  AnchorSlot,
   AppProfile,
   HapticsConfig,
   HoldLayerConfig,
   HudPosition,
   InternalCommand,
+  LayoutPreset,
   MacroStep,
+  RecenterDragConfig,
+  SlotCoords,
   SlotPage,
   StickBinding,
   StickCurveConfig,
@@ -26,6 +30,13 @@ export function createDefaultHaptics(): HapticsConfig {
   };
 }
 
+export function createDefaultRecenterDrag(): RecenterDragConfig {
+  return {
+    enabled: true,
+    edgeMarginPx: 24,
+  };
+}
+
 export function resolveHaptics(profile: AppProfile | null | undefined): HapticsConfig {
   const defaults = createDefaultHaptics();
   if (!profile?.haptics) return defaults;
@@ -40,6 +51,61 @@ export function resolveHaptics(profile: AppProfile | null | undefined): HapticsC
 
 export function resolveHudPosition(profile: AppProfile | null | undefined): HudPosition {
   return profile?.hudPosition ?? DEFAULT_HUD_POSITION;
+}
+
+export function resolveRecenterDrag(
+  profile: AppProfile | null | undefined
+): RecenterDragConfig {
+  const defaults = createDefaultRecenterDrag();
+  if (!profile?.recenterDrag) return defaults;
+  return {
+    enabled: profile.recenterDrag.enabled ?? defaults.enabled,
+    edgeMarginPx: profile.recenterDrag.edgeMarginPx ?? defaults.edgeMarginPx,
+  };
+}
+
+export function extractSlotCoords(slot: AnchorSlot): SlotCoords {
+  const coords: SlotCoords = {
+    pos: { relX: slot.pos.relX, relY: slot.pos.relY },
+    calibrated: slot.calibrated !== false,
+  };
+  if (slot.secondaryPos) {
+    coords.secondaryPos = { ...slot.secondaryPos };
+  }
+  if (slot.resetPos) {
+    coords.resetPos = { ...slot.resetPos };
+  }
+  if (slot.panelSwitchPos) {
+    coords.panelSwitchPos = { ...slot.panelSwitchPos };
+  }
+  return coords;
+}
+
+export function buildCoordsMapFromPages(pages: SlotPage[]): Record<string, SlotCoords> {
+  const map: Record<string, SlotCoords> = {};
+  for (const page of pages) {
+    for (const slot of page.slots) {
+      map[slot.id] = extractSlotCoords(slot);
+    }
+  }
+  return map;
+}
+
+export function resolveLayouts(profile: AppProfile | null | undefined): LayoutPreset[] {
+  if (!profile) return [];
+  if (profile.layouts && profile.layouts.length > 0) {
+    return profile.layouts;
+  }
+  const activeId = profile.activeLayoutId || "default";
+  return [
+    {
+      id: activeId,
+      name: activeId === "default" ? "默认单屏" : activeId,
+      coords: buildCoordsMapFromPages(profile.pages),
+    },
+    { id: "gallery_open", name: "展开画廊", coords: {} },
+    { id: "scopes_open", name: "浮动示波器", coords: {} },
+  ];
 }
 
 const defaultCurve = (): StickCurveConfig => ({
@@ -167,37 +233,45 @@ export function createDefaultProfile(): AppProfile {
     addNode,
   ];
 
+  const pages: SlotPage[] = [
+    createPage("primary_wheels", "一级色轮", "left", "drag_2d", [
+      ["primary_lift", "Lift 暗部"],
+      ["primary_gamma", "Gamma 中灰"],
+      ["primary_gain", "Gain 亮部"],
+      ["primary_offset", "Offset 偏移"],
+    ]),
+    createPage("topbar_sliders", "顶栏参数", "left", "drag_1d", [
+      ["topbar_contrast", "对比度 Contrast"],
+      ["topbar_pivot", "轴心 Pivot"],
+      ["topbar_temp", "色温 Temp"],
+      ["topbar_tint", "色调 Tint"],
+      ["topbar_color_boost", "色彩增强 Color Boost"],
+    ]),
+    createPage("hdr_wheels", "HDR 色轮", "right", "drag_2d", [
+      ["hdr_black", "Black"],
+      ["hdr_dark", "Dark"],
+      ["hdr_shadow", "Shadow"],
+      ["hdr_light", "Light"],
+      ["hdr_highlight", "Highlight"],
+      ["hdr_specular", "Specular"],
+      ["hdr_global", "Global"],
+    ]),
+  ];
+
   return {
     version: 1,
     activeLayoutId: "default",
+    layouts: [
+      { id: "default", name: "默认单屏", coords: buildCoordsMapFromPages(pages) },
+      { id: "gallery_open", name: "展开画廊", coords: {} },
+      { id: "scopes_open", name: "浮动示波器", coords: {} },
+    ],
+    recenterDrag: createDefaultRecenterDrag(),
     leftStickCurve: defaultCurve(),
     rightStickCurve: defaultCurve(),
     triggerCurve: defaultCurve(),
     cursorCurve: defaultCurve(),
-    pages: [
-      createPage("primary_wheels", "一级色轮", "left", "drag_2d", [
-        ["primary_lift", "Lift 暗部"],
-        ["primary_gamma", "Gamma 中灰"],
-        ["primary_gain", "Gain 亮部"],
-        ["primary_offset", "Offset 偏移"],
-      ]),
-      createPage("topbar_sliders", "顶栏参数", "left", "drag_1d", [
-        ["topbar_contrast", "对比度 Contrast"],
-        ["topbar_pivot", "轴心 Pivot"],
-        ["topbar_temp", "色温 Temp"],
-        ["topbar_tint", "色调 Tint"],
-        ["topbar_color_boost", "色彩增强 Color Boost"],
-      ]),
-      createPage("hdr_wheels", "HDR 色轮", "right", "drag_2d", [
-        ["hdr_black", "Black"],
-        ["hdr_dark", "Dark"],
-        ["hdr_shadow", "Shadow"],
-        ["hdr_light", "Light"],
-        ["hdr_highlight", "Highlight"],
-        ["hdr_specular", "Specular"],
-        ["hdr_global", "Global"],
-      ]),
-    ],
+    pages,
     bindings: {
       LB: internal("prev_left_slot"),
       RB: internal("next_left_slot"),

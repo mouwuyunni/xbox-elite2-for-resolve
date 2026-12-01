@@ -4,10 +4,12 @@ import {
   cloneProfile,
   resolveHaptics,
   resolveHudPosition,
+  resolveRecenterDrag,
   useTelemetry,
   type AppProfile,
   type HapticsConfig,
   type HudPosition,
+  type RecenterDragConfig,
   type StickCurveConfig,
 } from "../../../ipc";
 import { BENTO_CARD_VARIANTS, SPRING_SNAPPY } from "../../../styles";
@@ -122,6 +124,10 @@ function hapticsEqual(a: HapticsConfig, b: HapticsConfig): boolean {
   );
 }
 
+function recenterEqual(a: RecenterDragConfig, b: RecenterDragConfig): boolean {
+  return a.enabled === b.enabled && a.edgeMarginPx === b.edgeMarginPx;
+}
+
 const HUD_POSITION_OPTIONS: Array<{ id: HudPosition; label: string; desc: string }> = [
   { id: "bottom", label: "底部居中", desc: "贴合 Resolve 显示器底部居中" },
   { id: "top", label: "顶部居中", desc: "贴合 Resolve 显示器顶部居中" },
@@ -148,6 +154,7 @@ export function TuningView({
   const curve: StickCurveConfig | null = draft ? draft[selectedKey] : null;
   const haptics = useMemo(() => resolveHaptics(draft), [draft]);
   const hudPosition = useMemo(() => resolveHudPosition(draft), [draft]);
+  const recenterDrag = useMemo(() => resolveRecenterDrag(draft), [draft]);
   const activeTab = CURVE_TABS.find((t) => t.key === selectedKey) ?? CURVE_TABS[0];
 
   const isDirty = useMemo(() => {
@@ -158,7 +165,8 @@ export function TuningView({
       !curvesEqual(profile.triggerCurve, draft.triggerCurve) ||
       !curvesEqual(profile.cursorCurve, draft.cursorCurve) ||
       !hapticsEqual(resolveHaptics(profile), resolveHaptics(draft)) ||
-      resolveHudPosition(profile) !== resolveHudPosition(draft)
+      resolveHudPosition(profile) !== resolveHudPosition(draft) ||
+      !recenterEqual(resolveRecenterDrag(profile), resolveRecenterDrag(draft))
     );
   }, [profile, draft]);
 
@@ -226,6 +234,19 @@ export function TuningView({
       return {
         ...prev,
         hudPosition: next,
+      };
+    });
+  };
+
+  const updateRecenterDrag = (patch: Partial<RecenterDragConfig>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        recenterDrag: {
+          ...resolveRecenterDrag(prev),
+          ...patch,
+        },
       };
     });
   };
@@ -834,6 +855,90 @@ export function TuningView({
                 </button>
               );
             })}
+          </div>
+        </div>
+
+        {/* Full-width divider row: Screen-Edge Re-center Drag */}
+        <div
+          style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+          className="col-span-12 flex flex-wrap items-center justify-between gap-4 rounded-[22px] p-4"
+        >
+          <div className="min-w-[240px] flex-1">
+            <div className="flex items-center gap-2">
+              <h4 className="text-[14px] font-bold">
+                屏幕边缘分段重抓（Re-center Drag）
+              </h4>
+              <span
+                style={{
+                  backgroundColor: recenterDrag.enabled
+                    ? "var(--m3-ok-bg)"
+                    : "var(--m3-surface-card)",
+                  color: recenterDrag.enabled
+                    ? "var(--m3-ok-text)"
+                    : "var(--m3-text-subtle)",
+                }}
+                className="rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
+              >
+                {recenterDrag.enabled ? `边界 ${recenterDrag.edgeMarginPx} px` : "已关闭"}
+              </span>
+            </div>
+            <p
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="mt-0.5 text-[11.5px]"
+            >
+              拖拽色轮或滑块触达屏幕/窗口边界时自动松手回锚点续拖，突破单次行程上限
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              className={`w-[210px] transition-opacity ${
+                recenterDrag.enabled ? "opacity-100" : "pointer-events-none opacity-45"
+              }`}
+            >
+              <div className="flex items-center justify-between text-[11px]">
+                <span style={{ color: "var(--m3-text-muted)" }}>触发边距</span>
+                <span
+                  style={{ color: "var(--m3-primary)" }}
+                  className="font-mono font-bold"
+                >
+                  {recenterDrag.edgeMarginPx} px
+                </span>
+              </div>
+              <input
+                type="range"
+                min={8}
+                max={120}
+                step={2}
+                value={recenterDrag.edgeMarginPx}
+                onChange={(e) =>
+                  updateRecenterDrag({ edgeMarginPx: Math.round(Number(e.target.value)) })
+                }
+                style={{
+                  background: `linear-gradient(to right, var(--m3-primary) 0%, var(--m3-primary) ${((recenterDrag.edgeMarginPx - 8) / 112) * 100}%, var(--m3-track) ${((recenterDrag.edgeMarginPx - 8) / 112) * 100}%, var(--m3-track) 100%)`,
+                }}
+                className="m3-slider mt-1.5"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => updateRecenterDrag({ enabled: !recenterDrag.enabled })}
+              style={
+                recenterDrag.enabled
+                  ? {
+                      backgroundColor: "var(--m3-primary)",
+                      color: "var(--m3-on-primary)",
+                    }
+                  : {
+                      backgroundColor: "var(--m3-surface-card)",
+                      color: "var(--m3-text-muted)",
+                    }
+              }
+              className="m3-morph-pill px-4 py-1.5 text-[12px] font-semibold"
+            >
+              {recenterDrag.enabled ? "已开启" : "已关闭"}
+            </button>
           </div>
         </div>
       </motion.section>

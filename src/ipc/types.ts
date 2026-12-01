@@ -43,7 +43,9 @@ export type InternalCommand =
   | "toggle_suspend"
   | "open_main_window"
   | "mouse_left_hold"
-  | "mouse_middle_click";
+  | "mouse_middle_click"
+  | "prev_layout"
+  | "next_layout";
 
 export type MacroStep =
   | { type: "keyChord"; keys: string[] }
@@ -100,9 +102,30 @@ export interface HapticsConfig {
   onSafetyAlert: boolean;
 }
 
+export interface SlotCoords {
+  pos: RelativePoint;
+  calibrated?: boolean;
+  secondaryPos?: RelativePoint;
+  resetPos?: RelativePoint;
+  panelSwitchPos?: RelativePoint;
+}
+
+export interface LayoutPreset {
+  id: string;
+  name: string;
+  coords: Record<string, SlotCoords>;
+}
+
+export interface RecenterDragConfig {
+  enabled: boolean;
+  edgeMarginPx: number;
+}
+
 export interface AppProfile {
   version: number;
   activeLayoutId: string;
+  layouts?: LayoutPreset[];
+  recenterDrag?: RecenterDragConfig;
   leftStickCurve: StickCurveConfig;
   rightStickCurve: StickCurveConfig;
   triggerCurve: StickCurveConfig;
@@ -141,6 +164,8 @@ export interface RuntimeState {
   activeHints: ActiveHint[];
   cursorLockOwner: CursorLockOwner;
   isVirtualMouseDown?: boolean;
+  activeLayoutId?: string;
+  activeLayoutName?: string;
 }
 
 export interface TelemetryFrame {

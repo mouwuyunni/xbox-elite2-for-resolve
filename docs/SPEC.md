@@ -109,7 +109,9 @@ export type InternalCommand =
   | "toggle_suspend"
   | "open_main_window"
   | "mouse_left_hold"
-  | "mouse_middle_click";
+  | "mouse_middle_click"
+  | "prev_layout"
+  | "next_layout";
 
 export type TriggerConfig =
   | { type: "instant"; action: MacroStep[] }
@@ -163,9 +165,30 @@ export interface HapticsConfig {
   onSafetyAlert: boolean;    // 看门狗释放 / UIPI 拦截 / 未标定拦截提醒震动，默认 true
 }
 
+export interface SlotCoords {
+  pos: RelativePoint;
+  calibrated?: boolean;           // 默认 true；未标定为 false
+  secondaryPos?: RelativePoint;
+  resetPos?: RelativePoint;
+  panelSwitchPos?: RelativePoint;
+}
+
+export interface LayoutPreset {
+  id: string;                     // 如 "default" / "gallery_open" / "scopes_open"
+  name: string;                   // 如 "默认单屏" / "展开画廊" / "浮动示波器"
+  coords: Record<string, SlotCoords>; // key 为 AnchorSlot.id
+}
+
+export interface RecenterDragConfig {
+  enabled: boolean;               // 默认 true；触达屏幕/目标窗口边界时分段重抓
+  edgeMarginPx: number;           // 触发边界距离（物理像素），默认 24 (范围 8 ~ 120)
+}
+
 export interface AppProfile {
   version: number;
   activeLayoutId: string;
+  layouts?: LayoutPreset[];       // 可选向后兼容字段：多布局坐标表；省略时自动把 pages[].slots[] 迁入 activeLayoutId 布局
+  recenterDrag?: RecenterDragConfig; // 可选向后兼容字段：省略时默认 { enabled: true, edgeMarginPx: 24 }
   leftStickCurve: StickCurveConfig;
   rightStickCurve: StickCurveConfig;
   triggerCurve: StickCurveConfig;
@@ -177,6 +200,10 @@ export interface AppProfile {
   hudPosition?: HudPosition;     // 可选向后兼容字段，默认 "bottom"；"hidden" 时仅在标定模式强制显示
 }
 ```
+
+> **多布局兼容与同步规则**：槽位定义与按键映射在所有布局间共享，仅锚点坐标按 `layouts[].coords[slotId]` 隔离。当 `layouts` 存在且命中 `activeLayoutId` 时，引擎以当前布局的坐标表为准；切换布局或保存标定坐标时同步写回 `pages[].slots[]` 以兼容旧版数据。旧版无 `layouts` 的 `profile.json` 加载时自动将现有 `pages[].slots[]` 迁入 `activeLayoutId` 布局，标定结果零丢失。
+>
+> **屏幕边缘分段重抓（Re-center Drag）护栏**：开启 `recenterDrag.enabled` 时，若拖拽中物理光标距 Resolve 客户区或所在显示器工作区边界小于 `edgeMarginPx`，后端在同一 `CursorLock` 所有者与同一目标窗口内按「`MOUSEUP` → 跳回锚点 → 等待 `handshakeDelayMs` → 命中校验并 `MOUSEDOWN`」续拖；任一子阶段均服从看门狗/失焦/物理鼠标接管立即中断。
 
 ---
 
@@ -242,6 +269,8 @@ export interface RuntimeState {
   activeHints: Array<{ key: string; label: string }>; // 供 HUD 在按住修饰层时动态展示提示
   cursorLockOwner: "none" | "left_stick" | "right_stick" | "trigger";
   isVirtualMouseDown?: boolean;    // 虚拟光标模式下左键按住状态（默认 false），供 cursor-halo 呈现按压缩圈反馈
+  activeLayoutId?: string;         // 当前生效布局 ID（如 "default"）
+  activeLayoutName?: string;       // 当前生效布局显示名（如 "默认单屏"）
 }
 
 export interface TelemetryFrame {

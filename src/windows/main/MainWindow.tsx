@@ -28,6 +28,11 @@ import {
 import { TitleBar, type ThemeMode } from "./TitleBar";
 import { NavRail, type MainViewId } from "./NavRail";
 import { useCalibrationSession } from "./useCalibrationSession";
+import {
+  createLayoutPreset,
+  deleteLayoutPreset,
+  switchActiveLayout,
+} from "./calibrationUtils";
 import { DashboardView } from "./views/DashboardView";
 import { CalibrationView } from "./views/CalibrationView";
 import { TuningView } from "./views/TuningView";
@@ -160,6 +165,56 @@ export function MainWindow() {
     saveProfile: handleSaveProfile,
     pushToast,
   });
+
+  const handleSwitchLayout = useCallback(
+    (layoutId: string) => {
+      const current = profileRef.current;
+      if (!current || current.activeLayoutId === layoutId) return;
+      if (state.mode === "calibrating") {
+        void calibration.cancelPick();
+      }
+      const switched = switchActiveLayout(current, layoutId);
+      if (!switched) return;
+      void handleSaveProfile(
+        switched.nextProfile,
+        `已切换布局：${switched.layoutName}`,
+        "该布局对应的锚点坐标已生效"
+      );
+    },
+    [calibration, handleSaveProfile, state.mode]
+  );
+
+  const handleCreateLayout = useCallback(
+    (name: string, copyCurrent: boolean) => {
+      const current = profileRef.current;
+      if (!current) return;
+      const created = createLayoutPreset(current, name, copyCurrent);
+      if (!created) return;
+      void handleSaveProfile(
+        created.nextProfile,
+        `已新建布局：${created.layout.name}`,
+        copyCurrent ? "已复制当前布局坐标作为初始点位" : "已切换至新布局，可开始标定"
+      );
+    },
+    [handleSaveProfile]
+  );
+
+  const handleDeleteLayout = useCallback(
+    (layoutId: string) => {
+      const current = profileRef.current;
+      if (!current) return;
+      const deleted = deleteLayoutPreset(current, layoutId);
+      if (!deleted) {
+        pushToast("warn", "无法删除最后一个布局");
+        return;
+      }
+      void handleSaveProfile(
+        deleted.nextProfile,
+        `已删除布局：${deleted.removedName}`
+      );
+    },
+    [handleSaveProfile, pushToast]
+  );
 
   const handleCheckUpdate = useCallback(
     async (openDialogAfter = true) => {
@@ -430,6 +485,7 @@ export function MainWindow() {
                     alert={alert}
                     saving={saving}
                     onNavigate={setActiveView}
+                    onSwitchLayout={handleSwitchLayout}
                     onExportProfile={handleExportProfile}
                     onImportProfileText={handleImportProfileText}
                     onResetDefault={handleResetDefault}
@@ -448,6 +504,9 @@ export function MainWindow() {
                     onClearCoord={calibration.clearCoord}
                     onApplyPanelSwitchToPage={calibration.applyPanelSwitch}
                     onChangeSlotScale={calibration.changeSlotScale}
+                    onSwitchLayout={handleSwitchLayout}
+                    onCreateLayout={handleCreateLayout}
+                    onDeleteLayout={handleDeleteLayout}
                   />
                 )}
                 {activeView === "tuning" && (

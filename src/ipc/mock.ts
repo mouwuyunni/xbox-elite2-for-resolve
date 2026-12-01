@@ -1,4 +1,9 @@
-import { cloneProfile, createDefaultProfile } from "./defaultProfile";
+import {
+  buildCoordsMapFromPages,
+  cloneProfile,
+  createDefaultProfile,
+  resolveLayouts,
+} from "./defaultProfile";
 import { validateAppProfile } from "./validateProfile";
 import type {
   AppProfile,
@@ -47,6 +52,8 @@ function createScenarioState(scenario: MockScenarioId): RuntimeState {
     activeHints: [],
     cursorLockOwner: "none",
     isVirtualMouseDown: false,
+    activeLayoutId: "default",
+    activeLayoutName: "默认单屏",
   };
 
   switch (scenario) {
@@ -138,6 +145,9 @@ function createMockDefaultProfile(): AppProfile {
     primary.slots[1].secondaryPos = { relX: 0.285, relY: 0.858 };
     primary.slots[1].resetPos = { relX: 0.324, relY: 0.648 };
     primary.slots[1].calibrated = true;
+  }
+  if (profile.layouts?.[0]) {
+    profile.layouts[0].coords = buildCoordsMapFromPages(profile.pages);
   }
   return profile;
 }
@@ -345,6 +355,15 @@ class MockBackendEngine {
     }
     this.profile = cloneProfile(profile);
     this.broadcast({ kind: "profile", profile: this.profile });
+    const layouts = resolveLayouts(this.profile);
+    const activeLayout = layouts.find((l) => l.id === this.profile.activeLayoutId);
+    if (activeLayout) {
+      this.commitState({
+        ...this.state,
+        activeLayoutId: activeLayout.id,
+        activeLayoutName: activeLayout.name,
+      });
+    }
   }
 
   async resetDefaultProfile(): Promise<AppProfile> {

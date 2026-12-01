@@ -43,6 +43,8 @@ const INTERNAL_LABELS: Record<InternalCommand, string> = {
   open_main_window: "呼出主配置台",
   mouse_left_hold: "鼠标左键按住",
   mouse_middle_click: "鼠标中键点击",
+  prev_layout: "切换上一界面布局",
+  next_layout: "切换下一界面布局",
 };
 
 function summarizeSteps(steps: MacroStep[]): string {

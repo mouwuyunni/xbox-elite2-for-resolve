@@ -1,6 +1,11 @@
 import { useRef, useState } from "react";
 import { motion } from "framer-motion";
-import type { AppProfile, RuntimeState, WatchdogAlert } from "../../../ipc";
+import {
+  resolveLayouts,
+  type AppProfile,
+  type RuntimeState,
+  type WatchdogAlert,
+} from "../../../ipc";
 import { BENTO_CARD_VARIANTS, SPRING_SNAPPY } from "../../../styles";
 import {
   IconDownload,
@@ -17,6 +22,7 @@ interface DashboardViewProps {
   alert: WatchdogAlert | null;
   saving: boolean;
   onNavigate: (view: MainViewId) => void;
+  onSwitchLayout: (layoutId: string) => void;
   onExportProfile: () => void;
   onImportProfileText: (raw: string) => Promise<void>;
   onResetDefault: () => Promise<boolean>;
@@ -43,6 +49,7 @@ export function DashboardView({
   alert,
   saving,
   onNavigate,
+  onSwitchLayout,
   onExportProfile,
   onImportProfileText,
   onResetDefault,
@@ -51,6 +58,8 @@ export function DashboardView({
   const [confirmReset, setConfirmReset] = useState(false);
 
   const modeInfo = MODE_LABELS[state.mode];
+  const layouts = resolveLayouts(profile);
+  const activeLayout = layouts.find((l) => l.id === profile?.activeLayoutId) ?? layouts[0];
 
   const allSlots = profile?.pages.flatMap((page) => page.slots) ?? [];
   const calibratedCount = allSlots.filter((slot) => slot.calibrated !== false).length;
@@ -201,8 +210,10 @@ export function DashboardView({
               style={{ color: "var(--m3-text-subtle)" }}
               className="text-[11px] font-semibold"
             >
-              锚点坐标覆盖率 · 布局{" "}
-              <span className="font-mono">{profile?.activeLayoutId ?? "default"}</span>
+              锚点坐标覆盖率 · 当前布局{" "}
+              <span style={{ color: "var(--m3-text)" }}>
+                {activeLayout?.name ?? profile?.activeLayoutId ?? "默认单屏"}
+              </span>
             </div>
             <div className="mt-1.5 flex items-baseline gap-2.5">
               <span className="text-[40px] font-bold leading-none tracking-[-0.04em] tabular-nums">
@@ -240,6 +251,35 @@ export function DashboardView({
             去标定坐标
           </motion.button>
         </div>
+
+        {/* Quick layout preset switcher directly on Dashboard */}
+        {layouts.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1">
+            {layouts.map((layout) => {
+              const active = layout.id === (profile?.activeLayoutId ?? "default");
+              return (
+                <button
+                  key={layout.id}
+                  type="button"
+                  disabled={saving}
+                  data-active={active ? "true" : "false"}
+                  onClick={() => onSwitchLayout(layout.id)}
+                  style={{
+                    backgroundColor: active
+                      ? "var(--m3-secondary-container)"
+                      : "var(--m3-surface-recessed)",
+                    color: active
+                      ? "var(--m3-on-secondary-container)"
+                      : "var(--m3-text-muted)",
+                  }}
+                  className="m3-seg-btn px-3 py-1 text-[11px] font-semibold disabled:opacity-50"
+                >
+                  {layout.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="flex flex-col gap-2.5">
           {(profile?.pages ?? []).map((page) => {

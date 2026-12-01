@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   isMockMode,
   mockBackend,
+  resolveLayouts,
   type AnchorSlot,
   type AppProfile,
   type RelativePoint,
@@ -21,6 +22,7 @@ import {
 } from "../../../components/Icons";
 import {
   COORD_FIELD_META,
+  countLayoutCalibratedSlots,
   type CoordField,
   type PendingCoordPick,
 } from "../calibrationUtils";
@@ -37,6 +39,9 @@ interface CalibrationViewProps {
   onClearCoord: (slot: AnchorSlot, field: CoordField) => void;
   onApplyPanelSwitchToPage: (pageId: string, point: RelativePoint) => void;
   onChangeSlotScale: (slot: AnchorSlot, scale: number | undefined) => void;
+  onSwitchLayout: (layoutId: string) => void;
+  onCreateLayout: (name: string, copyCurrent: boolean) => void;
+  onDeleteLayout: (layoutId: string) => void;
 }
 
 function formatPoint(point?: RelativePoint): string {
@@ -63,10 +68,27 @@ export function CalibrationView({
   onClearCoord,
   onApplyPanelSwitchToPage,
   onChangeSlotScale,
+  onSwitchLayout,
+  onCreateLayout,
+  onDeleteLayout,
 }: CalibrationViewProps) {
   const [selectedPageId, setSelectedPageId] = useState<string>("all");
+  const [creatingLayout, setCreatingLayout] = useState(false);
+  const [newLayoutName, setNewLayoutName] = useState("");
+  const [copyCurrentCoords, setCopyCurrentCoords] = useState(true);
+
   const isCalibrating = state.mode === "calibrating";
   const mock = isMockMode();
+  const layouts = useMemo(() => resolveLayouts(profile), [profile]);
+  const activeLayoutId = profile?.activeLayoutId ?? "default";
+
+  const handleCreateSubmit = () => {
+    const trimmed = newLayoutName.trim();
+    if (!trimmed) return;
+    onCreateLayout(trimmed, copyCurrentCoords);
+    setNewLayoutName("");
+    setCreatingLayout(false);
+  };
 
   const pages = profile?.pages ?? [];
   const visiblePages = useMemo(
@@ -144,6 +166,134 @@ export function CalibrationView({
               />
             ))}
           </div>
+        </div>
+
+        {/* Multi-Layout Coordinate Preset Switcher & Creator */}
+        <div
+          style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+          className="flex flex-col gap-2.5 rounded-[20px] p-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                style={{ color: "var(--m3-text-subtle)" }}
+                className="mr-1 text-[11px] font-bold"
+              >
+                界面布局预设
+              </span>
+              {layouts.map((layout) => {
+                const active = layout.id === activeLayoutId;
+                const counts = profile
+                  ? countLayoutCalibratedSlots(profile, layout)
+                  : { done: 0, total: 0 };
+                return (
+                  <div
+                    key={layout.id}
+                    className="inline-flex items-center gap-0.5"
+                  >
+                    <button
+                      type="button"
+                      disabled={saving}
+                      data-active={active ? "true" : "false"}
+                      onClick={() => onSwitchLayout(layout.id)}
+                      style={{
+                        backgroundColor: active
+                          ? "var(--m3-primary)"
+                          : "var(--m3-surface-card)",
+                        color: active
+                          ? "var(--m3-on-primary)"
+                          : "var(--m3-text)",
+                      }}
+                      className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1 text-[11.5px] font-semibold disabled:opacity-50"
+                    >
+                      <span>{layout.name}</span>
+                      <span className="font-mono text-[10px] opacity-75">
+                        {counts.done}/{counts.total}
+                      </span>
+                    </button>
+                    {layouts.length > 1 && layout.id !== "default" && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        title={`删除布局「${layout.name}」`}
+                        onClick={() => onDeleteLayout(layout.id)}
+                        style={{ color: "var(--m3-text-subtle)" }}
+                        className="flex h-5 w-5 items-center justify-center rounded-full opacity-65 transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626] hover:opacity-100"
+                      >
+                        <IconClose className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setCreatingLayout((prev) => !prev)}
+              style={{
+                backgroundColor: "var(--m3-tertiary-container)",
+                color: "var(--m3-on-tertiary-container)",
+              }}
+              className="m3-morph-pill px-3 py-1 text-[11.5px] font-semibold"
+            >
+              {creatingLayout ? "收起" : "+ 新建布局"}
+            </button>
+          </div>
+
+          <AnimatePresence>
+            {creatingLayout && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={SPRING_EXPRESSIVE}
+                className="overflow-hidden"
+              >
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={newLayoutName}
+                    onChange={(e) => setNewLayoutName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleCreateSubmit();
+                    }}
+                    placeholder="输入布局名称（如：双屏展开节点）"
+                    style={{
+                      backgroundColor: "var(--m3-surface-card)",
+                      color: "var(--m3-text)",
+                    }}
+                    className="min-w-[200px] flex-1 rounded-full px-3.5 py-1.5 text-[12px] outline-none placeholder:opacity-55"
+                  />
+                  <label
+                    style={{ color: "var(--m3-text-muted)" }}
+                    className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={copyCurrentCoords}
+                      onChange={(e) => setCopyCurrentCoords(e.target.checked)}
+                      className="accent-[#2563EB]"
+                    />
+                    <span>复制当前坐标</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!newLayoutName.trim() || saving}
+                    onClick={handleCreateSubmit}
+                    style={{
+                      backgroundColor: "var(--m3-primary)",
+                      color: "var(--m3-on-primary)",
+                    }}
+                    className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
+                  >
+                    创建并切换
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
         {/* Active calibrating guidance bar */}

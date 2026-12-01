@@ -1,8 +1,15 @@
-import { cloneProfile } from "../../ipc/defaultProfile";
+import {
+  buildCoordsMapFromPages,
+  cloneProfile,
+  extractSlotCoords,
+  resolveLayouts,
+} from "../../ipc/defaultProfile";
 import type {
   AppProfile,
   CoordPickResult,
+  LayoutPreset,
   RelativePoint,
+  SlotCoords,
 } from "../../ipc/types";
 
 export type CoordField = "pos" | "secondaryPos" | "resetPos" | "panelSwitchPos";
@@ -78,6 +85,133 @@ function clampUnit(value: number): number {
   return Number(Math.min(1, Math.max(0, value)).toFixed(4));
 }
 
+function applyCoordsToPages(profile: AppProfile, layout: LayoutPreset): void {
+  for (const page of profile.pages) {
+    for (const slot of page.slots) {
+      const entry = layout.coords[slot.id];
+      if (entry) {
+        slot.pos = { relX: entry.pos.relX, relY: entry.pos.relY };
+        slot.calibrated = entry.calibrated !== false;
+        if (entry.secondaryPos) slot.secondaryPos = { ...entry.secondaryPos };
+        else delete slot.secondaryPos;
+        if (entry.resetPos) slot.resetPos = { ...entry.resetPos };
+        else delete slot.resetPos;
+        if (entry.panelSwitchPos) slot.panelSwitchPos = { ...entry.panelSwitchPos };
+        else delete slot.panelSwitchPos;
+      } else {
+        slot.pos = { relX: 0, relY: 0 };
+        slot.calibrated = false;
+        delete slot.secondaryPos;
+        delete slot.resetPos;
+        delete slot.panelSwitchPos;
+      }
+    }
+  }
+}
+
+function ensureLayoutsMut(profile: AppProfile): LayoutPreset {
+  if (!profile.layouts || profile.layouts.length === 0) {
+    profile.layouts = resolveLayouts(profile);
+  }
+  let active = profile.layouts.find((l) => l.id === profile.activeLayoutId);
+  if (!active) {
+    active = {
+      id: profile.activeLayoutId || "default",
+      name: profile.activeLayoutId === "default" ? "默认单屏" : profile.activeLayoutId,
+      coords: buildCoordsMapFromPages(profile.pages),
+    };
+    profile.layouts.unshift(active);
+    profile.activeLayoutId = active.id;
+  }
+  return active;
+}
+
+export function countLayoutCalibratedSlots(
+  profile: AppProfile,
+  layout: LayoutPreset
+): { done: number; total: number } {
+  let done = 0;
+  let total = 0;
+  for (const page of profile.pages) {
+    for (const slot of page.slots) {
+      total += 1;
+      const entry = layout.coords[slot.id];
+      if (entry && entry.calibrated !== false) {
+        done += 1;
+      }
+    }
+  }
+  return { done, total };
+}
+
+export function switchActiveLayout(
+  profile: AppProfile,
+  targetLayoutId: string
+): { nextProfile: AppProfile; layoutName: string } | null {
+  const nextProfile = cloneProfile(profile);
+  const current = ensureLayoutsMut(nextProfile);
+  // Persist any legacy page-level coordinates into current layout before switching
+  if (Object.keys(current.coords).length === 0) {
+    current.coords = buildCoordsMapFromPages(nextProfile.pages);
+  }
+  const target = nextProfile.layouts!.find((l) => l.id === targetLayoutId);
+  if (!target) return null;
+  nextProfile.activeLayoutId = target.id;
+  applyCoordsToPages(nextProfile, target);
+  return { nextProfile, layoutName: target.name };
+}
+
+export function createLayoutPreset(
+  profile: AppProfile,
+  rawName: string,
+  copyCurrent: boolean
+): { nextProfile: AppProfile; layout: LayoutPreset } | null {
+  const name = rawName.trim();
+  if (!name) return null;
+  const nextProfile = cloneProfile(profile);
+  const current = ensureLayoutsMut(nextProfile);
+  const existingIds = new Set(nextProfile.layouts!.map((l) => l.id));
+
+  let candidate = `layout_${Date.now().toString(36)}`;
+  while (existingIds.has(candidate)) {
+    candidate = `${candidate}_x`;
+  }
+
+  const coords: Record<string, SlotCoords> = copyCurrent
+    ? structuredClone(
+        Object.keys(current.coords).length > 0
+          ? current.coords
+          : buildCoordsMapFromPages(nextProfile.pages)
+      )
+    : {};
+
+  const layout: LayoutPreset = { id: candidate, name, coords };
+  nextProfile.layouts!.push(layout);
+  nextProfile.activeLayoutId = layout.id;
+  applyCoordsToPages(nextProfile, layout);
+  return { nextProfile, layout };
+}
+
+export function deleteLayoutPreset(
+  profile: AppProfile,
+  layoutId: string
+): { nextProfile: AppProfile; removedName: string } | null {
+  const nextProfile = cloneProfile(profile);
+  ensureLayoutsMut(nextProfile);
+  if (!nextProfile.layouts || nextProfile.layouts.length <= 1) {
+    return null;
+  }
+  const idx = nextProfile.layouts.findIndex((l) => l.id === layoutId);
+  if (idx === -1) return null;
+  const [removed] = nextProfile.layouts.splice(idx, 1);
+  if (nextProfile.activeLayoutId === layoutId) {
+    const fallback = nextProfile.layouts[0];
+    nextProfile.activeLayoutId = fallback.id;
+    applyCoordsToPages(nextProfile, fallback);
+  }
+  return { nextProfile, removedName: removed.name };
+}
+
 export function applyPickedCoordinate(
   profile: AppProfile,
   result: CoordPickResult
@@ -86,6 +220,7 @@ export function applyPickedCoordinate(
   if (!decoded) return null;
   const { slotId, field } = decoded;
   const nextProfile = cloneProfile(profile);
+  const activeLayout = ensureLayoutsMut(nextProfile);
   const point: RelativePoint = {
     relX: clampUnit(result.relX),
     relY: clampUnit(result.relY),
@@ -100,6 +235,7 @@ export function applyPickedCoordinate(
     } else {
       slot[field] = point;
     }
+    activeLayout.coords[slot.id] = extractSlotCoords(slot);
     return { nextProfile, slotLabel: slot.label, field };
   }
   return null;
@@ -111,6 +247,7 @@ export function clearSlotCoordinate(
   field: CoordField
 ): AppProfile {
   const nextProfile = cloneProfile(profile);
+  const activeLayout = ensureLayoutsMut(nextProfile);
   for (const page of nextProfile.pages) {
     const slot = page.slots.find((item) => item.id === slotId);
     if (!slot) continue;
@@ -120,6 +257,7 @@ export function clearSlotCoordinate(
     } else {
       delete slot[field];
     }
+    activeLayout.coords[slot.id] = extractSlotCoords(slot);
     break;
   }
   return nextProfile;
@@ -131,10 +269,12 @@ export function applyPanelSwitchToPage(
   point: RelativePoint
 ): { nextProfile: AppProfile; pageName: string; count: number } | null {
   const nextProfile = cloneProfile(profile);
+  const activeLayout = ensureLayoutsMut(nextProfile);
   const page = nextProfile.pages.find((item) => item.id === pageId);
   if (!page) return null;
   for (const slot of page.slots) {
     slot.panelSwitchPos = { relX: point.relX, relY: point.relY };
+    activeLayout.coords[slot.id] = extractSlotCoords(slot);
   }
   return { nextProfile, pageName: page.name, count: page.slots.length };
 }
