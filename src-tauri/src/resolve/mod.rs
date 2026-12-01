@@ -75,6 +75,27 @@ impl Target {
         }
     }
 
+    pub(crate) fn editing_window(self) -> Option<HWND> {
+        if self.is_editing_frame() {
+            return Some(self.hwnd);
+        }
+        // Resolve may focus a dialog or detached viewer on a different monitor.
+        unsafe extern "system" fn find(hwnd: HWND, data: LPARAM) -> BOOL {
+            let (pid, frame) = unsafe { &mut *(data.0 as *mut (u32, Option<HWND>)) };
+            if window_pid(hwnd) == *pid
+                && unsafe { IsWindowVisible(hwnd) }.as_bool()
+                && (Target { hwnd, pid: *pid }).is_editing_frame()
+            {
+                *frame = Some(hwnd);
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+        let mut search = (self.pid, None::<HWND>);
+        let _ = unsafe { EnumWindows(Some(find), LPARAM((&mut search as *mut _) as isize)) };
+        search.1
+    }
+
     pub(crate) fn hits_editing_client(self, point: POINT) -> bool {
         if !self.is_editing_frame()
             || self

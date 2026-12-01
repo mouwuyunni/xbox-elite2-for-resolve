@@ -8,6 +8,13 @@ use super::{
 };
 use std::io;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Feedback {
+    Slot { first: bool },
+    Layer,
+    Safety,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MachineMode {
     Idle,
@@ -35,6 +42,9 @@ pub(crate) enum SafetyReason {
 pub(crate) enum Action {
     /// Resolve-bound actions must be discarded if the target loses foreground.
     Macro(Vec<MacroStep>),
+    OrderedStep(OrderedStep),
+    StartVirtualHold,
+    EndVirtualHold,
     HeldMacro {
         key: String,
         restore: Option<Vec<MacroStep>>,
@@ -56,6 +66,13 @@ pub(crate) enum Action {
     ReleaseAllInputs(SafetyReason),
     OpenMainWindow,
     CoordPicked(CoordPickResult),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OrderedStep {
+    pub step: MacroStep,
+    // Delayed holds belong to this physical press, including its layer lifetime.
+    owner: Option<(String, u64)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -93,6 +110,7 @@ pub(crate) struct Machine {
     drag_lock: Option<DragLock>,
     mouse_held_by: Option<String>,
     now_ms: u64,
+    pub(crate) feedback: Option<Feedback>,
 }
 
 impl Machine {
@@ -113,6 +131,7 @@ impl Machine {
             drag_lock: None,
             mouse_held_by: None,
             now_ms: 0,
+            feedback: None,
         })
     }
 
@@ -132,7 +151,7 @@ impl Machine {
         }
     }
 
-    pub(crate) fn runtime_state(&self) -> RuntimeState {
+    pub(crate) fn runtime_state(&self, virtual_button_down: bool) -> RuntimeState {
         let mode = match self.mode() {
             MachineMode::Idle => RuntimeMode::Idle,
             MachineMode::Suspended => RuntimeMode::Suspended,
@@ -145,6 +164,7 @@ impl Machine {
         let (page, slot) = self.selected(self.displayed_stick);
         RuntimeState {
             mode,
+            is_virtual_mouse_down: mode == RuntimeMode::Cursor && virtual_button_down,
             is_resolve_focused: self.is_focused,
             controller_connected: self.is_connected,
             uipi_mismatch: self.uipi_mismatch,
@@ -168,6 +188,10 @@ impl Machine {
 
     pub(crate) fn profile(&self) -> &AppProfile {
         &self.profile
+    }
+
+    pub(crate) fn uipi_mismatch(&self) -> bool {
+        self.uipi_mismatch
     }
 
     pub(crate) fn suspended(&self) -> bool {
@@ -360,22 +384,42 @@ impl Machine {
         actions
     }
 
-    fn drag_target(&self, owner: CursorLockOwner) -> Option<DragTarget<'_>> {
+    pub(crate) fn blocked_anchor_deadzone(&self, owner: CursorLockOwner) -> Option<f64> {
+        let (slot, curve) = self.axis_slot(owner)?;
+        (!slot.is_calibrated()
+            || (owner == CursorLockOwner::Trigger && slot.secondary_pos.is_none()))
+        .then_some(curve.deadzone)
+    }
+
+    fn axis_slot(&self, owner: CursorLockOwner) -> Option<(&AnchorSlot, StickCurveConfig)> {
         if !self.mapping_enabled() || self.cursor_mode || self.axes_locked() {
             return None;
         }
         let (_, slot) = self.selected(owner_stick(owner));
-        let slot = slot.filter(|slot| slot.is_calibrated())?;
-        let (anchor, curve) = match owner {
-            CursorLockOwner::LeftStick => (slot.pos, self.profile.left_stick_curve),
-            CursorLockOwner::RightStick => (slot.pos, self.profile.right_stick_curve),
+        let slot = slot?;
+        let curve = match owner {
+            CursorLockOwner::LeftStick => self.profile.left_stick_curve,
+            CursorLockOwner::RightStick => self.profile.right_stick_curve,
             CursorLockOwner::Trigger
                 if !self.triggers.axis_button_captured("LT")
                     && !self.triggers.axis_button_captured("RT") =>
             {
-                (slot.secondary_pos?, self.profile.trigger_curve)
+                self.profile.trigger_curve
             }
             _ => return None,
+        };
+        Some((slot, curve))
+    }
+
+    fn drag_target(&self, owner: CursorLockOwner) -> Option<DragTarget<'_>> {
+        let (slot, curve) = self.axis_slot(owner)?;
+        if !slot.is_calibrated() {
+            return None;
+        }
+        let anchor = if owner == CursorLockOwner::Trigger {
+            slot.secondary_pos?
+        } else {
+            slot.pos
         };
         Some(DragTarget {
             slot,
@@ -398,6 +442,7 @@ impl Machine {
         if let Some(lock) = self.drag_lock.take() {
             actions.push(Action::ResetAxis(lock.owner));
         }
+        self.feedback = None;
         self.mouse_held_by = None;
         self.capture_held_triggers();
         // The executor owns the record of which configured effects reached Windows.
@@ -419,7 +464,7 @@ impl Machine {
 
     fn release_cursor_button(&mut self, actions: &mut Vec<Action>) {
         if self.mouse_held_by.take().is_some() {
-            actions.push(Action::MouseUp(MouseButton::Left));
+            actions.push(Action::EndVirtualHold);
         }
     }
 
@@ -441,6 +486,7 @@ impl Machine {
                     let on_enter = config.on_enter.clone();
                     let on_exit = config.on_exit.clone();
                     if self.triggers.activate_layer(key.clone(), config) {
+                        self.feedback = Some(Feedback::Layer);
                         if locks_axes {
                             self.stop_drag(actions);
                             self.release_cursor_button(actions);
@@ -453,6 +499,7 @@ impl Machine {
                         }
                     }
                 }
+                TriggerEffect::LayerExited => self.feedback = Some(Feedback::Layer),
                 TriggerEffect::ButtonReleased(key)
                     if self.mouse_held_by.as_deref() == Some(&key) =>
                 {
@@ -481,9 +528,24 @@ impl Machine {
         steps: Vec<MacroStep>,
         actions: &mut Vec<Action>,
     ) {
+        // Mixed macros cross the machine/Win32 boundary. Put their stateful steps
+        // on the same clock as keyboard, pointer and wait stages.
+        let ordered = self.mapping_enabled()
+            && steps.len() > 1
+            && steps
+                .iter()
+                .any(|s| matches!(s, MacroStep::Internal { .. }));
         let mut external = Vec::new();
         for step in steps {
             match step {
+                step @ (MacroStep::Internal { .. } | MacroStep::ClickPoint { .. }) if ordered => {
+                    if !external.is_empty() {
+                        actions.push(Action::Macro(std::mem::take(&mut external)));
+                    }
+                    let owner = held_by
+                        .and_then(|key| self.triggers.press_id(key).map(|id| (key.to_owned(), id)));
+                    actions.push(Action::OrderedStep(OrderedStep { step, owner }));
+                }
                 MacroStep::Internal { command } if self.mapping_enabled() || step.is_global() => {
                     if !external.is_empty() {
                         actions.push(Action::Macro(std::mem::take(&mut external)));
@@ -508,6 +570,25 @@ impl Machine {
         }
     }
 
+    pub(crate) fn run_ordered_step(&mut self, ordered: OrderedStep) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let held_by = ordered.owner.as_ref().map(|(key, _)| key.as_str());
+        if matches!(
+            ordered.step,
+            MacroStep::Internal {
+                command: InternalCommand::MouseLeftHold
+            }
+        ) && ordered
+            .owner
+            .as_ref()
+            .is_some_and(|(key, id)| self.triggers.press_id(key) != Some(*id))
+        {
+            return actions;
+        }
+        self.apply_macro(held_by, vec![ordered.step], &mut actions);
+        actions
+    }
+
     fn apply_internal(
         &mut self,
         command: InternalCommand,
@@ -521,6 +602,7 @@ impl Machine {
                 self.release_cursor_button(actions);
                 self.capture_held_triggers();
                 self.cursor_mode = !self.cursor_mode;
+                self.feedback = Some(Feedback::Layer);
             }
             PrevLeftSlot => self.cycle_slot(StickBinding::Left, false, actions),
             NextLeftSlot => self.cycle_slot(StickBinding::Left, true, actions),
@@ -541,10 +623,11 @@ impl Machine {
             ToggleSuspend => actions.extend(self.set_suspended(!self.suspended)),
             OpenMainWindow => actions.push(Action::OpenMainWindow),
             MouseLeftHold if self.virtual_cursor_enabled() && self.mouse_held_by.is_none() => {
-                actions.push(Action::MouseDown(MouseButton::Left));
                 if let Some(key) = held_by {
                     self.mouse_held_by = Some(key.into());
+                    actions.push(Action::StartVirtualHold);
                 } else {
+                    actions.push(Action::MouseDown(MouseButton::Left));
                     actions.push(Action::MouseUp(MouseButton::Left));
                 }
             }
@@ -580,6 +663,9 @@ impl Machine {
                 StickBinding::Right => &mut self.right,
             };
             selection.slot = wrap(selection.slot, count, forward);
+            self.feedback = Some(Feedback::Slot {
+                first: selection.slot == 0,
+            });
         }
         self.displayed_stick = stick;
     }
@@ -593,6 +679,7 @@ impl Machine {
             .count();
         if count > 1 {
             self.stop_drag_for_stick(StickBinding::Left, actions);
+            self.feedback = Some(Feedback::Slot { first: true });
             self.left = Selection {
                 page: wrap(self.left.page, count, forward),
                 slot: 0,
@@ -752,7 +839,7 @@ mod tests {
             ]
         );
         assert!(machine.release_drag(LeftStick).is_empty());
-        assert_eq!(machine.runtime_state().cursor_lock_owner, RightStick);
+        assert_eq!(machine.runtime_state(false).cursor_lock_owner, RightStick);
         assert_eq!(
             machine.request_drag(Trigger),
             vec![
@@ -775,7 +862,7 @@ mod tests {
                 Action::ResetAxis(Trigger),
             ]
         );
-        assert_eq!(machine.runtime_state().cursor_lock_owner, None);
+        assert_eq!(machine.runtime_state(false).cursor_lock_owner, None);
     }
 
     #[test]
@@ -803,7 +890,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            machine.runtime_state().cursor_lock_owner,
+            machine.runtime_state(false).cursor_lock_owner,
             CursorLockOwner::None
         );
     }
@@ -823,13 +910,13 @@ mod tests {
             ]
         );
         assert_eq!(machine.mode(), MachineMode::HoldSubLayer);
-        assert_eq!(machine.runtime_state().mode, RuntimeMode::Anchor);
+        assert_eq!(machine.runtime_state(false).mode, RuntimeMode::Anchor);
         assert_eq!(
-            machine.runtime_state().active_layer_id.as_deref(),
+            machine.runtime_state(false).active_layer_id.as_deref(),
             Some("fullscreen_inspect")
         );
         assert_eq!(
-            machine.runtime_state().active_hints,
+            machine.runtime_state(false).active_hints,
             vec![ActiveHint {
                 key: "RT".into(),
                 label: "Ctrl+D".into()
@@ -1026,7 +1113,7 @@ mod tests {
             vec![Action::ReleaseAllInputs(SafetyReason::FocusLost)]
         );
         assert_eq!(machine.mode(), MachineMode::Idle);
-        assert!(machine.runtime_state().active_layer_id.is_none());
+        assert!(machine.runtime_state(false).active_layer_id.is_none());
         machine.set_focus(true);
         assert!(machine.button("A", false, 228).is_empty());
         assert!(machine.button("RT", false, 232).is_empty());
@@ -1068,7 +1155,7 @@ mod tests {
         );
         assert_eq!(machine.mode(), MachineMode::Calibrating);
         assert_eq!(
-            machine.runtime_state().active_slot_label,
+            machine.runtime_state(false).active_slot_label,
             "Lift reset point"
         );
         assert!(machine
@@ -1079,6 +1166,41 @@ mod tests {
             Some(Action::CoordPicked(CoordPickResult { target_id, .. })) if target_id == "primary_lift")
         );
         assert_eq!(machine.mode(), MachineMode::CursorMode);
+    }
+
+    #[test]
+    fn a_delayed_hold_cannot_attach_to_a_new_press_of_the_same_key() {
+        let mut profile = calibrated_profile();
+        profile.cursor_overrides.insert(
+            "B".into(),
+            TriggerConfig::Instant {
+                action: vec![
+                    MacroStep::Wait { ms: 50 },
+                    MacroStep::Internal {
+                        command: InternalCommand::MouseLeftHold,
+                    },
+                ],
+            },
+        );
+        let mut machine = running(profile);
+        machine.button("X", true, 0);
+        let deferred = |mut actions: Vec<Action>| match actions.pop().unwrap() {
+            Action::OrderedStep(step) => step,
+            other => panic!("unexpected {other:?}"),
+        };
+        let stale = deferred(machine.button("B", true, 4));
+        machine.button("B", false, 8);
+        let current = deferred(machine.button("B", true, 12));
+        assert!(machine.run_ordered_step(stale).is_empty());
+        assert_eq!(
+            machine.run_ordered_step(current),
+            [Action::StartVirtualHold]
+        );
+        assert!(!machine.runtime_state(false).is_virtual_mouse_down);
+        assert!(machine.runtime_state(true).is_virtual_mouse_down);
+        assert_eq!(machine.button("B", false, 72), [Action::EndVirtualHold]);
+        machine.physical_mouse_moved();
+        assert!(!machine.runtime_state(false).is_virtual_mouse_down);
     }
 
     #[test]

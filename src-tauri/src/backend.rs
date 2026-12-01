@@ -11,12 +11,14 @@ use tauri::{AppHandle, Emitter};
 use crate::{
     input::{
         curve::{curved_velocity, displacement, normalize_deadzone, SnapbackFilter, Vector},
-        xinput::{ControllerEdges, ControllerSample, PollClock, WakeEvent, XInput, POLL_INTERVAL},
+        xinput::{
+            ControllerEdges, ControllerSample, Motors, PollClock, WakeEvent, XInput, POLL_INTERVAL,
+        },
     },
-    output::win32::{DragRequest, Executor, InputSafety, OutputError},
+    output::win32::{DragRequest, Executor, InputSafety, OutputError, Progress},
     resolve::{FocusTracker, ForegroundChanges, PhysicalInput, Target},
     state::{
-        machine::{Action, Machine, SafetyReason},
+        machine::{Action, Feedback, Machine, SafetyReason},
         profile::{AppProfile, ProfileStore},
         runtime::{CursorLockOwner, RuntimeState, TelemetryFrame},
     },
@@ -42,6 +44,7 @@ pub(crate) struct Backend {
     wake: Arc<WakeEvent>,
     safety: Arc<InputSafety>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    motors: Arc<Motors>,
     store: ProfileStore,
     profile_write: Mutex<()>,
 }
@@ -61,6 +64,8 @@ impl Backend {
         let (ready, startup) = mpsc::sync_channel(0);
         let worker_safety = Arc::clone(&safety);
         let worker_wake = Arc::clone(&wake);
+        let motors = Arc::new(Motors::default());
+        let worker_motors = Arc::clone(&motors);
         let worker = thread::Builder::new()
             .name("resolve-controller".into())
             .spawn(move || {
@@ -78,8 +83,14 @@ impl Backend {
                         return;
                     }
                 };
-                let mut engine =
-                    Engine::new(app, machine, focus, Arc::clone(&worker_safety), overlays);
+                let mut engine = Engine::new(
+                    app,
+                    machine,
+                    focus,
+                    Arc::clone(&worker_safety),
+                    overlays,
+                    Arc::clone(&worker_motors),
+                );
                 if ready.send(Ok(())).is_err() {
                     return;
                 }
@@ -87,6 +98,7 @@ impl Backend {
                     worker_safety.shutdown();
                     engine.alert("worker_failed", &error.to_string());
                 }
+                worker_motors.shutdown();
                 if worker_safety.releases_pending() {
                     worker_safety.release_all();
                 }
@@ -104,6 +116,7 @@ impl Backend {
             wake,
             safety,
             worker: Mutex::new(Some(worker)),
+            motors,
             store,
             profile_write: Mutex::new(()),
         })
@@ -144,10 +157,14 @@ impl Backend {
 
     pub(crate) fn install_panic_hook(&self, app: &AppHandle) {
         let safety = Arc::downgrade(&self.safety);
+        let motors = Arc::downgrade(&self.motors);
         let wake = Arc::downgrade(&self.wake);
         let app = app.clone();
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            if let Some(motors) = motors.upgrade() {
+                motors.shutdown();
+            }
             if let Some(safety) = safety.upgrade() {
                 let released = safety.shutdown();
                 if let Some(wake) = wake.upgrade() {
@@ -166,6 +183,7 @@ impl Backend {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let Some(worker) = worker.take() else { return };
+        self.motors.shutdown();
         let released = self.safety.shutdown();
         self.wake.signal();
         let _ = worker.join();
@@ -224,6 +242,7 @@ struct Axis {
     filter: SnapbackFilter,
     needs_neutral: bool,
     centered_at: Option<u64>,
+    pushing_blocked_slot: bool,
 }
 
 impl Axis {
@@ -253,6 +272,7 @@ pub(crate) struct Engine {
     overlays: OverlayWindows,
     axes: [Axis; 3],
     was_virtual: bool,
+    next_blocked_alert_ms: u64,
     moving: bool,
     last_state: Option<RuntimeState>,
     latest_telemetry: TelemetryFrame,
@@ -267,13 +287,15 @@ impl Engine {
         focus: FocusTracker,
         safety: Arc<InputSafety>,
         overlays: OverlayWindows,
+        motors: Arc<Motors>,
     ) -> Self {
         Self {
             app,
             machine,
             focus,
             overlays,
-            xinput: XInput::default(),
+            xinput: XInput::new(motors),
+            next_blocked_alert_ms: 0,
             edges: ControllerEdges::default(),
             connected: false,
             target: None,
@@ -357,6 +379,7 @@ impl Engine {
             self.dispatch(actions);
             if now >= next_poll {
                 let sample = self.xinput.poll(now_ms);
+                self.xinput.tick_motors(now);
                 let motion = self.update_controller(
                     sample,
                     now_ms,
@@ -371,8 +394,20 @@ impl Engine {
                 }
             }
             if !self.safety.releases_pending() {
-                let result = self.executor.advance(self.target);
-                self.handle_output(result);
+                loop {
+                    match self.executor.advance(self.target) {
+                        Ok(Progress::Idle) => break,
+                        Ok(Progress::VirtualButtonChanged) => self.publish_state(),
+                        Ok(Progress::Ordered(step)) => {
+                            let actions = self.machine.run_ordered_step(step);
+                            self.dispatch(actions);
+                        }
+                        Err(error) => {
+                            self.handle_output(Err(error));
+                            break;
+                        }
+                    }
+                }
             }
             self.publish_state();
             self.overlays.follow_cursor();
@@ -390,7 +425,8 @@ impl Engine {
     }
 
     pub(crate) fn runtime_state(&self) -> RuntimeState {
-        self.machine.runtime_state()
+        self.machine
+            .runtime_state(self.executor.virtual_button_down())
     }
 
     pub(crate) fn profile(&self) -> AppProfile {
@@ -442,9 +478,13 @@ impl Engine {
     }
 
     fn publish_state(&mut self) {
-        let state = self.machine.runtime_state();
+        let state = self.runtime_state();
+        self.overlays.sync(
+            &state,
+            self.target,
+            self.machine.profile().hud_position.unwrap_or_default(),
+        );
         if self.last_state.as_ref() != Some(&state) {
-            self.overlays.sync(&state);
             post(&self.app, "state_changed", state.clone());
             self.last_state = Some(state);
         }
@@ -469,10 +509,14 @@ impl Engine {
                 self.dispatch(actions);
             }
         }
+        let entering = self.target.is_none() && target.is_some();
         self.target = target;
-        let actions = self.machine.set_uipi_mismatch(mismatch);
-        self.dispatch(actions);
         let actions = self.machine.set_focus(target.is_some());
+        self.dispatch(actions);
+        let actions = self.machine.set_uipi_mismatch(mismatch);
+        if actions.is_empty() && entering && mismatch {
+            self.feedback(Feedback::Safety);
+        }
         self.dispatch(actions);
     }
 
@@ -491,6 +535,9 @@ impl Engine {
             self.reset_axes();
             if let Some(sample) = sample {
                 self.edges.begin(sample);
+                if self.focused_uipi_block() {
+                    self.feedback(Feedback::Safety);
+                }
             }
         }
         let Some(sample) = sample else {
@@ -525,12 +572,27 @@ impl Engine {
         let mut motion = [Vector::ZERO; 3];
         for (index, owner) in OWNERS.into_iter().enumerate() {
             let Some((curve, scale)) = self.machine.axis_settings(owner) else {
+                let pushed = self
+                    .machine
+                    .blocked_anchor_deadzone(owner)
+                    .is_some_and(|deadzone| {
+                        normalize_deadzone(raw[index], deadzone) != Vector::ZERO
+                    });
+                if pushed
+                    && !self.axes[index].pushing_blocked_slot
+                    && now_ms >= self.next_blocked_alert_ms
+                {
+                    self.feedback(Feedback::Safety);
+                    self.next_blocked_alert_ms = now_ms.saturating_add(500);
+                }
+                self.axes[index].pushing_blocked_slot = pushed;
                 self.axes[index].rearm();
                 let actions = self.machine.release_drag(owner);
                 self.dispatch(actions);
                 continue;
             };
             let axis = &mut self.axes[index];
+            axis.pushing_blocked_slot = false;
             let neutral = if owner == CursorLockOwner::Trigger {
                 sample.lt.max(sample.rt) <= curve.deadzone
             } else {
@@ -600,6 +662,17 @@ impl Engine {
         self.moving = false;
     }
 
+    fn focused_uipi_block(&self) -> bool {
+        self.target.is_some() && self.machine.uipi_mismatch()
+    }
+
+    fn feedback(&mut self, cue: Feedback) {
+        if self.target.is_some() && !self.machine.suspended() && !self.safety.stopped() {
+            self.xinput
+                .feedback(cue, self.machine.profile().haptics.unwrap_or_default());
+        }
+    }
+
     fn dispatch(&mut self, actions: Vec<Action>) {
         let mut actions = actions.into_iter().peekable();
         let mut interrupted = false;
@@ -607,6 +680,8 @@ impl Engine {
             let result = match action {
                 Action::ReleaseAllInputs(reason) => {
                     interrupted = true;
+                    let had_activity = self.executor.has_activity();
+                    self.xinput.silence();
                     let can_restore = self.target.is_some()
                         && !matches!(
                             reason,
@@ -618,15 +693,35 @@ impl Engine {
                     self.reset_axes();
                     let (code, message) = reason_message(reason);
                     enqueue_alert(&self.app, code, message, released);
+                    if matches!(
+                        reason,
+                        SafetyReason::PhysicalMouse
+                            | SafetyReason::UipiMismatch
+                            | SafetyReason::Calibration
+                    ) || (reason == SafetyReason::ProfileChanged && had_activity)
+                    {
+                        self.feedback(Feedback::Safety);
+                    }
                     Ok(())
                 }
                 Action::Macro(steps) => self.executor.macro_steps(steps),
+                Action::OrderedStep(step) => {
+                    self.executor.ordered_step(step);
+                    Ok(())
+                }
+                Action::StartVirtualHold => {
+                    self.executor.start_virtual_hold();
+                    Ok(())
+                }
+                Action::EndVirtualHold => self.executor.end_virtual_hold(),
                 Action::HeldMacro { key, restore, body } => {
                     let immediate = !body.iter().any(|action| match action {
                         Action::Macro(steps) => steps
                             .iter()
                             .any(|s| !matches!(s, crate::state::profile::MacroStep::Wait { .. })),
-                        Action::MouseDown(_) => true,
+                        Action::MouseDown(_)
+                        | Action::StartVirtualHold
+                        | Action::OrderedStep(_) => true,
                         _ => false,
                     });
                     self.executor.begin_hold(key, restore, immediate);
@@ -686,6 +781,9 @@ impl Engine {
                 break;
             }
         }
+        if let Some(cue) = self.machine.feedback.take() {
+            self.feedback(cue);
+        }
     }
 
     fn handle_output(&mut self, result: Result<(), OutputError>) {
@@ -710,6 +808,7 @@ impl Engine {
                 let released = self.executor.interrupt(restore);
                 self.reset_axes();
                 self.machine.emergency_stop();
+                self.xinput.silence();
                 enqueue_alert(&self.app, "output_failed", &message, released);
             }
         }
@@ -717,6 +816,22 @@ impl Engine {
 
     fn alert(&self, code: &str, message: &str) {
         enqueue_alert(&self.app, code, message, !self.safety.releases_pending());
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.xinput.silence();
+        self.safety.shutdown();
+        if self
+            .last_state
+            .as_ref()
+            .is_some_and(|state| state.is_virtual_mouse_down)
+        {
+            self.machine.emergency_stop();
+            self.executor.discard();
+            post(&self.app, "state_changed", self.runtime_state());
+        }
     }
 }
 

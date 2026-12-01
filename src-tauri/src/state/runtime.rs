@@ -33,6 +33,8 @@ pub(crate) struct ActiveHint {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeState {
+    #[serde(default)]
+    pub is_virtual_mouse_down: bool,
     pub mode: RuntimeMode,
     pub is_resolve_focused: bool,
     pub controller_connected: bool,
@@ -85,11 +87,18 @@ mod tests {
         assert_eq!(
             to_value(state).unwrap(),
             json!({
-                "mode": "anchor", "isResolveFocused": true, "controllerConnected": false,
+                "isVirtualMouseDown": false, "mode": "anchor", "isResolveFocused": true, "controllerConnected": false,
                 "uipiMismatch": false, "activePageName": "", "activeSlotId": "",
                 "activeSlotLabel": "", "activeLayerId": null, "activeLayerLabel": null,
                 "activeHints": [], "cursorLockOwner": "left_stick"
             })
+        );
+        let mut legacy = to_value(RuntimeState::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("isVirtualMouseDown");
+        assert!(
+            !serde_json::from_value::<RuntimeState>(legacy)
+                .unwrap()
+                .is_virtual_mouse_down
         );
         let frame = TelemetryFrame {
             raw_lx: 0.1,

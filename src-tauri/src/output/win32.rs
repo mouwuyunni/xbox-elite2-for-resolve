@@ -18,6 +18,7 @@ use crate::{
     input::curve::Vector,
     resolve::Target,
     state::{
+        machine::OrderedStep,
         profile::{MacroStep, MouseButton, RelativePoint},
         runtime::CursorLockOwner,
     },
@@ -379,6 +380,8 @@ enum Stage {
     Scroll(i32),
     Button(MouseButton, bool),
     StartDrag(DragRequest),
+    Ordered(OrderedStep),
+    StartVirtualHold,
 }
 
 #[derive(Debug)]
@@ -429,9 +432,19 @@ enum HoldPhase {
     Closing,
 }
 
+pub(crate) enum Progress {
+    Idle,
+    Ordered(OrderedStep),
+    VirtualButtonChanged,
+}
+
 pub(crate) struct Executor {
     safety: Arc<InputSafety>,
     queue: VecDeque<Stage>,
+    // While the machine handles an ordered step, its generated output goes
+    // ahead of this tail. Both queues share the same cancellation boundary.
+    continuation: VecDeque<Stage>,
+    virtual_button: Option<Target>,
     waiting_until: Option<Instant>,
     drag: Option<Drag>,
     virtual_motion: FractionalMotion,
@@ -445,6 +458,8 @@ impl Executor {
         Self {
             safety,
             queue: VecDeque::new(),
+            continuation: VecDeque::new(),
+            virtual_button: None,
             waiting_until: None,
             drag: None,
             virtual_motion: FractionalMotion::default(),
@@ -469,6 +484,30 @@ impl Executor {
             }
         }
         self.queue.append(&mut stages);
+        Ok(())
+    }
+
+    pub(crate) fn ordered_step(&mut self, step: OrderedStep) {
+        self.recovering_only = false;
+        self.queue.push_back(Stage::Ordered(step));
+    }
+
+    pub(crate) fn virtual_button_down(&self) -> bool {
+        self.virtual_button.is_some()
+    }
+
+    pub(crate) fn start_virtual_hold(&mut self) {
+        self.queue.push_back(Stage::StartVirtualHold);
+    }
+
+    pub(crate) fn end_virtual_hold(&mut self) -> OutputResult<()> {
+        for queue in [&mut self.queue, &mut self.continuation] {
+            queue.retain(|stage| !matches!(stage, Stage::StartVirtualHold));
+        }
+        if let Some(target) = self.virtual_button.take() {
+            self.safety
+                .button(target, false, MouseButton::Left, false)?;
+        }
         Ok(())
     }
 
@@ -529,8 +568,11 @@ impl Executor {
         foreground: Option<Target>,
         restore: bool,
     ) -> OutputResult<()> {
-        self.queue
-            .retain(|stage| !matches!(stage, Stage::StartDrag(request) if request.owner == owner));
+        for queue in [&mut self.queue, &mut self.continuation] {
+            queue.retain(
+                |stage| !matches!(stage, Stage::StartDrag(request) if request.owner == owner),
+            );
+        }
         if !self
             .drag
             .as_ref()
@@ -561,6 +603,8 @@ impl Executor {
 
     pub(crate) fn discard(&mut self) {
         self.queue.clear();
+        self.continuation.clear();
+        self.virtual_button = None;
         self.waiting_until = None;
         self.drag = None;
         self.virtual_motion = FractionalMotion::default();
@@ -647,11 +691,15 @@ impl Executor {
         drag.into_iter().chain(queue).min()
     }
 
-    pub(crate) fn advance(&mut self, target: Option<Target>) -> OutputResult<()> {
+    pub(crate) fn advance(&mut self, target: Option<Target>) -> OutputResult<Progress> {
         let safety = Arc::clone(&self.safety);
-        self.advance_with_clock(Instant::now, target, |target, code, down| {
+        let progress = self.advance_with_clock(Instant::now, target, |target, code, down| {
             safety.key(target, code, down)
-        })
+        })?;
+        if matches!(progress, Progress::Ordered(_)) {
+            safety.checked_target(target.ok_or(OutputError::FocusChanged)?, false)?;
+        }
+        Ok(progress)
     }
 
     fn advance_with_clock(
@@ -659,7 +707,8 @@ impl Executor {
         clock: impl Fn() -> Instant,
         target: Option<Target>,
         mut key_output: impl FnMut(Target, ScanCode, bool) -> OutputResult<()>,
-    ) -> OutputResult<()> {
+    ) -> OutputResult<Progress> {
+        self.queue.append(&mut self.continuation);
         let now = clock();
         if let Some(drag) = &mut self.drag {
             match drag.phase {
@@ -675,7 +724,7 @@ impl Executor {
             }
         }
         if self.waiting_until.is_some_and(|until| now < until) {
-            return Ok(());
+            return Ok(Progress::Idle);
         }
         self.waiting_until = None;
         while let Some(stage) = self.queue.pop_front() {
@@ -727,16 +776,30 @@ impl Executor {
                     self.safety.scroll(target, delta)?;
                     self.commit_effect(false);
                 }
+                Stage::Ordered(step) => {
+                    std::mem::swap(&mut self.continuation, &mut self.queue);
+                    return Ok(Progress::Ordered(step));
+                }
+                Stage::StartVirtualHold => {
+                    self.safety.button(target, false, MouseButton::Left, true)?;
+                    self.commit_effect(false);
+                    self.virtual_button = Some(target);
+                    return Ok(Progress::VirtualButtonChanged);
+                }
                 Stage::Button(button, down) => {
                     self.safety.button(target, false, button, down)?;
                     if down {
                         self.commit_effect(false);
                     }
+                    if button == MouseButton::Left {
+                        self.virtual_button = down.then_some(target);
+                        return Ok(Progress::VirtualButtonChanged);
+                    }
                 }
                 Stage::StartDrag(request) => self.begin_drag(target, request)?,
             }
         }
-        Ok(())
+        Ok(Progress::Idle)
     }
 
     fn begin_drag(&mut self, target: Target, request: DragRequest) -> OutputResult<()> {
@@ -935,6 +998,7 @@ mod tests {
             for action in actions {
                 match action {
                     Action::Macro(steps) => self.out.macro_steps(steps).unwrap(),
+                    Action::OrderedStep(step) => self.out.ordered_step(step),
                     Action::HeldMacro { key, restore, body } => {
                         self.out.begin_hold(key, restore, body.is_empty());
                         self.queue(body);
@@ -954,18 +1018,29 @@ mod tests {
                 hwnd: Default::default(),
                 pid: 123,
             };
-            self.out
-                .advance_with_clock(
-                    || self.clock + Duration::from_millis(ms),
-                    Some(target),
-                    |_, code, down| {
-                        if down && code.code != 0x1d {
-                            self.primary_downs.push(code.code);
-                        }
-                        Ok(())
-                    },
-                )
-                .unwrap();
+            loop {
+                let progress = self
+                    .out
+                    .advance_with_clock(
+                        || self.clock + Duration::from_millis(ms),
+                        Some(target),
+                        |_, code, down| {
+                            if down && code.code != 0x1d {
+                                self.primary_downs.push(code.code);
+                            }
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                match progress {
+                    Progress::Idle => break,
+                    Progress::Ordered(step) => {
+                        let actions = self.machine.run_ordered_step(step);
+                        self.queue(actions);
+                    }
+                    Progress::VirtualButtonChanged => {}
+                }
+            }
         }
 
         fn button(&mut self, name: &str, down: bool, ms: u64) {
@@ -989,6 +1064,59 @@ mod tests {
             self.queue(actions);
             self.run(ms);
         }
+    }
+
+    #[test]
+    fn mixed_macro_respects_chord_wait_and_internal_boundaries() {
+        use crate::state::profile::{default_profile, InternalCommand, TriggerConfig};
+        let mut p = Playback::new();
+        let mut profile = default_profile();
+        let next = MacroStep::Internal {
+            command: InternalCommand::NextLeftSlot,
+        };
+        profile.bindings.insert(
+            "B".into(),
+            TriggerConfig::Instant {
+                action: vec![
+                    MacroStep::KeyChord {
+                        keys: vec!["Ctrl".into(), "D".into()],
+                    },
+                    MacroStep::Wait { ms: 40 },
+                    next.clone(),
+                    MacroStep::KeyChord {
+                        keys: vec!["Ctrl".into(), "F".into()],
+                    },
+                    MacroStep::Wait { ms: 8 },
+                    next,
+                ],
+            },
+        );
+        p.machine.replace_profile(profile);
+        let slot = |p: &Playback| p.machine.runtime_state(false).active_slot_id;
+        p.button("B", true, 0);
+        p.run(10);
+        p.run(25);
+        p.run(64);
+        assert_eq!(p.primary_downs, [0x20]);
+        assert_eq!(slot(&p), "primary_lift");
+        p.run(65);
+        assert_eq!(slot(&p), "primary_gamma");
+        p.run(75);
+        assert_eq!(p.primary_downs, [0x20, 0x21]);
+        p.run(90);
+        p.run(97);
+        assert_eq!(slot(&p), "primary_gamma");
+        p.run(98);
+        assert_eq!(slot(&p), "primary_gain");
+
+        p.button("B", false, 99);
+        p.button("B", true, 100);
+        p.run(110);
+        let actions = p.machine.set_focus(false);
+        p.queue(actions);
+        p.run(500);
+        assert_eq!(slot(&p), "primary_gain");
+        assert_eq!(p.primary_downs, [0x20, 0x21, 0x20]);
     }
 
     #[test]

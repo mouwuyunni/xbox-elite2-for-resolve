@@ -1,6 +1,10 @@
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 use windows::{
     core::{Error, PCWSTR},
@@ -17,6 +21,7 @@ use windows::{
 };
 
 use super::curve::Vector;
+use crate::state::{machine::Feedback, profile::HapticsConfig};
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(4);
 
@@ -120,18 +125,125 @@ fn button_mask(sample: ControllerSample, previous: u16) -> u16 {
 }
 
 #[derive(Default)]
+struct PulseTrain {
+    pattern: Option<(Instant, u16, bool)>,
+}
+
+impl PulseTrain {
+    fn start(&mut self, now: Instant, feedback: Feedback, config: HapticsConfig) {
+        let enabled = match feedback {
+            Feedback::Layer => config.on_layer_switch,
+            Feedback::Slot { .. } => config.on_slot_switch,
+            Feedback::Safety => config.on_safety_alert,
+        };
+        if enabled && config.enabled && config.intensity > 0.0 {
+            let double = matches!(feedback, Feedback::Slot { first: true } | Feedback::Safety);
+            self.pattern = Some((
+                now,
+                (config.intensity * f64::from(u16::MAX)).round() as u16,
+                double,
+            ));
+        }
+    }
+
+    fn speed(&mut self, now: Instant) -> u16 {
+        let Some((start, speed, double)) = self.pattern else {
+            return 0;
+        };
+        match now.saturating_duration_since(start).as_millis() {
+            0..24 => speed,
+            24..56 if double => 0,
+            56..80 if double => speed,
+            _ => {
+                self.pattern = None;
+                0
+            }
+        }
+    }
+}
+
+// Encoded slot (1..=4, zero means disconnected) is also readable by the panic hook.
+// A concurrent write that races shutdown compensates with a final zero.
+#[derive(Default)]
+pub(crate) struct Motors {
+    slot: AtomicU32,
+    stopped: AtomicBool,
+}
+
+impl Motors {
+    fn write(&self, speed: u16) -> bool {
+        if let Some(slot) = self.slot.load(Ordering::SeqCst).checked_sub(1) {
+            let send = |speed| unsafe {
+                XInputSetState(
+                    slot,
+                    &XINPUT_VIBRATION {
+                        wLeftMotorSpeed: speed,
+                        wRightMotorSpeed: speed,
+                    },
+                )
+            };
+            let stopped = self.stopped.load(Ordering::SeqCst);
+            let result = send(if stopped { 0 } else { speed });
+            if speed != 0 && self.stopped.load(Ordering::SeqCst) {
+                send(0);
+                return false;
+            }
+            return result == 0;
+        }
+        speed == 0
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.write(0);
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct XInput {
+    motors: Arc<Motors>,
+    pulse: PulseTrain,
+    applied_speed: Option<u16>,
     active_slot: Option<u32>,
     next_scan_ms: u64,
 }
 
 impl XInput {
+    pub(crate) fn new(motors: Arc<Motors>) -> Self {
+        Self {
+            motors,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn feedback(&mut self, cue: Feedback, config: HapticsConfig) {
+        if self.active_slot.is_some() {
+            let now = Instant::now();
+            self.pulse.start(now, cue, config);
+            self.tick_motors(now);
+        }
+    }
+
+    pub(crate) fn tick_motors(&mut self, now: Instant) {
+        let speed = self.pulse.speed(now);
+        if self.applied_speed != Some(speed) {
+            self.applied_speed = self.motors.write(speed).then_some(speed);
+        }
+    }
+
+    pub(crate) fn silence(&mut self) {
+        self.pulse = PulseTrain::default();
+        self.applied_speed = self.motors.write(0).then_some(0);
+    }
+
     pub(crate) fn poll(&mut self, now_ms: u64) -> Option<ControllerSample> {
         if let Some(slot) = self.active_slot {
             if let Some(sample) = read_slot(slot) {
                 return Some(sample);
             }
             // Report the disconnect for one frame even if a different controller is ready.
+            self.silence();
+            self.motors.slot.store(0, Ordering::SeqCst);
             self.active_slot = None;
             self.next_scan_ms = now_ms;
             return None;
@@ -143,6 +255,8 @@ impl XInput {
         let (slot, sample) =
             (0..4).find_map(|slot| read_slot(slot).map(|sample| (slot, sample)))?;
         self.active_slot = Some(slot);
+        self.motors.slot.store(slot + 1, Ordering::SeqCst);
+        self.silence();
         Some(sample)
     }
 }
@@ -231,6 +345,71 @@ impl Drop for PollClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_obeys_master_switch_event_switches_and_intensity() {
+        let now = Instant::now();
+        let muted = HapticsConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let selective = HapticsConfig {
+            on_layer_switch: false,
+            on_slot_switch: false,
+            intensity: 1.0,
+            ..Default::default()
+        };
+        let mut train = PulseTrain::default();
+        for (cue, config) in [
+            (Feedback::Safety, muted),
+            (Feedback::Slot { first: true }, selective),
+            (Feedback::Layer, selective),
+            (
+                Feedback::Safety,
+                HapticsConfig {
+                    on_safety_alert: false,
+                    ..selective
+                },
+            ),
+            (
+                Feedback::Safety,
+                HapticsConfig {
+                    intensity: 0.,
+                    ..selective
+                },
+            ),
+        ] {
+            train.start(now, cue, config);
+            assert_eq!(train.speed(now), 0);
+        }
+        train.start(now, Feedback::Safety, selective);
+        assert_eq!(train.speed(now), u16::MAX);
+    }
+
+    #[test]
+    fn pulses_end_in_zero_and_cancel_during_the_gap() {
+        let now = Instant::now();
+        for (cue, expected) in [
+            (Feedback::Slot { first: false }, [true, false, false, false]),
+            (Feedback::Layer, [true, false, false, false]),
+            (Feedback::Slot { first: true }, [true, false, true, false]),
+            (Feedback::Safety, [true, false, true, false]),
+        ] {
+            let mut train = PulseTrain::default();
+            train.start(now, cue, Default::default());
+            assert_eq!(
+                [0, 24, 56, 80].map(|ms| train.speed(now + Duration::from_millis(ms)) != 0),
+                expected
+            );
+            assert!(train.pattern.is_none());
+        }
+        let mut pad = XInput::default();
+        pad.pulse.start(now, Feedback::Safety, Default::default());
+        pad.tick_motors(now + Duration::from_millis(24));
+        pad.silence();
+        pad.tick_motors(now + Duration::from_millis(56));
+        assert_eq!(pad.applied_speed, Some(0));
+    }
 
     #[test]
     fn normalized_stick_reaches_both_endpoints() {

@@ -130,6 +130,7 @@ fn native_hit_testing_ignores_transparent_halo_and_blocks_covering_windows() {
             let popup = TestWindow::new(w!("Preferences"), WS_POPUP, WS_EX_TOPMOST, Some(main.0));
             assert!(!main.target().hits_editing_client(point));
             assert!(!popup.target().hits_editing_client(point));
+            assert_eq!(popup.target().editing_window(), Some(main.0));
         }
         let second = TestWindow::new(
             w!("DaVinci Resolve - Second"),

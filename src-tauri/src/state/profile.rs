@@ -386,9 +386,44 @@ impl StickCurveConfig {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum HudPosition {
+    #[default]
+    Bottom,
+    Top,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct HapticsConfig {
+    pub enabled: bool,
+    pub intensity: f64,
+    pub on_slot_switch: bool,
+    pub on_layer_switch: bool,
+    pub on_safety_alert: bool,
+}
+
+impl Default for HapticsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            intensity: 0.35,
+            on_slot_switch: true,
+            on_layer_switch: true,
+            on_safety_alert: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub haptics: Option<HapticsConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hud_position: Option<HudPosition>,
     pub version: u32,
     pub active_layout_id: String,
     pub left_stick_curve: StickCurveConfig,
@@ -403,6 +438,12 @@ pub(crate) struct AppProfile {
 
 impl AppProfile {
     pub(crate) fn validate(&self) -> io::Result<()> {
+        if self
+            .haptics
+            .is_some_and(|h| !(0.0..=1.0).contains(&h.intensity))
+        {
+            return Err(invalid("haptics.intensity 超出允许范围".into()));
+        }
         if self.version != PROFILE_VERSION {
             return Err(invalid("version 不受支持".into()));
         }
@@ -640,6 +681,8 @@ pub(crate) fn default_profile() -> AppProfile {
     ];
 
     AppProfile {
+        haptics: Some(HapticsConfig::default()),
+        hud_position: Some(HudPosition::Bottom),
         version: PROFILE_VERSION,
         active_layout_id: "default".into(),
         left_stick_curve: StickCurveConfig::default(),
@@ -768,6 +811,19 @@ mod tests {
     }
 
     #[test]
+    fn haptics_rejects_invalid_intensities() {
+        let mut profile = default_profile();
+        for intensity in [f64::NAN, f64::INFINITY, -0.01, 1.01] {
+            profile.haptics.as_mut().unwrap().intensity = intensity;
+            assert!(profile.validate().is_err());
+        }
+        for intensity in [0., 1.] {
+            profile.haptics.as_mut().unwrap().intensity = intensity;
+            profile.validate().unwrap();
+        }
+    }
+
+    #[test]
     fn profile_round_trips_with_exact_wire_names() {
         let profile = default_profile();
         profile.validate().unwrap();
@@ -783,6 +839,11 @@ mod tests {
             value["bindings"]["X"]["action"][0],
             json!({"type": "internal", "command": "toggle_cursor_mode"})
         );
+        assert_eq!(
+            value["haptics"],
+            json!({"enabled":true,"intensity":0.35,"onSlotSwitch":true,"onLayerSwitch":true,"onSafetyAlert":true})
+        );
+        assert_eq!(value["hudPosition"], "bottom");
         let a = &value["bindings"]["A"];
         assert_eq!(a["type"], "tap_hold");
         assert_eq!(a["holdMs"], 220);
@@ -805,7 +866,9 @@ mod tests {
     #[test]
     fn existing_profiles_can_omit_the_new_optional_fields() {
         let mut value = serde_json::to_value(default_profile()).unwrap();
-        value.as_object_mut().unwrap().remove("cursorOverrides");
+        for field in ["haptics", "hudPosition", "cursorOverrides"] {
+            value.as_object_mut().unwrap().remove(field);
+        }
         value["bindings"]["A"]
             .as_object_mut()
             .unwrap()
@@ -820,6 +883,14 @@ mod tests {
             .remove("calibrated");
         let profile: AppProfile = serde_json::from_value(value).unwrap();
         profile.validate().unwrap();
+        assert_eq!(
+            profile.haptics.unwrap_or_default(),
+            HapticsConfig::default()
+        );
+        assert_eq!(
+            profile.hud_position.unwrap_or_default(),
+            HudPosition::Bottom
+        );
         assert!(profile.cursor_overrides.is_empty());
         assert!(profile.pages[0].slots[0].is_calibrated());
     }

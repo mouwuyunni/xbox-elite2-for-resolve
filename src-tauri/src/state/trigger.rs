@@ -21,6 +21,7 @@ pub(super) enum TriggerEffect {
         config: HoldLayerConfig,
     },
     ButtonReleased(String),
+    LayerExited,
 }
 
 #[derive(Debug)]
@@ -41,6 +42,7 @@ enum PressKind {
 
 #[derive(Debug)]
 struct Press {
+    id: u64,
     key: String,
     scope_depth: usize,
     kind: PressKind,
@@ -62,6 +64,7 @@ struct Layer {
 
 #[derive(Debug, Default)]
 pub(super) struct TriggerEngine {
+    next_press_id: u64,
     held_buttons: BTreeMap<String, bool>,
     presses: Vec<Press>,
     pending_taps: Vec<PendingTap>,
@@ -88,6 +91,13 @@ impl TriggerEngine {
             .iter()
             .filter_map(|layer| layer.config.sensitivity_scale)
             .product()
+    }
+
+    pub(super) fn press_id(&self, key: &str) -> Option<u64> {
+        self.presses
+            .iter()
+            .find(|press| press.key == key)
+            .map(|press| press.id)
     }
 
     pub(super) fn is_held(&self, key: &str) -> bool {
@@ -188,7 +198,9 @@ impl TriggerEngine {
                 }
             }
         };
+        self.next_press_id = self.next_press_id.wrapping_add(1);
         self.presses.push(Press {
+            id: self.next_press_id,
             key: key.into(),
             scope_depth,
             kind,
@@ -304,6 +316,7 @@ impl TriggerEngine {
         while self.layers.len() > index {
             let depth = self.layers.len();
             self.pending_taps.retain(|tap| tap.scope_depth < depth);
+            effects.push(TriggerEffect::LayerExited);
             let layer = self.layers.pop().expect("layer stack is nonempty");
             for press_index in (0..self.presses.len()).rev() {
                 let press = &self.presses[press_index];

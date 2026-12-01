@@ -4,7 +4,11 @@ use tauri::{
     App, AppHandle, Manager, WebviewWindow,
 };
 use windows::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    },
     UI::WindowsAndMessaging::{
         GetWindowRect, SetWindowPos, ShowWindowAsync, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
         SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
@@ -14,14 +18,22 @@ use windows::Win32::{
 use crate::{
     backend::{backend_when_ready, BackendSlot},
     output::win32::cursor_position,
-    state::runtime::{RuntimeMode, RuntimeState},
+    resolve::Target,
+    state::{
+        profile::HudPosition,
+        runtime::{RuntimeMode, RuntimeState},
+    },
 };
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub(crate) struct OverlayWindows {
     hud: usize,
     halo: usize,
     hud_visible: bool,
+    last_dock: Option<(Option<usize>, HudPosition, Instant)>,
     halo_visible: bool,
     halo_position: Option<(i32, i32)>,
 }
@@ -34,13 +46,35 @@ impl OverlayWindows {
             hud,
             halo,
             hud_visible: false,
+            last_dock: None,
             halo_visible: false,
             halo_position: None,
         })
     }
 
-    pub(crate) fn sync(&mut self, state: &RuntimeState) {
-        let hud = state.is_resolve_focused || state.mode == RuntimeMode::Calibrating;
+    pub(crate) fn sync(
+        &mut self,
+        state: &RuntimeState,
+        target: Option<Target>,
+        position: HudPosition,
+    ) {
+        let hud = state.mode == RuntimeMode::Calibrating
+            || (state.is_resolve_focused && position != HudPosition::Hidden);
+        if hud {
+            let window_id = target.map(|target| target.hwnd.0 as usize);
+            let now = Instant::now();
+            if self
+                .last_dock
+                .is_none_or(|(last_target, last_position, due)| {
+                    last_target != window_id || last_position != position || now >= due
+                })
+            {
+                dock_hud(native(self.hud), target, position);
+                self.last_dock = Some((window_id, position, now + Duration::from_millis(120)));
+            }
+        } else {
+            self.last_dock = None;
+        }
         let halo = state.mode == RuntimeMode::Cursor;
         if hud != self.hud_visible {
             self.hud_visible = hud;
@@ -76,6 +110,48 @@ impl OverlayWindows {
         let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS;
         if unsafe { SetWindowPos(hwnd, None, x, y, 0, 0, flags) }.is_ok() {
             self.halo_position = Some((x, y));
+        }
+    }
+}
+
+fn dock_point(work: RECT, window: RECT, position: HudPosition, centered: bool) -> (i32, i32) {
+    let free_x = (work.right - work.left - (window.right - window.left)).max(0);
+    let free_y = (work.bottom - work.top - (window.bottom - window.top)).max(0);
+    let margin = 16.min(free_y / 2);
+    let y = if centered {
+        free_y / 2
+    } else if position == HudPosition::Top {
+        margin
+    } else {
+        free_y - margin
+    };
+    (work.left + free_x / 2, work.top + y)
+}
+
+fn dock_hud(hwnd: HWND, target: Option<Target>, position: HudPosition) {
+    let monitor = unsafe {
+        match target {
+            Some(target) => MonitorFromWindow(
+                target.editing_window().unwrap_or(target.hwnd),
+                MONITOR_DEFAULTTONEAREST,
+            ),
+            None => MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
+        }
+    };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut rect = RECT::default();
+    unsafe {
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() || GetWindowRect(hwnd, &mut rect).is_err()
+        {
+            return;
+        }
+        let (x, y) = dock_point(info.rcWork, rect, position, target.is_none());
+        if (rect.left, rect.top) != (x, y) {
+            let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS;
+            let _ = SetWindowPos(hwnd, None, x, y, 0, 0, flags);
         }
     }
 }
@@ -154,5 +230,34 @@ fn toggle_main(app: &AppHandle) {
         } else {
             restore(&main);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hud_uses_work_area_origin_actual_size_and_calibration_fallback() {
+        let work = RECT {
+            left: -1920,
+            top: -100,
+            right: 0,
+            bottom: 940,
+        };
+        let hud = RECT {
+            left: 100,
+            top: 10,
+            right: 640,
+            bottom: 82,
+        };
+        assert_eq!(dock_point(work, hud, HudPosition::Top, false), (-1230, -84));
+        assert_eq!(
+            dock_point(work, hud, HudPosition::Bottom, false),
+            (-1230, 852)
+        );
+        assert_eq!(
+            dock_point(work, hud, HudPosition::Hidden, true),
+            (-1230, 384)
+        );
     }
 }
