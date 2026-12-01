@@ -4,6 +4,7 @@ import {
   CHANGELOG,
   GITHUB_REPO,
   type UpdateCheckResult,
+  type UpdateProgressEvent,
 } from "../config/release";
 import { SPRING_EXPRESSIVE, SPRING_SNAPPY } from "../styles";
 import {
@@ -20,10 +21,19 @@ import {
 interface UpdateModalProps {
   open: boolean;
   checking: boolean;
+  installing: boolean;
+  installProgress: UpdateProgressEvent | null;
   result: UpdateCheckResult | null;
   onClose: () => void;
   onCheckNow: () => void;
+  onOpenUrl: (url: string) => void;
+  onInstallUpdate: () => void;
   onCopyUrl: (url: string) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 const KIND_COLORS: Record<"新增" | "优化" | "修复", { bg: string; color: string }> = {
@@ -44,11 +54,28 @@ const KIND_COLORS: Record<"新增" | "优化" | "修复", { bg: string; color: s
 export function UpdateModal({
   open,
   checking,
+  installing,
+  installProgress,
   result,
   onClose,
   onCheckNow,
+  onOpenUrl,
+  onInstallUpdate,
   onCopyUrl,
 }: UpdateModalProps) {
+  const isBusy = checking || installing;
+  const progressPercent =
+    installProgress &&
+    installProgress.totalBytes &&
+    installProgress.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (installProgress.downloadedBytes / installProgress.totalBytes) * 100
+          )
+        )
+      : null;
+
   return (
     <AnimatePresence>
       {open && (
@@ -57,7 +84,9 @@ export function UpdateModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          onClick={onClose}
+          onClick={() => {
+            if (!installing) onClose();
+          }}
           style={{ backgroundColor: "var(--m3-scrim)" }}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
         >
@@ -184,7 +213,7 @@ export function UpdateModal({
 
                   <motion.button
                     type="button"
-                    disabled={checking}
+                    disabled={isBusy}
                     whileTap={{ scale: 0.95 }}
                     transition={SPRING_SNAPPY}
                     onClick={onCheckNow}
@@ -201,7 +230,7 @@ export function UpdateModal({
                   </motion.button>
                 </div>
 
-                {/* Remote release notes + direct download actions when update available */}
+                {/* Remote release notes + direct download/install actions when update available */}
                 {result?.status === "update_available" && (
                   <div className="flex flex-col gap-2.5 pt-1">
                     {result.notes && (
@@ -215,40 +244,116 @@ export function UpdateModal({
                         {result.notes}
                       </div>
                     )}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <a
-                        href={result.downloadUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{
-                          backgroundColor: "var(--m3-primary)",
-                          color: "var(--m3-on-primary)",
-                        }}
-                        className="m3-morph-pill inline-flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-semibold no-underline"
+
+                    {/* Auto-update progress bar */}
+                    {installProgress && (
+                      <div
+                        style={{ backgroundColor: "var(--m3-surface-card)" }}
+                        className="flex flex-col gap-1.5 rounded-[16px] px-3.5 py-2.5"
                       >
-                        {result.hasExeAsset ? (
-                          <IconDownload className="h-3.5 w-3.5" />
-                        ) : (
-                          <IconExternalLink className="h-3.5 w-3.5" />
+                        <div className="flex items-center justify-between text-[11.5px] font-medium">
+                          <span
+                            style={{
+                              color:
+                                installProgress.stage === "error"
+                                  ? "var(--m3-warn-text)"
+                                  : "var(--m3-text)",
+                            }}
+                          >
+                            {installProgress.stage === "downloading"
+                              ? "正在下载安装包并校验签名..."
+                              : installProgress.stage === "installing"
+                                ? "校验通过，正在释放看门狗并准备安装..."
+                                : installProgress.stage === "restarting"
+                                  ? "正在退出当前版本并自动覆盖安装..."
+                                  : installProgress.message || "自动更新失败，请改用浏览器下载"}
+                          </span>
+                          {installProgress.stage === "downloading" && (
+                            <span
+                              style={{ color: "var(--m3-text-subtle)" }}
+                              className="font-mono text-[11px]"
+                            >
+                              {progressPercent !== null
+                                ? `${progressPercent}% (${formatBytes(installProgress.downloadedBytes)} / ${formatBytes(installProgress.totalBytes ?? 0)})`
+                                : formatBytes(installProgress.downloadedBytes)}
+                            </span>
+                          )}
+                        </div>
+                        {installProgress.stage !== "error" && (
+                          <div
+                            style={{
+                              backgroundColor: "var(--m3-surface-recessed)",
+                            }}
+                            className="h-2 w-full overflow-hidden rounded-full"
+                          >
+                            <div
+                              style={{
+                                backgroundColor: "var(--m3-primary)",
+                                width:
+                                  installProgress.stage === "downloading"
+                                    ? `${progressPercent ?? 25}%`
+                                    : "100%",
+                              }}
+                              className="h-full rounded-full transition-all duration-200"
+                            />
+                          </div>
                         )}
-                        <span>
-                          {result.hasExeAsset ? "下载新版 EXE" : "前往 Release 页面"}
-                        </span>
-                      </a>
-                      {result.hasExeAsset && (
-                        <a
-                          href={result.releaseUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {result.canAutoInstall ? (
+                        <button
+                          type="button"
+                          disabled={installing}
+                          onClick={onInstallUpdate}
+                          style={{
+                            backgroundColor: "var(--m3-primary)",
+                            color: "var(--m3-on-primary)",
+                          }}
+                          className="m3-morph-pill inline-flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-semibold disabled:opacity-55"
+                        >
+                          <IconDownload className="h-3.5 w-3.5" />
+                          <span>
+                            {installing ? "正在更新..." : "一键下载并安装"}
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onOpenUrl(result.downloadUrl)}
+                          style={{
+                            backgroundColor: "var(--m3-primary)",
+                            color: "var(--m3-on-primary)",
+                          }}
+                          className="m3-morph-pill inline-flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-semibold"
+                        >
+                          {result.hasExeAsset ? (
+                            <IconDownload className="h-3.5 w-3.5" />
+                          ) : (
+                            <IconExternalLink className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {result.hasExeAsset
+                              ? "浏览器下载新版"
+                              : "前往 Release 页面"}
+                          </span>
+                        </button>
+                      )}
+                      {(result.canAutoInstall || result.hasExeAsset) && (
+                        <button
+                          type="button"
+                          disabled={installing}
+                          onClick={() => onOpenUrl(result.releaseUrl)}
                           style={{
                             backgroundColor: "var(--m3-surface-elevated)",
                             color: "var(--m3-text)",
                           }}
-                          className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-medium no-underline"
+                          className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-medium disabled:opacity-55"
                         >
                           <IconExternalLink className="h-3.5 w-3.5" />
                           <span>查看 Release</span>
-                        </a>
+                        </button>
                       )}
                       <button
                         type="button"
@@ -263,6 +368,35 @@ export function UpdateModal({
                         <span>复制链接</span>
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {(result?.status === "error" || result?.status === "no_release") && (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenUrl(result.releaseUrl)}
+                      style={{
+                        backgroundColor: "var(--m3-surface-elevated)",
+                        color: "var(--m3-text)",
+                      }}
+                      className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-medium"
+                    >
+                      <IconExternalLink className="h-3.5 w-3.5" />
+                      <span>在浏览器中打开 Releases</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCopyUrl(result.releaseUrl)}
+                      style={{
+                        backgroundColor: "var(--m3-surface-elevated)",
+                        color: "var(--m3-text-muted)",
+                      }}
+                      className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-medium"
+                    >
+                      <IconCopy className="h-3.5 w-3.5" />
+                      <span>复制链接</span>
+                    </button>
                   </div>
                 )}
               </div>

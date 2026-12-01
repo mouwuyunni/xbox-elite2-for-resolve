@@ -1,7 +1,9 @@
+use crate::update_install::{signed_candidate, PendingUpdate};
 use reqwest::{header::ACCEPT, Client, StatusCode};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use tauri::Manager;
 
 const API: &str = "https://api.github.com/repos/mouwuyunni/xbox-elite2-for-resolve/releases/latest";
 const RELEASES: &str = "https://github.com/mouwuyunni/xbox-elite2-for-resolve/releases";
@@ -32,6 +34,7 @@ enum UpdateStatus {
         download_url: String,
         has_exe_asset: bool,
         asset_name: Option<String>,
+        can_auto_install: bool,
     },
     NoRelease {
         message: String,
@@ -83,6 +86,7 @@ impl Release {
                     .map_or(&release_url, |a| &a.browser_download_url)
                     .clone(),
                 asset_name: exe.map(|a| a.name),
+                can_auto_install: false,
             }
         } else {
             UpdateStatus::UpToDate { latest_version }
@@ -163,6 +167,8 @@ async fn check(
 
 #[tauri::command]
 pub(crate) async fn check_for_updates(app: tauri::AppHandle) -> UpdateCheckResult {
+    let pending = app.state::<PendingUpdate>();
+    let mut pending = pending.lock().await;
     let current = &app.package_info().version;
     let client = Client::builder()
         .user_agent(concat!(
@@ -176,11 +182,22 @@ pub(crate) async fn check_for_updates(app: tauri::AppHandle) -> UpdateCheckResul
         Ok(client) => check(&client, API, RELEASES, current).await,
         Err(error) => Err(error.to_string()),
     };
-    result.unwrap_or_else(|message| UpdateCheckResult {
+    let mut result = result.unwrap_or_else(|message| UpdateCheckResult {
         current_version: current.to_string(),
         release_url: RELEASES.into(),
         status: UpdateStatus::Error { message },
-    })
+    });
+    *pending = None;
+    if let UpdateStatus::UpdateAvailable {
+        latest_version,
+        can_auto_install,
+        ..
+    } = &mut result.status
+    {
+        *pending = signed_candidate(&app, latest_version).await;
+        *can_auto_install = pending.is_some();
+    }
+    result
 }
 
 #[cfg(test)]
@@ -242,7 +259,7 @@ mod tests {
             json!({
                 "status":"update_available", "currentVersion":"1.9.0", "latestVersion":"v1.10.0",
                 "publishedAt":"", "notes":"", "hasExeAsset":false, "assetName":null,
-                "downloadUrl":page, "releaseUrl":page
+                "downloadUrl":page, "releaseUrl":page, "canAutoInstall":false
             })
         );
         server.join().unwrap();
@@ -262,7 +279,7 @@ mod tests {
             json!({
                 "status":"update_available", "currentVersion":"1.1.0", "latestVersion":"v1.2.0",
                 "publishedAt":"2026-12-01", "notes":"修复更新检查", "hasExeAsset":true,
-                "assetName":"app.EXE", "downloadUrl":"https://example.org/app.EXE",
+                "assetName":"app.EXE", "downloadUrl":"https://example.org/app.EXE", "canAutoInstall":false,
                 "releaseUrl":format!("{RELEASES}/tag/v1.2.0")
             })
         );

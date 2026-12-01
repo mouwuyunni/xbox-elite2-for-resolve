@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "../ipc";
 
 export const APP_VERSION = "0.1.4";
@@ -86,6 +87,7 @@ export type UpdateCheckResult =
       hasExeAsset: boolean;
       assetName: string | null;
       releaseUrl: string;
+      canAutoInstall?: boolean;
     }
   | {
       status: "no_release";
@@ -269,4 +271,48 @@ export async function checkGitHubUpdate(): Promise<UpdateCheckResult> {
   }
 
   return checkGitHubUpdateViaFetch();
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "installing" | "restarting" | "error";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  message?: string;
+}
+
+/**
+ * 在系统默认浏览器中打开受白名单保护的外部链接；
+ * 非 Tauri 浏览器预览环境降级为 window.open。
+ */
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("open_external_url", { url });
+    return;
+  }
+  const opened = window.open(url, "_blank", "noopener,noreferrer");
+  if (!opened) {
+    throw new Error("浏览器拦截了新标签页，请使用「复制链接」手动打开");
+  }
+}
+
+/**
+ * 触发 Tauri 原生自动更新：下载校验 NSIS 安装包、释放看门狗与单实例锁并重启安装。
+ */
+export async function installAppUpdate(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览环境不支持自动安装更新，请前往 GitHub Release 下载");
+  }
+  await invoke<void>("install_update");
+}
+
+export async function listenUpdateProgress(
+  handler: (event: UpdateProgressEvent) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  const unlisten = await listen<UpdateProgressEvent>("update_progress", (ev) => {
+    handler(ev.payload);
+  });
+  return unlisten;
 }

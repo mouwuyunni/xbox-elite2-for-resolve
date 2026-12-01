@@ -1,8 +1,8 @@
 # PROJECT_STATUS.md — 项目进度与交接看板
 
 * **项目名称**：`xbox-elite2-for-resolve`（应用显示名：`XD Resolve`）
-* **当前阶段**：`XD Resolve v0.1.4 已合流打包并发布至 GitHub Releases（待实机复核 v0.1.3 → v0.1.4 检查更新下载、跨版本托盘唤起与 Batch 2 调色功能）`
-* **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` 锁定（已含 Batch 1、Batch 2 与 `check_for_updates` 扩展）。
+* **当前阶段**：`Phase 5 Batch 5-A（外链打开 + NSIS 自动更新 + GitHub Actions CI/CD）前后端已完成，待签名发布与 NSIS 覆盖升级验收`
+* **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` 锁定（已含 Batch 1、Batch 2、`check_for_updates` 与 Batch 5-A `open_external_url` / `install_update` / `update_progress`）。
 
 ---
 
@@ -46,25 +46,30 @@
 - [x] Batch 1 后端（Codex）与发布：XInput 盲操微震、多屏 HUD 停靠、左键按压态与混合宏保序，已合流打包并通过 `gh` 发布 `v0.1.2`
 - [x] Batch 2 契约与前端：`docs/SPEC.md` 锁定 `layouts`、`recenterDrag`、`prev_layout`/`next_layout` 与 `activeLayoutId`/`activeLayoutName`；完成总览/标定页多布局切换、新建（支持复制当前坐标）/删除、v1 无损迁移与手感页边缘重抓开关及边距滑块
 - [x] Batch 2 后端（Codex）与发布：多布局坐标解析与 v1 无损迁移、`prev_layout`/`next_layout` 指令、屏幕边缘分段重抓（Re-center Drag）、主配置台手柄切布局自动同步，已合流打包并通过 `gh` 发布 `v0.1.3`
-- [ ] Batch 3（按需拉取）：变频连发轴原语（剪辑页穿梭）、便携 `.exe` 一键热更新、可视化贝塞尔曲线 / 宏与槽位编辑器
+- [ ] Batch 3（按需拉取）：变频连发轴原语（剪辑页穿梭）、可视化贝塞尔曲线 / 宏与槽位编辑器
+
+### Phase 5：开源产品化与自动更新体系
+- [x] Batch 5-A 契约、前端与 CI/CD：`docs/SPEC.md` 锁定 `open_external_url`、`install_update` 与 `update_progress`；`src/config/release.ts`、`src/components/UpdateModal.tsx` 与 `MainWindow.tsx` 替换外链 `<a href>` 为受白名单保护的 IPC 调用并接入自动更新进度条；新增 `.github/workflows/release.yml` 自动测试、构建 NSIS、生成 `latest.json` 与 `SHA256SUMS.txt` 并发布 Release。
+- [x] Batch 5-A 后端（Codex）：实现 `open_external_url`、接入 `tauri-plugin-updater` 与 `install_update`（下载进度推送 + 退出前安全释放看门狗与单实例锁）、配置 `tauri.conf.json` NSIS 与 updater 节点。
+- [ ] Batch 5-B：设置页「随 Windows 启动」「启动时最小化到托盘」（默认均关闭）+ 后端滚动日志与一键导出诊断信息。
+- [ ] Batch 5-C：首次启动 3 步引导（Onboarding）+ 开源门面（`README.md`、`LICENSE`、Issue 模板、SmartScreen 说明）。
 
 ---
 
 ## 下一步交接入口（可直接复制给对应 AI）
 
-### v0.1.4 发布后实机复核清单
-1. **检查更新闭环**：打开桌面备份的 `XD-Resolve-v0.1.3.exe`，点击左下角「检查更新」，确认绕过 403 限流检测到 `v0.1.4` 并成功打开下载入口获取 `XD-Resolve-v0.1.4.exe`。
-2. **跨版本单实例唤起**：旧版驻留托盘时双击 `XD-Resolve-v0.1.4.exe`，核对 `FindWindowW` 新旧标题回退能顺利唤起主窗；退出旧版启动 `v0.1.4` 后，确认任务栏与托盘悬停名均显示 `XD Resolve` 且原有标定配置完好保留。
-3. **Batch 2 达芬奇调色复核**：实测多布局切换（含手柄切布局同步配置台）以及左键色轮、中键槽位和混合 DPI 副屏的 Re-center Drag 边缘续拖与看门狗中断。
-4. **下一阶段入口**：实测完成后按需启动 **Phase 4 Batch 3** 或在独立 `ui` 分支进行界面改版实验。
+### Phase 5 Batch 5-A 签名发布与下一阶段入口
+
+1. **云端发包验证**：已生成 Ed25519 密钥对（私钥保存于本机 `~/.tauri/xd-resolve.key` 并已写入 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`，公钥已填入 `src-tauri/tauri.conf.json`）。后续只需将版本号升至 `0.1.5` 并推送 `v0.1.5` 标签，即可由 GitHub Actions 自动构建签名版 NSIS 安装包、`latest.json` 与 `SHA256SUMS.txt`。
+2. **下一阶段（不依赖 Codex 即可并行）**：可由反重力直接推进 **Batch 5-C**（首次启动 3 步引导 Onboarding + `README.md` / `LICENSE` / Issue 模板 / SmartScreen 说明）；待 Codex 额度恢复后再启动 **Batch 5-B**（开机自启 / 静默托盘 + 滚动日志与诊断导出）。
 
 ---
 
 ## 最近交接记录（Session Log）
 | 日期 | 协作者 | 完成内容 | 验证状态 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-01 | Antigravity | 完成 Phase 5 Batch 5-A 签名收口与合流提交：生成 Ed25519 签名密钥对（私钥存本机 `~/.tauri/xd-resolve.key` 并通过 `gh secret set` 写入 `TAURI_SIGNING_PRIVATE_KEY`），将公钥填入 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`，统一提交并推送 Batch 5-A 全部前后端、CI/CD 与契约改动至 `origin/main`。 | `gh secret list` 确认私钥就绪，`npm.cmd run build` 通过，`git push origin main` 成功。 |
+| 2026-12-01 | Codex | 完成 Batch 5-A 后端。在 `src-tauri/src/{external_url,updates,update_install,lib}.rs` 实现仓库外链白名单、同版本签名包检查与下载进度，安装前由主线程停止输入并释放单实例锁。在 `build.rs`、`capabilities/default.json`、`Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 接入主窗权限、updater 与 NSIS。实现 §5 既有 IPC 契约，字段保持 camelCase。 | `cargo check --locked` 和 `cargo test --locked` 通过（55/55）。下一棒配置发布签名，实测 NSIS 升级重启。 |
+| 2026-12-01 | Antigravity | 启动 Phase 5 Batch 5-A：在 `docs/SPEC.md` 锁定 `open_external_url`、`install_update`、`canAutoInstall` 与 `update_progress` 契约；改造 `src/config/release.ts`、`src/components/UpdateModal.tsx` 与 `src/windows/main/MainWindow.tsx`，移除 WebView2 会拦截的 `<a href>` 外链并接入自动更新下载/安装进度 UI；新增 `.github/workflows/release.yml` 自动构建 NSIS、生成 `latest.json` 与 `SHA256SUMS.txt` 并发布 Release。未修改 `src-tauri/` 任何文件。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；暂未 `git commit`，待 Codex 完成 Batch 5-A 后端后统一联调验收。 |
 | 2026-12-01 | Antigravity | 完成 `XD Resolve v0.1.4` 前后端合流打包与自动发布：编译 `tauri build --no-bundle` 生成 `v0.1.4` Release EXE，统一提交本轮 `check_for_updates` 后端/前端、显示名统一与 `0.1.4` 版本改动（含 `src-tauri/src/updates.rs`），推送 `main` 与 `v0.1.4` 标签，并通过 `gh release create` 发布 `v0.1.4`（附件 `XD-Resolve-v0.1.4.exe`，更新说明不含更名项）。保留桌面 `XD-Resolve-v0.1.3.exe` 供直接实测「检查更新 → 下载 `v0.1.4`」。 | `tsc --noEmit && vite build`、`tauri build --no-bundle` 与 `gh release view v0.1.4` 均通过。 |
 | 2026-12-01 | Codex | 完成 v0.1.4 后端收口。`tauri.conf.json` 的产品名、主窗标题与托盘提示均为 XD Resolve，应用标识沿用原值。`instance.rs` 优先查找新标题并回退旧标题，`lib.rs` 同步启动报错文案，`Cargo.toml` 和 `Cargo.lock` 的应用版本均为 0.1.4。本轮沿用已有 IPC 契约。 | `cargo check --locked`、`cargo test --locked`（52/52）及严格 Clippy 通过。改动留在本地，由反重力统一提交、打包并用 gh 发布，随后实测升级。 |
-| 2026-12-01 | Antigravity | 筹备 `v0.1.4` 发布：将已验证跑通 `check_for_updates` 的 `v0.1.3` 测试 EXE 备份至桌面（`XD-Resolve-v0.1.3.exe`，供发布后直接实测 `v0.1.3 → v0.1.4` 弹窗下载）；将 `package.json` 与 `src/config/release.ts` 对齐至 `0.1.4` 并新增精简 `v0.1.4` 更新日志（不提及更名）；更新 `PROJECT_STATUS.md` 交接 Codex 同步后端显示名与 `0.1.4` 版本号。未改动 `src-tauri/` 任何文件。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；暂未 `git commit`，待 Codex 完成后端收口后由反重力统一打包、提交并通过 `gh` 发布 `v0.1.4`。 |
-| 2026-12-01 | Antigravity | 接入后端 `check_for_updates` IPC：修改 `src/config/release.ts`，在 `isTauriRuntime()` 下优先调用 `invoke<UpdateCheckResult>("check_for_updates")`，非 Tauri 浏览器预览环境保留原有 `fetch` fallback；按要求保持本地版本 `0.1.3` 不变且未改动 `src-tauri/` 任何文件；重新编译本地测试 EXE 供用户直接实测。 | `npm.cmd run build` 与 `tauri build --no-bundle` 均通过，用户实机点击「检查更新」绕过 403 并成功返回 `v0.1.3` 状态。 |
-| 2026-12-01 | Codex | 在 `docs/SPEC.md` 定义无参命令 `check_for_updates`。`src-tauri/src/updates.rs` 实现 API 与网页降级并兼容现有 camelCase 返回类型；`src/lib.rs`、`build.rs`、`capabilities/default.json` 注册命令并授权主窗口，依赖见 `Cargo.toml` 和 `Cargo.lock`。 | `cargo check --locked`、`cargo test --locked`（52/52）通过，含本地 HTTP 403 → 302 → 标签页回归及附件、日志字段验证。下一棒由前端替换桌面直连请求并实机联调。 |

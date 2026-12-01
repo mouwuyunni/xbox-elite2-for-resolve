@@ -10,7 +10,11 @@ import {
 } from "../../ipc";
 import {
   checkGitHubUpdate,
+  installAppUpdate,
+  listenUpdateProgress,
+  openExternalUrl,
   type UpdateCheckResult,
+  type UpdateProgressEvent,
 } from "../../config/release";
 import {
   SPRING_EXPRESSIVE,
@@ -67,6 +71,8 @@ export function MainWindow() {
   // Update checker & changelog dialog state
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -247,9 +253,32 @@ export function MainWindow() {
     [handleSaveProfile, pushToast]
   );
 
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listenUpdateProgress((progress) => {
+      if (disposed) return;
+      setUpdateProgress(progress);
+      if (progress.stage === "error") {
+        setInstallingUpdate(false);
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const handleCheckUpdate = useCallback(
     async (openDialogAfter = true) => {
       setCheckingUpdate(true);
+      setUpdateProgress(null);
       if (openDialogAfter) {
         setUpdateModalOpen(true);
       }
@@ -261,7 +290,11 @@ export function MainWindow() {
         pushToast(
           "info",
           `发现新版本 ${res.latestVersion}`,
-          res.hasExeAsset ? "可在更新弹窗中直接下载新版 EXE" : "可在更新弹窗中前往 Release 页面"
+          res.canAutoInstall
+            ? "可在更新弹窗中一键下载并自动安装"
+            : res.hasExeAsset
+              ? "可在更新弹窗中打开浏览器下载新版"
+              : "可在更新弹窗中前往 Release 页面"
         );
       } else if (res.status === "up_to_date") {
         pushToast("success", "当前已是最新版本", `本地版本 v${res.currentVersion}`);
@@ -273,6 +306,44 @@ export function MainWindow() {
     },
     [pushToast]
   );
+
+  const handleOpenExternalUrl = useCallback(
+    async (url: string) => {
+      try {
+        await openExternalUrl(url);
+      } catch (err) {
+        pushToast(
+          "error",
+          "无法打开系统浏览器",
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateProgress({
+      stage: "downloading",
+      downloadedBytes: 0,
+      totalBytes: null,
+    });
+    try {
+      await installAppUpdate();
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      setInstallingUpdate(false);
+      setUpdateProgress({
+        stage: "error",
+        downloadedBytes: 0,
+        totalBytes: null,
+        message: detail,
+      });
+      pushToast("error", "自动更新失败", detail);
+    }
+  }, [installingUpdate, pushToast]);
 
   const handleCopyDownloadUrl = useCallback(
     (url: string) => {
@@ -558,9 +629,13 @@ export function MainWindow() {
       <UpdateModal
         open={updateModalOpen}
         checking={checkingUpdate}
+        installing={installingUpdate}
+        installProgress={updateProgress}
         result={updateResult}
         onClose={() => setUpdateModalOpen(false)}
         onCheckNow={() => void handleCheckUpdate(false)}
+        onOpenUrl={(url) => void handleOpenExternalUrl(url)}
+        onInstallUpdate={() => void handleInstallUpdate()}
         onCopyUrl={handleCopyDownloadUrl}
       />
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />

@@ -21,6 +21,8 @@
         "allow-set-telemetry-enabled",
         "allow-restart-as-admin",
         "allow-check-for-updates",
+        "allow-open-external-url",
+        "allow-install-update",
         "core:window:allow-start-dragging",
         "core:window:allow-minimize",
         "core:window:allow-close",

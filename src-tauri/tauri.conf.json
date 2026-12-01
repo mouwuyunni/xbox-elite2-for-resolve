@@ -31,5 +31,17 @@
     ],
     "trayIcon": { "id": "main-tray", "iconPath": "icons/icon.ico", "tooltip": "XD Resolve" }
   },
-  "bundle": { "active": true, "icon": ["icons/icon.ico"] }
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "icon": ["icons/icon.ico"]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/mouwuyunni/xbox-elite2-for-resolve/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE2QkVCNUZDQzUzNkFGMjYKUldRbXJ6YkYvTFcrcHY5VUNQUzNyNWlJNDkxbVNQTXlZRHJnVFRZZlRmd2dpcWVPQ1ZjTnJac24K",
+      "windows": { "installMode": "passive" }
+    }
+  }
 }

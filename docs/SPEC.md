@@ -244,17 +244,20 @@ export interface AppProfile {
 | `set_telemetry_enabled` | `{ enabled: boolean }` | `void` | 主配置台打开曲线页时开启遥测流，关闭时立刻停流省资源 |
 | `restart_as_admin` | 无 | `void` | 触发 UAC 提权重启以解决 UIPI 权限隔离 |
 | `check_for_updates` | 无 | `UpdateCheckResult` | 异步检查最新公开 Release，当前版本取自应用包 |
+| `open_external_url` | `{ url: string }` | `void` | 校验白名单（仅允许本仓库 `https://github.com/mouwuyunni/xbox-elite2-for-resolve/...`）后调用系统默认浏览器打开外链 |
+| `install_update` | 无 | `void` | 通过 `tauri-plugin-updater` 下载并校验新版 NSIS 安装包，推送 `update_progress` 进度，并在退出安装前安全释放看门狗与单实例锁 |
 
 ```typescript
 type UpdateCheckResult = { currentVersion: string; releaseUrl: string } & (
   | { status: "up_to_date"; latestVersion: string }
   | { status: "update_available"; latestVersion: string; publishedAt: string;
-      notes: string; downloadUrl: string; hasExeAsset: boolean; assetName: string | null }
+      notes: string; downloadUrl: string; hasExeAsset: boolean; assetName: string | null;
+      canAutoInstall?: boolean }
   | { status: "no_release" | "error"; message: string }
 );
 ```
 
-后端先查询 GitHub Releases API。最新标签按语义化版本比较，`latestVersion` 带 `v` 前缀。发现更新时返回日志、发布日期（YYYY-MM-DD）及首个可下载的 .exe 附件。API 限流、超时、响应无效等失败时改查同仓库的网页 `/releases/latest`，跟随重定向从最终的 `/releases/tag/<tag>` 读取版本。网页降级时 `publishedAt` 和 `notes` 为空字符串；降级或无 .exe 时 `hasExeAsset` 为 false、`assetName` 为 null、`downloadUrl` 指向该版本的 Release 页面。网页返回 404 或转到 Release 列表时返回 `no_release`，其余网页失败返回 `error`，两者均附带 Release 列表链接。
+后端先查询 GitHub Releases API（或 `tauri-plugin-updater` 的 `latest.json` 元数据）。最新标签按语义化版本比较，`latestVersion` 带 `v` 前缀。发现更新时返回日志、发布日期（YYYY-MM-DD）及首个可下载的 `.exe` 附件；若 `tauri-plugin-updater` 同时检测到带签名的可自动安装更新包，则置 `canAutoInstall: true`。API 限流、超时、响应无效等失败时改查同仓库的网页 `/releases/latest`，跟随重定向从最终的 `/releases/tag/<tag>` 读取版本。网页降级时 `publishedAt` 和 `notes` 为空字符串；降级或无 `.exe` 时 `hasExeAsset` 为 `false`、`assetName` 为 `null`、`downloadUrl` 指向该版本的 Release 页面。网页返回 404 或转到 Release 列表时返回 `no_release`，其余网页失败返回 `error`，两者均附带 Release 列表链接。
 
 ### 5.2 后端推送前端（Events）
 
@@ -264,6 +267,7 @@ type UpdateCheckResult = { currentVersion: string; releaseUrl: string } & (
 | `telemetry_frame` | `TelemetryFrame` | 仅当 `telemetry_enabled = true` 时按 30Hz 节流推送摇杆输入与映射输出矢量 |
 | `coord_picked` | `CoordPickResult` | 标定模式下捕获到物理鼠标点击时回传相对坐标 |
 | `watchdog_alert` | `{ code: string, message: string }` | 看门狗强制解锁、手柄断连或宏发送异常时推送轻量提示 |
+| `update_progress` | `UpdateProgressEvent` | 调用 `install_update` 下载与安装新版期间持续推送下载字节进度、安装/重启阶段或错误信息 |
 
 ### 5.3 核心状态 Payload 定义
 
@@ -298,6 +302,13 @@ export interface CoordPickResult {
   relY: number;
   clientWidth: number;
   clientHeight: number;
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "installing" | "restarting" | "error";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  message?: string;
 }
 ```
 

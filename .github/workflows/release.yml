@@ -1,0 +1,79 @@
+name: Release XD Resolve
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify frontend build
+        run: npm run build
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Build NSIS installer and publish GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "XD Resolve ${{ github.ref_name }}"
+          releaseBody: |
+            ## 安装说明
+            - **推荐**：下载 `*-setup.exe`（NSIS 标准安装包），安装后支持软件内「检查更新 → 一键下载并自动覆盖安装」。
+            - 若首次运行遇到 Windows Defender SmartScreen 提示，可点击「更多信息 → 仍要运行」；所有安装包均由本仓库 GitHub Actions 公开源码自动构建，可在下方对照 `SHA256SUMS.txt` 校验完整性。
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          args: --bundles nsis
+
+      - name: Generate and upload SHA256SUMS.txt
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          $installers = Get-ChildItem -Path $nsisDir -Filter "*.exe" -ErrorAction SilentlyContinue
+          if (-not $installers) {
+            Write-Host "No NSIS installer found in $nsisDir, skipping SHA256SUMS.txt"
+            exit 0
+          }
+          $lines = foreach ($file in $installers) {
+            $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          $sumsPath = Join-Path $env:RUNNER_TEMP "SHA256SUMS.txt"
+          $lines | Set-Content -Path $sumsPath -Encoding UTF8
+          gh release upload "$env:RELEASE_TAG" "$sumsPath" --clobber

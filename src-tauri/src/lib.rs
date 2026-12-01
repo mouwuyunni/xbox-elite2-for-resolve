@@ -1,29 +1,38 @@
 mod backend;
 mod commands;
+mod external_url;
 mod input;
 mod instance;
 mod output;
 mod resolve;
 mod state;
+mod update_install;
 mod updates;
 mod windows_ui;
 
-use std::{io, sync::Arc};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 use tauri::{Manager, RunEvent, WindowEvent};
 
 use backend::{Backend, BackendSlot};
 use state::profile::ProfileStore;
 use windows_ui::{configure_tray, OverlayWindows};
 
+type SessionSlot = Mutex<Option<instance::Session>>;
+
 pub fn run() {
     let Some(instance) = instance::Session::enter().expect("无法取得映射输出权") else {
         return;
     };
     let activate = Arc::clone(&instance.activate);
-    let mut session = Some(instance);
     // Tauri can start a configured webview before the user setup callback finishes.
     let backend_slot = BackendSlot::default();
     tauri::Builder::default()
+        .manage(Mutex::new(Some(instance)))
+        .manage(update_install::PendingUpdate::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Arc::clone(&backend_slot))
         .invoke_handler(tauri::generate_handler![
             commands::get_runtime_state,
@@ -36,6 +45,8 @@ pub fn run() {
             commands::set_telemetry_enabled,
             commands::restart_as_admin,
             updates::check_for_updates,
+            update_install::install_update,
+            external_url::open_external_url,
         ])
         .setup(move |app| {
             let backend = (|| -> Result<Backend, Box<dyn std::error::Error>> {
@@ -57,8 +68,19 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" && window.hide().is_ok() {
-                    api.prevent_close();
+                if window.label() == "main" {
+                    // A failed installer launch can return after the tray and
+                    // session were released. Closing that window must exit.
+                    if window
+                        .state::<SessionSlot>()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_none()
+                    {
+                        window.app_handle().exit(0);
+                    } else if window.hide().is_ok() {
+                        api.prevent_close();
+                    }
                 }
             }
         })
@@ -73,7 +95,15 @@ pub fn run() {
                 }
             }
             if matches!(event, RunEvent::Exit) {
-                drop(session.take());
+                release_session(app);
             }
         });
+}
+
+// ReleaseMutex must run on the thread that acquired the session at startup.
+fn release_session(app: &tauri::AppHandle) {
+    app.state::<SessionSlot>()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
 }

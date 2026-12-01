@@ -12,6 +12,8 @@ fn main() {
         "set_telemetry_enabled",
         "restart_as_admin",
         "check_for_updates",
+        "open_external_url",
+        "install_update",
     ]);
     tauri_build::try_build(
         tauri_build::Attributes::new()
