@@ -115,7 +115,9 @@ impl Session {
         };
         Self::acquire(MUTEX, ACTIVATE, handoff, || {
             // A launcher started from Explorer may transfer its activation allowance.
-            if let Ok(hwnd) = unsafe { FindWindowW(None, w!("Xbox Elite 2 for Resolve")) } {
+            let window = unsafe { FindWindowW(None, w!("XD Resolve")) }
+                .or_else(|_| unsafe { FindWindowW(None, w!("Xbox Elite 2 for Resolve")) });
+            if let Ok(hwnd) = window {
                 let _ = unsafe { AllowSetForegroundWindow(window_pid(hwnd)) };
             }
         })

@@ -5,6 +5,7 @@ mod instance;
 mod output;
 mod resolve;
 mod state;
+mod updates;
 mod windows_ui;
 
 use std::{io, sync::Arc};
@@ -34,6 +35,7 @@ pub fn run() {
             commands::cancel_coord_pick,
             commands::set_telemetry_enabled,
             commands::restart_as_admin,
+            updates::check_for_updates,
         ])
         .setup(move |app| {
             let backend = (|| -> Result<Backend, Box<dyn std::error::Error>> {
@@ -61,7 +63,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("failed to build Xbox Elite 2 for Resolve")
+        .expect("failed to build XD Resolve")
         .run(move |app, event| {
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
                 if let Some(slot) = app.try_state::<BackendSlot>() {

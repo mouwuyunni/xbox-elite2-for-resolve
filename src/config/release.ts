@@ -1,4 +1,7 @@
-export const APP_VERSION = "0.1.3";
+import { invoke } from "@tauri-apps/api/core";
+import { isTauriRuntime } from "../ipc";
+
+export const APP_VERSION = "0.1.4";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -16,6 +19,13 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.1.4",
+    date: "2026-12-01",
+    items: [
+      { kind: "优化", text: "检查更新迁移至后端执行，优先拉取 GitHub Releases API，并在 403 限流或超时时自动降级通过网页重定向识别最新版本" },
+    ],
+  },
   {
     version: "v0.1.3",
     date: "2026-12-01",
@@ -139,7 +149,7 @@ interface GitHubLatestRelease {
   assets?: GitHubAsset[];
 }
 
-export async function checkGitHubUpdate(): Promise<UpdateCheckResult> {
+async function checkGitHubUpdateViaFetch(): Promise<UpdateCheckResult> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
@@ -241,4 +251,22 @@ export async function checkGitHubUpdate(): Promise<UpdateCheckResult> {
   } finally {
     window.clearTimeout(timeoutId);
   }
+}
+
+export async function checkGitHubUpdate(): Promise<UpdateCheckResult> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<UpdateCheckResult>("check_for_updates");
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return {
+        status: "error",
+        currentVersion: APP_VERSION,
+        message: `检查更新调用失败（${detail}）`,
+        releaseUrl: GITHUB_RELEASES_PAGE,
+      };
+    }
+  }
+
+  return checkGitHubUpdateViaFetch();
 }

@@ -1,8 +1,8 @@
 # PROJECT_STATUS.md — 项目进度与交接看板
 
-* **项目名称**：`xbox-elite2-for-resolve`（界面显示名：`XD Resolve`）
-* **当前阶段**：`Phase 4 Batch 2 已合流打包并发布 v0.1.3（待实机复核边缘重抓、多布局与 v0.1.2 → v0.1.3 更新检查）`
-* **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` 锁定（已含 Batch 1 与 Batch 2 向后兼容扩展）。
+* **项目名称**：`xbox-elite2-for-resolve`（应用显示名：`XD Resolve`）
+* **当前阶段**：`XD Resolve v0.1.4 已合流打包并发布至 GitHub Releases（待实机复核 v0.1.3 → v0.1.4 检查更新下载、跨版本托盘唤起与 Batch 2 调色功能）`
+* **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` 锁定（已含 Batch 1、Batch 2 与 `check_for_updates` 扩展）。
 
 ---
 
@@ -39,6 +39,9 @@
 - [x] 完成 v0.1.0 六项总体代码审阅并完成前后端全部 P0/P1/P2 整改合流（v0.1.1）
 
 ### Phase 4：进阶能力与 V2 扩展池
+- [x] 后端检查更新 IPC：`check_for_updates` 优先请求 Releases API，失败时从网页重定向恢复版本号和 Release 页面入口。
+- [x] 前端接入：`src/config/release.ts` `checkGitHubUpdate` 在 Tauri 桌面环境优先调用 `invoke<UpdateCheckResult>("check_for_updates")`，非 Tauri 浏览器预览环境保留原有 `fetch` fallback。
+- [x] `v0.1.4` 统一收口与发布：前后端显示名（窗口标题 / 托盘提示 / 产品名）统一为 `XD Resolve`（保持 `identifier` 不变），版本号对齐 `0.1.4`，已合流打包并通过 `gh` 发布 `v0.1.4`（附件 `XD-Resolve-v0.1.4.exe`）。
 - [x] Batch 1 契约与前端：`docs/SPEC.md` 锁定 `haptics`、`hudPosition`、`isVirtualMouseDown`；完成光环按压缩圈与手感页震动/HUD 停靠卡片
 - [x] Batch 1 后端（Codex）与发布：XInput 盲操微震、多屏 HUD 停靠、左键按压态与混合宏保序，已合流打包并通过 `gh` 发布 `v0.1.2`
 - [x] Batch 2 契约与前端：`docs/SPEC.md` 锁定 `layouts`、`recenterDrag`、`prev_layout`/`next_layout` 与 `activeLayoutId`/`activeLayoutName`；完成总览/标定页多布局切换、新建（支持复制当前坐标）/删除、v1 无损迁移与手感页边缘重抓开关及边距滑块
@@ -49,19 +52,19 @@
 
 ## 下一步交接入口（可直接复制给对应 AI）
 
-### v0.1.3 发布后实机复核清单
-1. **应用内更新闭环**：打开桌面现有的 `v0.1.2` 软件，点击左下角「检查更新」，确认能检测到 `v0.1.3` 并提供新版 EXE 下载入口。
-2. **v1 配置无损迁移与多布局同步**：运行 `v0.1.3` 后核对原有 `v0.1.2` 四类坐标（主锚点/亮度环/复位点/切页点）完好保留；在主配置台打开状态下用手柄触发切布局，确认配置台自动刷新为新布局，随后微调曲线或坐标保存时不会覆盖回旧布局。
-3. **屏幕边缘重抓（Re-center Drag）**：在左键色轮、中键槽位与混合 DPI 副屏分别连续向屏边推动，核对触边松键回锚续拖、松杆停止、失焦中断及物理鼠标接管时均无卡键。
-4. **下一阶段入口**：实机验收通过后，可按需启动 **Phase 4 Batch 3**（变频连发轴原语 / 便携 EXE 一键热更新 / 可视化编辑器）或在独立 `ui` 分支实验界面改版。
+### v0.1.4 发布后实机复核清单
+1. **检查更新闭环**：打开桌面备份的 `XD-Resolve-v0.1.3.exe`，点击左下角「检查更新」，确认绕过 403 限流检测到 `v0.1.4` 并成功打开下载入口获取 `XD-Resolve-v0.1.4.exe`。
+2. **跨版本单实例唤起**：旧版驻留托盘时双击 `XD-Resolve-v0.1.4.exe`，核对 `FindWindowW` 新旧标题回退能顺利唤起主窗；退出旧版启动 `v0.1.4` 后，确认任务栏与托盘悬停名均显示 `XD Resolve` 且原有标定配置完好保留。
+3. **Batch 2 达芬奇调色复核**：实测多布局切换（含手柄切布局同步配置台）以及左键色轮、中键槽位和混合 DPI 副屏的 Re-center Drag 边缘续拖与看门狗中断。
+4. **下一阶段入口**：实测完成后按需启动 **Phase 4 Batch 3** 或在独立 `ui` 分支进行界面改版实验。
 
 ---
 
 ## 最近交接记录（Session Log）
 | 日期 | 协作者 | 完成内容 | 验证状态 |
 | :--- | :--- | :--- | :--- |
-| 2026-12-01 | Antigravity | 拉取 Codex Batch 2 后端提交（`91224cd`）完成 `v0.1.3` 前后端合流与发布：`MainWindow.tsx` 接入 `state.activeLayoutId` 变化自动 `reload()` 同步配置台快照（含标定中自动取消与防重复请求）；`src/ipc/client.ts` `useProfile` 增加单调序列号防并发覆盖；将前端应用名（`index.html`、`TitleBar.tsx`）更新为 `XD Resolve`；对齐 `package.json` 与 `src/config/release.ts` 至 `0.1.3`（更新日志仅记 Batch 2 功能项）；未改动 `src-tauri/` 任何文件；保留桌面 `v0.1.2` 供用户实测「检查更新」；通过 `gh release create` 自动发布 `v0.1.3` 并上传 Release EXE。 | `tsc --noEmit && vite build`、`tauri build --no-bundle` 与 `gh release view v0.1.3` 均通过。待用户实机核验 `v0.1.2 → v0.1.3` 更新检查、手柄切布局与边缘重抓。 |
-| 2026-12-01 | Codex | Batch 2 后端完成。`state/profile.rs` 迁移旧标定并同步当前布局的四类坐标；`state/machine.rs`、`state/runtime.rs`、`backend.rs` 接入安全切布局、轻震、状态广播和后台持久化。`output/win32.rs`、`output/win32/drag.rs`、`resolve/mod.rs` 实现可中断的边界重抓并保留握手期间的位移。`Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 已对齐 0.1.3。IPC 实现对齐 9d73b88 已锁定字段和内部指令。 | `cargo check --locked`、`cargo test --locked`（50/50）、严格 Clippy 均通过。下一棒由反重力同步配置台的手柄布局变化、实测边缘重抓、打包并用 gh 发布 v0.1.3，再从 v0.1.2 验证更新。 |
-| 2026-12-01 | Antigravity | 启动 Phase 4 Batch 2（契约先行 + 前端落地）。在 `docs/SPEC.md` 锁定 `SlotCoords`、`LayoutPreset`、`RecenterDragConfig`、`AppProfile.layouts`/`recenterDrag`、`InternalCommand`（`prev_layout`/`next_layout`）与 `RuntimeState.activeLayoutId`/`activeLayoutName`；在 `src/ipc/` 补齐类型、默认 3 布局预设、v1 无损迁移、严格校验与 Mock 同步；在 `calibrationUtils.ts` 实现多布局坐标双写同步与增删切换；在 `CalibrationView.tsx` 与 `DashboardView.tsx` 落地多布局一键切换与新建（支持复制当前坐标）/删除；在 `TuningView.tsx` 落地 Re-center Drag 开关与触发边距滑块。未改动 `src-tauri/` 任何文件。下一棒交由 Codex 完成 Batch 2 后端落地。 | `npm.cmd run build` 零报错通过，Node 回归脚本验证 v1 无损迁移、切布局隔离、新建复制与 `recenterDrag` 校验全部通过（`BATCH2_CHECKS_PASSED`）。 |
-| 2026-12-01 | Antigravity | 拉取 Codex Batch 1 后端提交（`458a1a5`）完成 `v0.1.2` 前后端汇整合流，并通过 `gh release create` 自动发布 `v0.1.2` 至 GitHub Releases（已验证附件 `xbox-elite2-for-resolve.exe` 上传完成）。同步 `package.json` 与 `src/config/release.ts` 至 `0.1.2` 并覆盖桌面端 EXE。 | `tsc --noEmit && vite build`、`tauri build --no-bundle` 与 `gh release view v0.1.2` 均通过。 |
-| 2026-12-01 | Codex | 完成 Batch 1 后端。`src-tauri/src/input/xinput.rs` 与 `backend.rs` 调度 24 ms 脉冲、双震和强制归零。`resolve/` 与 `windows_ui.rs` 按主窗口显示器工作区停靠 HUD。`state/{profile,runtime,machine,trigger}.rs` 与 `output/win32.rs` 实现兼容字段、实际左键按压状态和混合宏保序及中断取消。`Cargo.toml`、`Cargo.lock` 与 `tauri.conf.json` 已对齐 0.1.2。IPC 实现对齐 4bae4dd 已锁定的三个字段，无新增命令或事件。 | `cargo check --locked`、`cargo test --locked`（42/42）、`cargo clippy --locked --all-targets -- -D warnings` 通过。手柄震感、真实 Resolve 混合 DPI 跨屏及光环联动待实机复核，下一棒由反重力汇整打包 v0.1.2。 |
+| 2026-12-01 | Antigravity | 完成 `XD Resolve v0.1.4` 前后端合流打包与自动发布：编译 `tauri build --no-bundle` 生成 `v0.1.4` Release EXE，统一提交本轮 `check_for_updates` 后端/前端、显示名统一与 `0.1.4` 版本改动（含 `src-tauri/src/updates.rs`），推送 `main` 与 `v0.1.4` 标签，并通过 `gh release create` 发布 `v0.1.4`（附件 `XD-Resolve-v0.1.4.exe`，更新说明不含更名项）。保留桌面 `XD-Resolve-v0.1.3.exe` 供直接实测「检查更新 → 下载 `v0.1.4`」。 | `tsc --noEmit && vite build`、`tauri build --no-bundle` 与 `gh release view v0.1.4` 均通过。 |
+| 2026-12-01 | Codex | 完成 v0.1.4 后端收口。`tauri.conf.json` 的产品名、主窗标题与托盘提示均为 XD Resolve，应用标识沿用原值。`instance.rs` 优先查找新标题并回退旧标题，`lib.rs` 同步启动报错文案，`Cargo.toml` 和 `Cargo.lock` 的应用版本均为 0.1.4。本轮沿用已有 IPC 契约。 | `cargo check --locked`、`cargo test --locked`（52/52）及严格 Clippy 通过。改动留在本地，由反重力统一提交、打包并用 gh 发布，随后实测升级。 |
+| 2026-12-01 | Antigravity | 筹备 `v0.1.4` 发布：将已验证跑通 `check_for_updates` 的 `v0.1.3` 测试 EXE 备份至桌面（`XD-Resolve-v0.1.3.exe`，供发布后直接实测 `v0.1.3 → v0.1.4` 弹窗下载）；将 `package.json` 与 `src/config/release.ts` 对齐至 `0.1.4` 并新增精简 `v0.1.4` 更新日志（不提及更名）；更新 `PROJECT_STATUS.md` 交接 Codex 同步后端显示名与 `0.1.4` 版本号。未改动 `src-tauri/` 任何文件。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；暂未 `git commit`，待 Codex 完成后端收口后由反重力统一打包、提交并通过 `gh` 发布 `v0.1.4`。 |
+| 2026-12-01 | Antigravity | 接入后端 `check_for_updates` IPC：修改 `src/config/release.ts`，在 `isTauriRuntime()` 下优先调用 `invoke<UpdateCheckResult>("check_for_updates")`，非 Tauri 浏览器预览环境保留原有 `fetch` fallback；按要求保持本地版本 `0.1.3` 不变且未改动 `src-tauri/` 任何文件；重新编译本地测试 EXE 供用户直接实测。 | `npm.cmd run build` 与 `tauri build --no-bundle` 均通过，用户实机点击「检查更新」绕过 403 并成功返回 `v0.1.3` 状态。 |
+| 2026-12-01 | Codex | 在 `docs/SPEC.md` 定义无参命令 `check_for_updates`。`src-tauri/src/updates.rs` 实现 API 与网页降级并兼容现有 camelCase 返回类型；`src/lib.rs`、`build.rs`、`capabilities/default.json` 注册命令并授权主窗口，依赖见 `Cargo.toml` 和 `Cargo.lock`。 | `cargo check --locked`、`cargo test --locked`（52/52）通过，含本地 HTTP 403 → 302 → 标签页回归及附件、日志字段验证。下一棒由前端替换桌面直连请求并实机联调。 |

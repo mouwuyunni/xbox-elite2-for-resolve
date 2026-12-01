@@ -11,6 +11,7 @@ fn main() {
         "cancel_coord_pick",
         "set_telemetry_enabled",
         "restart_as_admin",
+        "check_for_updates",
     ]);
     tauri_build::try_build(
         tauri_build::Attributes::new()
