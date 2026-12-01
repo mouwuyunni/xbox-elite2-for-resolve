@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.1.1";
+export const APP_VERSION = "0.1.2";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -16,6 +16,16 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.1.2",
+    date: "2026-12-01",
+    items: [
+      { kind: "新增", text: "XInput 盲操微震反馈：切槽轻震（首槽双震）、切层提示与安全拦截提醒，支持强度与分项开关" },
+      { kind: "新增", text: "双屏 HUD 自动跟随 Resolve 所在显示器，支持底部居中 / 顶部居中 / 仅标定显示" },
+      { kind: "优化", text: "虚拟光标按住左键时 64×64 光环实时缩圈高亮反馈" },
+      { kind: "修复", text: "含延时（wait）的混合宏严格按步骤顺序执行，失焦立即取消剩余步骤" },
+    ],
+  },
   {
     version: "v0.1.1",
     date: "2026-12-01",
