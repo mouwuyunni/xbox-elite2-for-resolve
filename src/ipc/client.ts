@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { mockBackend } from "./mock";
@@ -44,6 +44,25 @@ export const INITIAL_RUNTIME_STATE: RuntimeState = {
   cursorLockOwner: "none",
 };
 
+// Serialized telemetry toggle queue prevents out-of-order IPC calls during rapid hide/restore or tab switching.
+let telemetryChain: Promise<void> = Promise.resolve();
+let lastCommittedTelemetry: boolean | null = null;
+
+function enqueueTelemetryToggle(enabled: boolean): Promise<void> {
+  telemetryChain = telemetryChain
+    .catch(() => {})
+    .then(async () => {
+      if (lastCommittedTelemetry === enabled) return;
+      if (isMockMode()) {
+        await mockBackend.setTelemetryEnabled(enabled);
+      } else {
+        await invoke<void>("set_telemetry_enabled", { enabled });
+      }
+      lastCommittedTelemetry = enabled;
+    });
+  return telemetryChain;
+}
+
 export const ipc = {
   async getRuntimeState(): Promise<RuntimeState> {
     if (isMockMode()) return mockBackend.getRuntimeState();
@@ -81,8 +100,7 @@ export const ipc = {
   },
 
   async setTelemetryEnabled(enabled: boolean): Promise<void> {
-    if (isMockMode()) return mockBackend.setTelemetryEnabled(enabled);
-    return invoke<void>("set_telemetry_enabled", { enabled });
+    return enqueueTelemetryToggle(enabled);
   },
 
   async restartAsAdmin(): Promise<void> {
@@ -161,7 +179,7 @@ export function useProfile(): {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const reload = async () => {
+  const reload = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -172,21 +190,21 @@ export function useProfile(): {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void reload();
-  }, []);
+  }, [reload]);
 
-  const save = async (next: AppProfile) => {
+  const save = useCallback(async (next: AppProfile) => {
     await ipc.saveProfile(next);
     setProfile(next);
-  };
+  }, []);
 
-  const resetDefault = async () => {
+  const resetDefault = useCallback(async () => {
     const next = await ipc.resetDefaultProfile();
     setProfile(next);
-  };
+  }, []);
 
   return { profile, loading, error, reload, save, resetDefault };
 }
@@ -225,18 +243,46 @@ export function useWatchdogAlert(autoClearMs = 4500): {
     };
   }, [autoClearMs]);
 
-  return {
-    alert,
-    dismiss: () => setAlert(null),
-  };
+  const dismiss = useCallback(() => setAlert(null), []);
+
+  return { alert, dismiss };
 }
 
-export function useTelemetry(enabled: boolean): TelemetryFrame | null {
-  const [frame, setFrame] = useState<TelemetryFrame | null>(null);
+function useDocumentVisible(): boolean {
+  const [visible, setVisible] = useState<boolean>(() =>
+    typeof document === "undefined" ? true : document.visibilityState === "visible"
+  );
 
   useEffect(() => {
-    if (!enabled) {
+    const sync = () => {
+      setVisible(document.visibilityState === "visible");
+    };
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("pageshow", sync);
+    window.addEventListener("pagehide", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("pageshow", sync);
+      window.removeEventListener("pagehide", sync);
+    };
+  }, []);
+
+  return visible;
+}
+
+/**
+ * Enables backend 30Hz telemetry ONLY when `enabled === true` AND the window is actually visible
+ * (hiding the main window to tray automatically suspends the stream, restoring re-enables it).
+ */
+export function useTelemetry(enabled: boolean): TelemetryFrame | null {
+  const [frame, setFrame] = useState<TelemetryFrame | null>(null);
+  const visible = useDocumentVisible();
+  const shouldStream = enabled && visible;
+
+  useEffect(() => {
+    if (!shouldStream) {
       setFrame(null);
+      void ipc.setTelemetryEnabled(false).catch(() => {});
       return;
     }
 
@@ -264,13 +310,19 @@ export function useTelemetry(enabled: boolean): TelemetryFrame | null {
       unlisten?.();
       void ipc.setTelemetryEnabled(false).catch(() => {});
     };
-  }, [enabled]);
+  }, [shouldStream]);
 
   return frame;
 }
 
+/**
+ * Subscribes to `coord_picked` EXACTLY ONCE for the component lifetime via callback ref,
+ * avoiding re-subscription gaps that could drop one-shot coordinate pick events.
+ */
 export function useCoordPicked(onPick?: (result: CoordPickResult) => void): CoordPickResult | null {
   const [lastPick, setLastPick] = useState<CoordPickResult | null>(null);
+  const onPickRef = useRef(onPick);
+  onPickRef.current = onPick;
 
   useEffect(() => {
     let active = true;
@@ -280,7 +332,7 @@ export function useCoordPicked(onPick?: (result: CoordPickResult) => void): Coor
       .subscribe("coord_picked", (result) => {
         if (!active) return;
         setLastPick(result);
-        onPick?.(result);
+        onPickRef.current?.(result);
       })
       .then((fn) => {
         if (active) unlisten = fn;
@@ -291,7 +343,7 @@ export function useCoordPicked(onPick?: (result: CoordPickResult) => void): Coor
       active = false;
       unlisten?.();
     };
-  }, [onPick]);
+  }, []);
 
   return lastPick;
 }

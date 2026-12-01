@@ -236,31 +236,24 @@ export function TuningView({
             </p>
           </div>
 
-          <div
-            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-            className="flex flex-wrap items-center gap-1 rounded-full p-1"
-          >
+          <div className="flex flex-wrap items-center gap-1">
             {CURVE_TABS.map((tab) => {
               const active = tab.key === selectedKey;
               return (
                 <button
                   key={tab.key}
                   type="button"
+                  data-active={active ? "true" : "false"}
                   onClick={() => setSelectedKey(tab.key)}
                   style={{
+                    backgroundColor: active
+                      ? "var(--m3-primary)"
+                      : "var(--m3-surface-recessed)",
                     color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
                   }}
-                  className="relative rounded-full px-3 py-1 text-[11.5px] font-semibold transition-colors"
+                  className="m3-seg-btn px-3.5 py-1.5 text-[11.5px] font-semibold"
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="curve-tab-pill"
-                      transition={SPRING_SNAPPY}
-                      style={{ backgroundColor: "var(--m3-primary)" }}
-                      className="absolute inset-0 rounded-full"
-                    />
-                  )}
-                  <span className="relative z-10">{tab.label}</span>
+                  {tab.label}
                 </button>
               );
             })}

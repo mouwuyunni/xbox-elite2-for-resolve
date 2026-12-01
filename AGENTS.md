@@ -38,16 +38,22 @@
 
 ## 3. 前端视觉与交互规范（反重力专属）
 
-所有前端界面（主配置台、HUD、光标光环）默认严格遵循 **Material 3 Expressive 深色无边框风格**：
+主配置台默认遵循 **Material 3 Expressive 浅色 / 深色双主题无边框风格**（默认浅色，顶部导航栏支持切换并本地持久化）；透明浮窗 `hud` 与 `cursor-halo` 始终保持深色半透明玻璃态以贴合达芬奇暗场视口：
 
-* **布局架构**：主配置台采用 **可折叠 Navigation Rail / Drawer** + **Bento Grid** 卡片布局。
-* **深色嵌套层级（无边框色阶对比，禁止使用生硬的 1px 高对比度边框）**：
+* **布局架构**：主配置台采用 **可折叠 Navigation Rail / Drawer（含 Expressive 快捷操作 FAB 与底部更新卡片）** + **Bento Grid** 卡片布局。
+* **浅色 Tonal 层级（默认，无边框色阶对比，禁止生硬 1px 高对比度框线）**：
+  * 基础画布（Surface）：`#F0F4FB`
+  * 侧边导航轨（Surface Container Low）：`#E5EDF9`
+  * 容器卡片（Surface Container Lowest / Bento Card）：`#FFFFFF`
+  * 内凹槽 / 悬浮态表面（Surface Container / High）：`#EBF1FA` / `#DFE9F7`
+  * 核心主操作色与容器色（Primary / Secondary Container / Tertiary Container）：`#2563EB` / `#CFE0FC` / `#E9E1FF`
+* **深色 Tonal 层级（切换深色主题时生效）**：
   * 基础画布（Canvas Base）：`#121316`
   * 侧边导航轨 / 内凹区（Rail / Recessed）：`#16171A`
   * 容器卡片（Container / Bento Card）：`#1E1F22`
   * 悬浮态 / 激活态表面（Elevated / Active）：`#282A2E`
   * 核心主操作色（Primary Action / Accent）：`#3B82F6`
-* **动效语言**：使用 Framer Motion 弹簧物理缓动（Spring Physics Easing）表现模式切换、HUD 淡入淡出、虚拟光环按下缩放及 Bento 卡片交互，避免机械线性过渡。
+* **动效语言**：使用 Framer Motion 空间弹簧物理缓动（Spatial Spring Physics Easing）搭配 M3 Expressive 形态细节（按压圆角形变 Shape Morphing、连体分段按钮组 Connected Button Group、带停靠点间隙进度条），避免机械线性过渡。
 * **多窗口性能红线**：
   * `hud` 与 `cursor-halo` 必须保持透明、无边框、置顶且开启鼠标穿透（`ignoreCursorEvents = true`）。
   * `cursor-halo` 必须是紧凑小窗口（默认 `64x64px`），**严禁创建覆盖全屏的透明覆盖层**，以免干扰达芬奇 GPU 视口渲染。

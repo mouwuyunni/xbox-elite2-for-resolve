@@ -1,0 +1,343 @@
+import type {
+  AppProfile,
+  HoldLayerConfig,
+  InternalCommand,
+  MacroStep,
+  RelativePoint,
+  StickCurveConfig,
+  TriggerConfig,
+} from "./types";
+
+const MAX_MACRO_STEPS = 32;
+const MAX_WAIT_MS = 5000;
+
+export const VALID_XINPUT_KEYS = new Set([
+  "LB",
+  "RB",
+  "LS",
+  "RS",
+  "LT",
+  "RT",
+  "A",
+  "B",
+  "X",
+  "Y",
+  "DPAD_UP",
+  "DPAD_DOWN",
+  "DPAD_LEFT",
+  "DPAD_RIGHT",
+  "VIEW",
+  "MENU",
+]);
+
+const VALID_INTERNAL_COMMANDS = new Set<InternalCommand>([
+  "toggle_cursor_mode",
+  "prev_left_slot",
+  "next_left_slot",
+  "prev_right_slot",
+  "next_right_slot",
+  "prev_slot_page",
+  "next_slot_page",
+  "reset_active_slot",
+  "toggle_suspend",
+  "open_main_window",
+  "mouse_left_hold",
+  "mouse_middle_click",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function validateRelativePoint(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `${path} 必须为坐标对象`;
+  const { relX, relY } = value as Partial<RelativePoint>;
+  if (!isFiniteNumber(relX) || relX < 0 || relX > 1) {
+    return `${path}.relX 必须在 0.0 ~ 1.0 之间`;
+  }
+  if (!isFiniteNumber(relY) || relY < 0 || relY > 1) {
+    return `${path}.relY 必须在 0.0 ~ 1.0 之间`;
+  }
+  return null;
+}
+
+function validateCurve(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `${path} 缺失或格式无效`;
+  const curve = value as Partial<StickCurveConfig>;
+  if (!isFiniteNumber(curve.deadzone) || curve.deadzone < 0 || curve.deadzone > 0.4) {
+    return `${path}.deadzone 必须在 0.0 ~ 0.4 之间`;
+  }
+  if (!isFiniteNumber(curve.exponent) || curve.exponent < 1 || curve.exponent > 4) {
+    return `${path}.exponent 必须在 1.0 ~ 4.0 之间`;
+  }
+  if (!isFiniteNumber(curve.maxSpeedPxPerSec) || curve.maxSpeedPxPerSec <= 0) {
+    return `${path}.maxSpeedPxPerSec 必须大于 0`;
+  }
+  if (!isFiniteNumber(curve.releaseDebounceMs) || curve.releaseDebounceMs < 0) {
+    return `${path}.releaseDebounceMs 不能为负数`;
+  }
+  if (!isFiniteNumber(curve.snapbackWindowMs) || curve.snapbackWindowMs < 0) {
+    return `${path}.snapbackWindowMs 不能为负数`;
+  }
+  if (!isFiniteNumber(curve.handshakeDelayMs) || curve.handshakeDelayMs < 0) {
+    return `${path}.handshakeDelayMs 不能为负数`;
+  }
+  return null;
+}
+
+function validateMacroSteps(steps: unknown, path: string): string | null {
+  if (!Array.isArray(steps)) return `${path} 必须为动作数组`;
+  if (steps.length > MAX_MACRO_STEPS) {
+    return `${path} 步数超过上限 (${MAX_MACRO_STEPS})`;
+  }
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i] as Partial<MacroStep>;
+    const stepPath = `${path}[${i}]`;
+    if (!isRecord(step) || typeof step.type !== "string") {
+      return `${stepPath} 缺少有效的 type 字段`;
+    }
+    switch (step.type) {
+      case "keyChord": {
+        const keys = (step as { keys?: unknown }).keys;
+        if (
+          !Array.isArray(keys) ||
+          keys.length === 0 ||
+          !keys.every((k) => typeof k === "string" && k.trim().length > 0)
+        ) {
+          return `${stepPath}.keys 必须为非空按键名数组`;
+        }
+        break;
+      }
+      case "wait": {
+        const ms = (step as { ms?: unknown }).ms;
+        if (!isFiniteNumber(ms) || ms < 0 || ms > MAX_WAIT_MS) {
+          return `${stepPath}.ms 必须在 0 ~ ${MAX_WAIT_MS}ms 之间`;
+        }
+        break;
+      }
+      case "clickPoint": {
+        const err = validateRelativePoint(
+          (step as { pos?: unknown }).pos,
+          `${stepPath}.pos`
+        );
+        if (err) return err;
+        const btn = (step as { button?: unknown }).button;
+        if (btn !== "left" && btn !== "middle") {
+          return `${stepPath}.button 必须为 "left" 或 "middle"`;
+        }
+        break;
+      }
+      case "scroll": {
+        const delta = (step as { delta?: unknown }).delta;
+        if (!isFiniteNumber(delta)) return `${stepPath}.delta 必须为有效数值`;
+        break;
+      }
+      case "internal": {
+        const cmd = (step as { command?: unknown }).command;
+        if (
+          typeof cmd !== "string" ||
+          !VALID_INTERNAL_COMMANDS.has(cmd as InternalCommand)
+        ) {
+          return `${stepPath}.command "${String(cmd)}" 不受支持`;
+        }
+        break;
+      }
+      default:
+        return `${stepPath}.type "${String(step.type)}" 不受支持`;
+    }
+  }
+  return null;
+}
+
+function validateHoldLayer(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `${path} 必须为按住层对象`;
+  const layer = value as Partial<HoldLayerConfig>;
+  if (layer.type !== "hold_layer") return `${path}.type 必须为 "hold_layer"`;
+  if (typeof layer.layerId !== "string" || layer.layerId.trim().length === 0) {
+    return `${path}.layerId 不能为空`;
+  }
+  if (typeof layer.layerLabel !== "string") {
+    return `${path}.layerLabel 必须为字符串`;
+  }
+  if (
+    layer.sensitivityScale !== undefined &&
+    (!isFiniteNumber(layer.sensitivityScale) || layer.sensitivityScale <= 0)
+  ) {
+    return `${path}.sensitivityScale 必须大于 0`;
+  }
+  if (layer.onEnter !== undefined) {
+    const err = validateMacroSteps(layer.onEnter, `${path}.onEnter`);
+    if (err) return err;
+  }
+  if (layer.onExit !== undefined) {
+    const err = validateMacroSteps(layer.onExit, `${path}.onExit`);
+    if (err) return err;
+  }
+  const overridesErr = validateBindings(layer.overrides, `${path}.overrides`);
+  if (overridesErr) return overridesErr;
+  if (layer.cursorOverrides !== undefined) {
+    const cursorErr = validateBindings(
+      layer.cursorOverrides,
+      `${path}.cursorOverrides`
+    );
+    if (cursorErr) return cursorErr;
+  }
+  return null;
+}
+
+function validateTrigger(value: unknown, path: string): string | null {
+  if (!isRecord(value) || typeof value.type !== "string") {
+    return `${path} 缺少有效的触发器 type`;
+  }
+  const trigger = value as TriggerConfig;
+  switch (trigger.type) {
+    case "instant":
+      return validateMacroSteps(trigger.action, `${path}.action`);
+    case "tap_hold": {
+      if (!isFiniteNumber(trigger.holdMs) || trigger.holdMs <= 0) {
+        return `${path}.holdMs 必须大于 0`;
+      }
+      const tapErr = validateMacroSteps(trigger.onTap, `${path}.onTap`);
+      if (tapErr) return tapErr;
+      const holdErr = validateMacroSteps(trigger.onHold, `${path}.onHold`);
+      if (holdErr) return holdErr;
+      if (trigger.onDoubleTap !== undefined) {
+        const dblErr = validateMacroSteps(
+          trigger.onDoubleTap,
+          `${path}.onDoubleTap`
+        );
+        if (dblErr) return dblErr;
+      }
+      if (trigger.onHoldLayer !== undefined) {
+        const layerErr = validateHoldLayer(
+          trigger.onHoldLayer,
+          `${path}.onHoldLayer`
+        );
+        if (layerErr) return layerErr;
+      }
+      return null;
+    }
+    case "momentary_toggle": {
+      const pressErr = validateMacroSteps(trigger.onPress, `${path}.onPress`);
+      if (pressErr) return pressErr;
+      return validateMacroSteps(trigger.onRelease, `${path}.onRelease`);
+    }
+    case "hold_layer":
+      return validateHoldLayer(trigger, path);
+    default:
+      return `${path}.type "${String((value as { type: unknown }).type)}" 不受支持`;
+  }
+}
+
+function validateBindings(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `${path} 必须为按键映射表`;
+  for (const [key, trigger] of Object.entries(value)) {
+    const normalized = key.trim().toUpperCase();
+    if (!VALID_XINPUT_KEYS.has(normalized)) {
+      return `${path}.${key} 不是标准 XInput 按键名`;
+    }
+    const err = validateTrigger(trigger, `${path}.${key}`);
+    if (err) return err;
+  }
+  return null;
+}
+
+/**
+ * Validates an AppProfile object strictly against docs/SPEC.md & Rust backend constraints.
+ * Returns null when valid, or a descriptive Chinese error string with the failing field path.
+ */
+export function validateAppProfile(input: unknown): string | null {
+  if (!isRecord(input)) return "配置根节点必须为 JSON 对象";
+  const profile = input as Partial<AppProfile>;
+
+  if (profile.version !== 1) return "version 必须为 1";
+  if (
+    typeof profile.activeLayoutId !== "string" ||
+    profile.activeLayoutId.trim().length === 0
+  ) {
+    return "activeLayoutId 不能为空";
+  }
+
+  for (const curveKey of [
+    "leftStickCurve",
+    "rightStickCurve",
+    "triggerCurve",
+    "cursorCurve",
+  ] as const) {
+    const err = validateCurve(profile[curveKey], curveKey);
+    if (err) return err;
+  }
+
+  if (!Array.isArray(profile.pages)) return "pages 必须为数组";
+  const pageIds = new Set<string>();
+  const slotIds = new Set<string>();
+  for (let p = 0; p < profile.pages.length; p++) {
+    const page = profile.pages[p];
+    const pagePath = `pages[${p}]`;
+    if (!isRecord(page)) return `${pagePath} 必须为对象`;
+    if (typeof page.id !== "string" || page.id.trim().length === 0) {
+      return `${pagePath}.id 不能为空`;
+    }
+    if (pageIds.has(page.id)) return `${pagePath}.id "${page.id}" 重复`;
+    pageIds.add(page.id);
+    if (typeof page.name !== "string") return `${pagePath}.name 必须为字符串`;
+    if (page.stickBinding !== "left" && page.stickBinding !== "right") {
+      return `${pagePath}.stickBinding 必须为 "left" 或 "right"`;
+    }
+    if (!Array.isArray(page.slots)) return `${pagePath}.slots 必须为数组`;
+
+    for (let s = 0; s < page.slots.length; s++) {
+      const slot = page.slots[s];
+      const slotPath = `${pagePath}.slots[${s}]`;
+      if (!isRecord(slot)) return `${slotPath} 必须为对象`;
+      if (typeof slot.id !== "string" || slot.id.trim().length === 0) {
+        return `${slotPath}.id 不能为空`;
+      }
+      if (slotIds.has(slot.id)) return `${slotPath}.id "${slot.id}" 重复`;
+      slotIds.add(slot.id);
+      if (slot.kind !== "drag_2d" && slot.kind !== "drag_1d") {
+        return `${slotPath}.kind 必须为 "drag_2d" 或 "drag_1d"`;
+      }
+      if (slot.button !== "left" && slot.button !== "middle") {
+        return `${slotPath}.button 必须为 "left" 或 "middle"`;
+      }
+      const posErr = validateRelativePoint(slot.pos, `${slotPath}.pos`);
+      if (posErr) return posErr;
+      for (const optField of [
+        "secondaryPos",
+        "resetPos",
+        "panelSwitchPos",
+      ] as const) {
+        if (slot[optField] !== undefined) {
+          const err = validateRelativePoint(
+            slot[optField],
+            `${slotPath}.${optField}`
+          );
+          if (err) return err;
+        }
+      }
+      if (
+        slot.sensitivityScale !== undefined &&
+        (!isFiniteNumber(slot.sensitivityScale) || slot.sensitivityScale <= 0)
+      ) {
+        return `${slotPath}.sensitivityScale 必须大于 0`;
+      }
+    }
+  }
+
+  const bindingsErr = validateBindings(profile.bindings, "bindings");
+  if (bindingsErr) return bindingsErr;
+  if (profile.cursorOverrides !== undefined) {
+    const cursorErr = validateBindings(
+      profile.cursorOverrides,
+      "cursorOverrides"
+    );
+    if (cursorErr) return cursorErr;
+  }
+
+  return null;
+}

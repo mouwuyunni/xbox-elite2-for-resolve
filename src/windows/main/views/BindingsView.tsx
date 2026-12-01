@@ -7,7 +7,7 @@ import type {
   MacroStep,
   TriggerConfig,
 } from "../../../ipc";
-import { BENTO_CARD_VARIANTS, SPRING_SNAPPY } from "../../../styles";
+import { BENTO_CARD_VARIANTS } from "../../../styles";
 import { IconSearch } from "../../../components/Icons";
 
 interface BindingsViewProps {
@@ -234,31 +234,24 @@ export function BindingsView({ profile }: BindingsViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-            className="flex flex-wrap items-center gap-1 rounded-full p-1"
-          >
+          <div className="flex flex-wrap items-center gap-1">
             {LAYER_TABS.map((tab) => {
               const active = tab.id === activeLayer;
               return (
                 <button
                   key={tab.id}
                   type="button"
+                  data-active={active ? "true" : "false"}
                   onClick={() => setActiveLayer(tab.id)}
                   style={{
+                    backgroundColor: active
+                      ? "var(--m3-primary)"
+                      : "var(--m3-surface-recessed)",
                     color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
                   }}
-                  className="relative rounded-full px-3.5 py-1 text-[11.5px] font-semibold transition-colors"
+                  className="m3-seg-btn px-3.5 py-1.5 text-[11.5px] font-semibold"
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="bindings-layer-pill"
-                      transition={SPRING_SNAPPY}
-                      style={{ backgroundColor: "var(--m3-primary)" }}
-                      className="absolute inset-0 rounded-full"
-                    />
-                  )}
-                  <span className="relative z-10">{tab.label}</span>
+                  {tab.label}
                 </button>
               );
             })}

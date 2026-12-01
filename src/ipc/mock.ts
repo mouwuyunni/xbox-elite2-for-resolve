@@ -1,4 +1,5 @@
 import { cloneProfile, createDefaultProfile } from "./defaultProfile";
+import { validateAppProfile } from "./validateProfile";
 import type {
   AppProfile,
   CoordPickResult,
@@ -330,6 +331,10 @@ class MockBackendEngine {
   }
 
   async saveProfile(profile: AppProfile): Promise<void> {
+    const error = validateAppProfile(profile);
+    if (error) {
+      throw new Error(error);
+    }
     this.profile = cloneProfile(profile);
     this.broadcast({ kind: "profile", profile: this.profile });
   }

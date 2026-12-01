@@ -128,11 +128,8 @@ export function CalibrationView({
             </div>
           </div>
 
-          {/* Page filter pills */}
-          <div
-            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-            className="flex flex-wrap items-center gap-1 rounded-full p-1"
-          >
+          {/* M3 Expressive Connected Button Group for page filtering */}
+          <div className="flex flex-wrap items-center gap-1">
             <FilterTab
               active={selectedPageId === "all"}
               label="全部页面"
@@ -535,21 +532,15 @@ function FilterTab({
   return (
     <button
       type="button"
+      data-active={active ? "true" : "false"}
       onClick={onClick}
       style={{
+        backgroundColor: active ? "var(--m3-primary)" : "var(--m3-surface-recessed)",
         color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
       }}
-      className="relative rounded-full px-3.5 py-1 text-[11.5px] font-semibold transition-colors"
+      className="m3-seg-btn px-3.5 py-1.5 text-[11.5px] font-semibold"
     >
-      {active && (
-        <motion.span
-          layoutId="calibration-page-filter-pill"
-          transition={SPRING_SNAPPY}
-          style={{ backgroundColor: "var(--m3-primary)" }}
-          className="absolute inset-0 rounded-full"
-        />
-      )}
-      <span className="relative z-10">{label}</span>
+      {label}
     </button>
   );
 }

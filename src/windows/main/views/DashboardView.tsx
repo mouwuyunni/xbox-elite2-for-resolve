@@ -74,7 +74,7 @@ export function DashboardView({
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="m3-bento col-span-12 flex flex-col justify-between gap-5 p-6 lg:col-span-7"
+        className="m3-bento-hero col-span-12 flex flex-col justify-between gap-5 p-6 lg:col-span-7"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -83,11 +83,15 @@ export function DashboardView({
                 backgroundColor: "var(--m3-primary-container)",
                 color: "var(--m3-on-primary-container)",
               }}
-              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold"
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold tracking-wide"
             >
+              <span
+                style={{ backgroundColor: "var(--m3-primary)" }}
+                className="h-1.5 w-1.5 rounded-full"
+              />
               实时运行态
             </span>
-            <h2 className="mt-2.5 text-[26px] font-bold tracking-tight">
+            <h2 className="mt-2.5 text-[28px] font-bold leading-tight tracking-[-0.03em]">
               {modeInfo.label}
             </h2>
             <p
@@ -201,7 +205,7 @@ export function DashboardView({
               <span className="font-mono">{profile?.activeLayoutId ?? "default"}</span>
             </div>
             <div className="mt-1.5 flex items-baseline gap-2.5">
-              <span className="text-[36px] font-bold leading-none tracking-tight">
+              <span className="text-[40px] font-bold leading-none tracking-[-0.04em] tabular-nums">
                 {calibratedCount}
                 <span
                   style={{ color: "var(--m3-text-subtle)" }}
@@ -212,10 +216,10 @@ export function DashboardView({
               </span>
               <span
                 style={{
-                  backgroundColor: "var(--m3-primary-container)",
-                  color: "var(--m3-on-primary-container)",
+                  backgroundColor: "var(--m3-tertiary-container)",
+                  color: "var(--m3-on-tertiary-container)",
                 }}
-                className="rounded-full px-2.5 py-0.5 font-mono text-[11.5px] font-semibold"
+                className="rounded-full px-2.5 py-0.5 font-mono text-[11.5px] font-bold"
               >
                 {calibrationPct}%
               </span>
@@ -259,23 +263,27 @@ export function DashboardView({
                     {done}/{total} · {page.stickBinding === "left" ? "左摇杆" : "右摇杆"}
                   </span>
                 </div>
-                {/* M3 Expressive Thick Linear Progress + End Stop Indicator */}
-                <div
-                  style={{ backgroundColor: "var(--m3-track)" }}
-                  className="relative mt-2.5 h-2.5 overflow-hidden rounded-full"
-                >
-                  <div
-                    style={{
-                      width: `${ratio}%`,
-                      backgroundColor: "var(--m3-primary)",
-                    }}
-                    className="h-full rounded-full transition-all duration-300"
-                  />
-                  {ratio < 100 && (
-                    <span
-                      style={{ backgroundColor: "var(--m3-primary)" }}
-                      className="absolute top-1/2 right-1 h-1.5 w-1.5 -translate-y-1/2 rounded-full opacity-65"
+                {/* Authentic M3 Expressive Gapped Linear Progress + Stop Indicator */}
+                <div className="mt-2.5 flex h-2.5 items-center gap-1">
+                  {ratio > 0 && (
+                    <div
+                      style={{
+                        width: `${ratio}%`,
+                        backgroundColor: "var(--m3-primary)",
+                      }}
+                      className="h-full shrink-0 rounded-full transition-all duration-300"
                     />
+                  )}
+                  {ratio < 100 && (
+                    <div
+                      style={{ backgroundColor: "var(--m3-track)" }}
+                      className="relative h-full min-w-[12px] flex-1 rounded-full"
+                    >
+                      <span
+                        style={{ backgroundColor: "var(--m3-primary)" }}
+                        className="absolute top-1/2 right-1 h-1.5 w-1.5 -translate-y-1/2 rounded-full opacity-75"
+                      />
+                    </div>
                   )}
                 </div>
               </button>
@@ -502,7 +510,7 @@ export function DashboardView({
                   backgroundColor: "var(--m3-surface-elevated)",
                   color: "var(--m3-text)",
                 }}
-                className="inline-flex items-center justify-center gap-1.5 rounded-l-full rounded-r-[8px] py-2.5 text-[12px] font-semibold transition-opacity hover:opacity-85 disabled:opacity-45"
+                className="m3-seg-btn inline-flex items-center justify-center gap-1.5 py-2.5 text-[12px] font-semibold hover:opacity-85 disabled:opacity-45"
               >
                 <IconDownload
                   style={{ color: "var(--m3-primary)" }}
@@ -518,7 +526,7 @@ export function DashboardView({
                   backgroundColor: "var(--m3-surface-elevated)",
                   color: "var(--m3-text)",
                 }}
-                className="inline-flex items-center justify-center gap-1.5 rounded-[8px] py-2.5 text-[12px] font-semibold transition-opacity hover:opacity-85 disabled:opacity-45"
+                className="m3-seg-btn inline-flex items-center justify-center gap-1.5 py-2.5 text-[12px] font-semibold hover:opacity-85 disabled:opacity-45"
               >
                 <IconUpload
                   style={{ color: "var(--m3-ok-text)" }}
@@ -534,7 +542,7 @@ export function DashboardView({
                   backgroundColor: "var(--m3-surface-elevated)",
                   color: "var(--m3-text-muted)",
                 }}
-                className="inline-flex items-center justify-center gap-1.5 rounded-l-[8px] rounded-r-full py-2.5 text-[12px] font-semibold transition-opacity hover:opacity-85 disabled:opacity-45"
+                className="m3-seg-btn inline-flex items-center justify-center gap-1.5 py-2.5 text-[12px] font-semibold hover:opacity-85 disabled:opacity-45"
               >
                 <IconRotateCcw className="h-3.5 w-3.5" />
                 <span>恢复默认</span>

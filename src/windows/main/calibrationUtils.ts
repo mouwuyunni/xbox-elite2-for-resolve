@@ -1,11 +1,18 @@
-import {
-  cloneProfile,
-  type AppProfile,
-  type CoordPickResult,
-  type RelativePoint,
-} from "../../ipc";
+import { cloneProfile } from "../../ipc/defaultProfile";
+import type {
+  AppProfile,
+  CoordPickResult,
+  RelativePoint,
+} from "../../ipc/types";
 
 export type CoordField = "pos" | "secondaryPos" | "resetPos" | "panelSwitchPos";
+
+const KNOWN_COORD_FIELDS = new Set<CoordField>([
+  "pos",
+  "secondaryPos",
+  "resetPos",
+  "panelSwitchPos",
+]);
 
 export interface PendingCoordPick {
   targetId: string;
@@ -45,25 +52,25 @@ export function encodePickTarget(slotId: string, field: CoordField): string {
   return `${slotId}::${field}`;
 }
 
-export function decodePickTarget(targetId: string): {
-  slotId: string;
-  field: CoordField;
-} {
-  const sep = targetId.indexOf("::");
+/**
+ * Decodes `<slotId>::<knownField>` from the trailing `::` so slot IDs containing `::`
+ * (e.g. `wheel::gain`) are preserved intact. Rejects unknown field suffixes (`null`),
+ * while preserving legacy delimiter-free `<slotId>` targets as main anchor `pos`.
+ */
+export function decodePickTarget(
+  targetId: string
+): { slotId: string; field: CoordField } | null {
+  const sep = targetId.lastIndexOf("::");
   if (sep === -1) {
-    return { slotId: targetId, field: "pos" };
+    const trimmed = targetId.trim();
+    return trimmed.length > 0 ? { slotId: trimmed, field: "pos" } : null;
   }
   const slotId = targetId.slice(0, sep);
-  const rawField = targetId.slice(sep + 2);
-  if (
-    rawField === "pos" ||
-    rawField === "secondaryPos" ||
-    rawField === "resetPos" ||
-    rawField === "panelSwitchPos"
-  ) {
-    return { slotId, field: rawField };
+  const rawField = targetId.slice(sep + 2) as CoordField;
+  if (slotId.trim().length === 0 || !KNOWN_COORD_FIELDS.has(rawField)) {
+    return null;
   }
-  return { slotId, field: "pos" };
+  return { slotId, field: rawField };
 }
 
 function clampUnit(value: number): number {
@@ -75,7 +82,9 @@ export function applyPickedCoordinate(
   profile: AppProfile,
   result: CoordPickResult
 ): { nextProfile: AppProfile; slotLabel: string; field: CoordField } | null {
-  const { slotId, field } = decodePickTarget(result.targetId);
+  const decoded = decodePickTarget(result.targetId);
+  if (!decoded) return null;
+  const { slotId, field } = decoded;
   const nextProfile = cloneProfile(profile);
   const point: RelativePoint = {
     relX: clampUnit(result.relX),

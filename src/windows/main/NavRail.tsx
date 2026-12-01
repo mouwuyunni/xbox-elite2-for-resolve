@@ -1,7 +1,7 @@
 import type { ComponentType, SVGProps } from "react";
 import { motion } from "framer-motion";
 import { APP_VERSION, type UpdateCheckResult } from "../../config/release";
-import { SPRING_EXPRESSIVE, SPRING_SNAPPY } from "../../styles";
+import { SPRING_EXPRESSIVE, SPRING_SNAPPY, SPRING_SPATIAL } from "../../styles";
 import {
   IconCrosshair,
   IconCurve,
@@ -51,10 +51,12 @@ export const NAV_ITEMS: NavItem[] = [
 interface NavRailProps {
   activeView: MainViewId;
   collapsed: boolean;
+  isCalibrating: boolean;
   checkingUpdate: boolean;
   updateResult: UpdateCheckResult | null;
   onSelect: (view: MainViewId) => void;
   onToggleCollapse: () => void;
+  onQuickCalibrate: () => void;
   onCheckUpdate: () => void;
   onOpenChangelog: () => void;
 }
@@ -62,10 +64,12 @@ interface NavRailProps {
 export function NavRail({
   activeView,
   collapsed,
+  isCalibrating,
   checkingUpdate,
   updateResult,
   onSelect,
   onToggleCollapse,
+  onQuickCalibrate,
   onCheckUpdate,
   onOpenChangelog,
 }: NavRailProps) {
@@ -74,12 +78,12 @@ export function NavRail({
   return (
     <motion.aside
       initial={false}
-      animate={{ width: collapsed ? 80 : 220 }}
+      animate={{ width: collapsed ? 84 : 228 }}
       transition={SPRING_EXPRESSIVE}
       style={{ backgroundColor: "var(--m3-surface-rail)" }}
       className="flex h-full shrink-0 flex-col justify-between px-3 py-3.5 transition-colors duration-200"
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3.5">
         {/* Top rail collapse toggle */}
         <div
           className={`flex items-center ${
@@ -89,14 +93,14 @@ export function NavRail({
           {!collapsed && (
             <span
               style={{ color: "var(--m3-text-subtle)" }}
-              className="text-[11px] font-semibold tracking-wider uppercase"
+              className="text-[11px] font-bold tracking-wider uppercase"
             >
               工作区导航
             </span>
           )}
           <motion.button
             type="button"
-            whileTap={{ scale: 0.92 }}
+            whileTap={{ scale: 0.9 }}
             transition={SPRING_SNAPPY}
             onClick={onToggleCollapse}
             title={collapsed ? "展开侧边导航" : "折叠侧边导航"}
@@ -110,15 +114,47 @@ export function NavRail({
           </motion.button>
         </div>
 
+        {/* M3 Expressive Extended FAB (Tertiary Container Squircle -> Pill morph) */}
+        <motion.button
+          type="button"
+          whileHover={{ scale: 1.02 }}
+          whileTap={{ scale: 0.95 }}
+          transition={SPRING_SPATIAL}
+          onClick={onQuickCalibrate}
+          title={isCalibrating ? "正在标定中" : "快速进入坐标标定"}
+          style={{
+            backgroundColor: isCalibrating
+              ? "var(--m3-primary)"
+              : "var(--m3-tertiary-container)",
+            color: isCalibrating
+              ? "var(--m3-on-primary)"
+              : "var(--m3-on-tertiary-container)",
+          }}
+          className={`m3-expressive-fab flex h-12 items-center shadow-[0_4px_14px_rgba(109,74,255,0.12)] ${
+            collapsed ? "mx-auto w-12 justify-center" : "w-full gap-2.5 px-4"
+          }`}
+        >
+          <IconCrosshair
+            className={`h-5 w-5 shrink-0 ${isCalibrating ? "animate-pulse" : ""}`}
+          />
+          {!collapsed && (
+            <span className="truncate text-[13px] font-bold tracking-tight">
+              {isCalibrating ? "坐标拾取中..." : "快速标定"}
+            </span>
+          )}
+        </motion.button>
+
         {/* M3 Expressive Navigation Items (Secondary Container pill indicator) */}
         <nav className="flex flex-col gap-1.5" aria-label="主功能导航">
           {NAV_ITEMS.map((item) => {
             const active = item.id === activeView;
             const Icon = item.Icon;
             return (
-              <button
+              <motion.button
                 key={item.id}
                 type="button"
+                whileTap={{ scale: 0.97 }}
+                transition={SPRING_SNAPPY}
                 onClick={() => onSelect(item.id)}
                 title={collapsed ? `${item.label} (${item.subtitle})` : undefined}
                 style={{
@@ -133,7 +169,7 @@ export function NavRail({
                 {active && (
                   <motion.div
                     layoutId="nav-rail-active-pill"
-                    transition={SPRING_EXPRESSIVE}
+                    transition={SPRING_SPATIAL}
                     style={{ backgroundColor: "var(--m3-secondary-container)" }}
                     className="absolute inset-0 rounded-full"
                   />
@@ -145,7 +181,7 @@ export function NavRail({
                   <div className="relative z-10 flex min-w-0 flex-col text-left">
                     <span
                       className={`truncate text-[13.5px] leading-tight ${
-                        active ? "font-semibold" : "font-medium"
+                        active ? "font-bold" : "font-medium"
                       }`}
                     >
                       {item.label}
@@ -163,20 +199,20 @@ export function NavRail({
                     </span>
                   </div>
                 )}
-              </button>
+              </motion.button>
             );
           })}
         </nav>
       </div>
 
-      {/* Bottom Version / Check Update / Changelog Card (Screenshot 2 location) */}
+      {/* Bottom Version / Check Update / Changelog Card */}
       <div
         style={{
           backgroundColor: "var(--m3-surface-card)",
           boxShadow: "var(--m3-card-shadow)",
         }}
-        className={`rounded-[22px] transition-colors ${
-          collapsed ? "flex flex-col items-center gap-2 p-2" : "p-3"
+        className={`rounded-[24px] transition-colors ${
+          collapsed ? "flex flex-col items-center gap-2 p-2" : "p-3.5"
         }`}
       >
         {collapsed ? (
@@ -221,7 +257,7 @@ export function NavRail({
               <div className="flex items-center gap-1.5">
                 <span
                   style={{ color: "var(--m3-text)" }}
-                  className="font-mono text-[12px] font-semibold"
+                  className="font-mono text-[12px] font-bold"
                 >
                   v{APP_VERSION}
                 </span>
@@ -265,7 +301,7 @@ export function NavRail({
                       color: "var(--m3-on-primary-container)",
                     }
               }
-              className="m3-morph-pill flex w-full items-center justify-center gap-1.5 py-2 text-[12px] font-semibold disabled:opacity-60"
+              className="m3-morph-pill flex w-full items-center justify-center gap-1.5 py-2 text-[12px] font-bold disabled:opacity-60"
             >
               <IconRefresh
                 className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`}

@@ -226,22 +226,30 @@ export function UpdateModal({
                         }}
                         className="m3-morph-pill inline-flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-semibold no-underline"
                       >
-                        <IconDownload className="h-3.5 w-3.5" />
-                        <span>下载新版 EXE</span>
+                        {result.hasExeAsset ? (
+                          <IconDownload className="h-3.5 w-3.5" />
+                        ) : (
+                          <IconExternalLink className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {result.hasExeAsset ? "下载新版 EXE" : "前往 Release 页面"}
+                        </span>
                       </a>
-                      <a
-                        href={result.releaseUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{
-                          backgroundColor: "var(--m3-surface-elevated)",
-                          color: "var(--m3-text)",
-                        }}
-                        className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-medium no-underline"
-                      >
-                        <IconExternalLink className="h-3.5 w-3.5" />
-                        <span>查看 Release</span>
-                      </a>
+                      {result.hasExeAsset && (
+                        <a
+                          href={result.releaseUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            backgroundColor: "var(--m3-surface-elevated)",
+                            color: "var(--m3-text)",
+                          }}
+                          className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-medium no-underline"
+                        >
+                          <IconExternalLink className="h-3.5 w-3.5" />
+                          <span>查看 Release</span>
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => onCopyUrl(result.downloadUrl)}
