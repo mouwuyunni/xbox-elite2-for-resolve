@@ -12,24 +12,33 @@ interface CursorHaloGraphicProps {
  * Outer ring stays within 52x52px so spring overshoot never clips inside 64x64.
  */
 export function CursorHaloGraphic({ state }: CursorHaloGraphicProps) {
-  const isEngaged = state.cursorLockOwner !== "none";
+  const isPressed = Boolean(state.isVirtualMouseDown);
+  const isEngaged = isPressed || state.cursorLockOwner !== "none";
   const isPrecision = Boolean(state.activeLayerLabel);
   const isWarn = state.uipiMismatch || state.mode === "suspended";
 
-  const strokeColor = isWarn ? "#FBBF24" : isPrecision ? "#38BDF8" : "#3B82F6";
+  const strokeColor = isWarn
+    ? "#FBBF24"
+    : isPressed
+      ? "#60A5FA"
+      : isPrecision
+        ? "#38BDF8"
+        : "#3B82F6";
   const glowColor = isWarn
     ? "rgba(251, 191, 36, 0.24)"
-    : isPrecision
-      ? "rgba(56, 189, 248, 0.28)"
-      : "rgba(59, 130, 246, 0.30)";
+    : isPressed
+      ? "rgba(96, 165, 250, 0.42)"
+      : isPrecision
+        ? "rgba(56, 189, 248, 0.28)"
+        : "rgba(59, 130, 246, 0.30)";
 
   return (
     <div className="pointer-events-none relative flex h-[64px] w-[64px] items-center justify-center overflow-hidden bg-transparent">
       {/* Ambient soft radial aura */}
       <motion.div
         animate={{
-          scale: isEngaged ? 0.84 : [0.95, 1.05, 0.95],
-          opacity: isEngaged ? 0.9 : [0.55, 0.8, 0.55],
+          scale: isPressed ? 0.76 : isEngaged ? 0.84 : [0.95, 1.05, 0.95],
+          opacity: isPressed ? 1 : isEngaged ? 0.9 : [0.55, 0.8, 0.55],
         }}
         transition={
           isEngaged
@@ -49,7 +58,7 @@ export function CursorHaloGraphic({ state }: CursorHaloGraphicProps) {
         viewBox="0 0 52 52"
         fill="none"
         animate={{
-          scale: isEngaged ? 0.85 : isPrecision ? 0.92 : 1,
+          scale: isPressed ? 0.78 : isEngaged ? 0.85 : isPrecision ? 0.92 : 1,
           rotate: isPrecision ? 45 : 0,
         }}
         transition={SPRING_HALO}
@@ -61,8 +70,8 @@ export function CursorHaloGraphic({ state }: CursorHaloGraphicProps) {
           cy="26"
           r="18"
           stroke={strokeColor}
-          strokeOpacity={isEngaged ? 0.95 : 0.78}
-          strokeWidth={isEngaged ? 2.2 : 1.75}
+          strokeOpacity={isPressed ? 1 : isEngaged ? 0.95 : 0.78}
+          strokeWidth={isPressed ? 2.5 : isEngaged ? 2.2 : 1.75}
         />
 
         {/* Secondary precision dashed ring when hold layer active */}
@@ -89,7 +98,7 @@ export function CursorHaloGraphic({ state }: CursorHaloGraphicProps) {
       {/* Center targeting micro-dot */}
       <motion.div
         animate={{
-          scale: isEngaged ? 1.25 : 1,
+          scale: isPressed ? 1.4 : isEngaged ? 1.25 : 1,
           backgroundColor: isWarn ? "#FDE68A" : "#F2F4F8",
         }}
         transition={SPRING_HALO}

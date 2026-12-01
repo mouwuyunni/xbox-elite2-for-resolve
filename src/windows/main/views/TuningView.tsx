@@ -2,8 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
   cloneProfile,
+  resolveHaptics,
+  resolveHudPosition,
   useTelemetry,
   type AppProfile,
+  type HapticsConfig,
+  type HudPosition,
   type StickCurveConfig,
 } from "../../../ipc";
 import { BENTO_CARD_VARIANTS, SPRING_SNAPPY } from "../../../styles";
@@ -108,6 +112,22 @@ function curvesEqual(a: StickCurveConfig, b: StickCurveConfig): boolean {
   );
 }
 
+function hapticsEqual(a: HapticsConfig, b: HapticsConfig): boolean {
+  return (
+    a.enabled === b.enabled &&
+    Math.abs(a.intensity - b.intensity) < 1e-6 &&
+    a.onSlotSwitch === b.onSlotSwitch &&
+    a.onLayerSwitch === b.onLayerSwitch &&
+    a.onSafetyAlert === b.onSafetyAlert
+  );
+}
+
+const HUD_POSITION_OPTIONS: Array<{ id: HudPosition; label: string; desc: string }> = [
+  { id: "bottom", label: "底部居中", desc: "贴合 Resolve 显示器底部居中" },
+  { id: "top", label: "顶部居中", desc: "贴合 Resolve 显示器顶部居中" },
+  { id: "hidden", label: "仅标定时显示", desc: "日常调色隐藏 HUD，标定自动弹出" },
+];
+
 export function TuningView({
   profile,
   saving,
@@ -126,6 +146,8 @@ export function TuningView({
   }, [profile]);
 
   const curve: StickCurveConfig | null = draft ? draft[selectedKey] : null;
+  const haptics = useMemo(() => resolveHaptics(draft), [draft]);
+  const hudPosition = useMemo(() => resolveHudPosition(draft), [draft]);
   const activeTab = CURVE_TABS.find((t) => t.key === selectedKey) ?? CURVE_TABS[0];
 
   const isDirty = useMemo(() => {
@@ -134,7 +156,9 @@ export function TuningView({
       !curvesEqual(profile.leftStickCurve, draft.leftStickCurve) ||
       !curvesEqual(profile.rightStickCurve, draft.rightStickCurve) ||
       !curvesEqual(profile.triggerCurve, draft.triggerCurve) ||
-      !curvesEqual(profile.cursorCurve, draft.cursorCurve)
+      !curvesEqual(profile.cursorCurve, draft.cursorCurve) ||
+      !hapticsEqual(resolveHaptics(profile), resolveHaptics(draft)) ||
+      resolveHudPosition(profile) !== resolveHudPosition(draft)
     );
   }, [profile, draft]);
 
@@ -183,9 +207,32 @@ export function TuningView({
     });
   };
 
+  const updateHaptics = (patch: Partial<HapticsConfig>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        haptics: {
+          ...resolveHaptics(prev),
+          ...patch,
+        },
+      };
+    });
+  };
+
+  const updateHudPosition = (next: HudPosition) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        hudPosition: next,
+      };
+    });
+  };
+
   const handleSave = async () => {
     if (!draft) return;
-    await onSaveProfile(draft, "手感曲线已保存并热更新至引擎");
+    await onSaveProfile(draft, "手感曲线与交互偏好已保存并热更新");
   };
 
   const handleRevert = () => {
@@ -629,7 +676,208 @@ export function TuningView({
           />
         </div>
       </motion.section>
+
+      {/* Bottom full-width Bento card: XInput Haptics & Multi-Monitor HUD Dock */}
+      <motion.section
+        custom={2}
+        variants={BENTO_CARD_VARIANTS}
+        initial="initial"
+        animate="animate"
+        className="m3-bento col-span-12 grid grid-cols-12 gap-5 p-6"
+      >
+        {/* Left: XInput Blind-Control Haptics */}
+        <div className="col-span-12 flex flex-col gap-3.5 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-[15.5px] font-bold">XInput 盲操微震反馈</h3>
+                <span
+                  style={{
+                    backgroundColor: haptics.enabled
+                      ? "var(--m3-tertiary-container)"
+                      : "var(--m3-surface-recessed)",
+                    color: haptics.enabled
+                      ? "var(--m3-on-tertiary-container)"
+                      : "var(--m3-text-subtle)",
+                  }}
+                  className="rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
+                >
+                  {haptics.enabled ? `强度 ${Math.round(haptics.intensity * 100)}%` : "已关闭"}
+                </span>
+              </div>
+              <p
+                style={{ color: "var(--m3-text-subtle)" }}
+                className="mt-0.5 text-[11.5px]"
+              >
+                通过精英二代手柄马达提供轻脆盲操反馈，切色轮、切层与安全拦截无需低头看屏
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => updateHaptics({ enabled: !haptics.enabled })}
+              style={
+                haptics.enabled
+                  ? {
+                      backgroundColor: "var(--m3-primary)",
+                      color: "var(--m3-on-primary)",
+                    }
+                  : {
+                      backgroundColor: "var(--m3-surface-elevated)",
+                      color: "var(--m3-text-muted)",
+                    }
+              }
+              className="m3-morph-pill px-4 py-1.5 text-[12px] font-semibold"
+            >
+              {haptics.enabled ? "已开启" : "已关闭"}
+            </button>
+          </div>
+
+          <div
+            className={`flex flex-col gap-3 transition-opacity ${
+              haptics.enabled ? "opacity-100" : "pointer-events-none opacity-45"
+            }`}
+          >
+            <CurveSlider
+              label="震动反馈强度"
+              hint="建议 25% ~ 45%，兼顾轻脆手感与长时间调色舒适度"
+              value={haptics.intensity}
+              min={0}
+              max={1}
+              step={0.05}
+              display={`${Math.round(haptics.intensity * 100)}%`}
+              onChange={(v) => updateHaptics({ intensity: Number(v.toFixed(2)) })}
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <HapticToggleChip
+                active={haptics.onSlotSwitch}
+                label="切色轮 / 槽位微震"
+                hint="回到首槽位双脉冲"
+                onClick={() =>
+                  updateHaptics({ onSlotSwitch: !haptics.onSlotSwitch })
+                }
+              />
+              <HapticToggleChip
+                active={haptics.onLayerSwitch}
+                label="按住层 / 光标切换"
+                hint="LS 精调与模式切换"
+                onClick={() =>
+                  updateHaptics({ onLayerSwitch: !haptics.onLayerSwitch })
+                }
+              />
+              <HapticToggleChip
+                active={haptics.onSafetyAlert}
+                label="安全与未标定提醒"
+                hint="看门狗 / UIPI / 未标定拦截"
+                onClick={() =>
+                  updateHaptics({ onSafetyAlert: !haptics.onSafetyAlert })
+                }
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Multi-Monitor HUD Dock Position */}
+        <div className="col-span-12 flex flex-col justify-between gap-3.5 lg:col-span-5">
+          <div>
+            <h3 className="text-[15.5px] font-bold">HUD 停靠位置（多屏自动跟随）</h3>
+            <p
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="mt-0.5 text-[11.5px]"
+            >
+              自动跟随 Resolve 所在显示器工作区居中停靠，标定模式始终强制显示
+            </p>
+          </div>
+
+          {/* Mini Monitor Preview */}
+          <div className="relative flex h-[86px] w-full items-center justify-center rounded-[20px] bg-[#15171C] px-4">
+            <span className="text-[10.5px] font-medium text-[#6F7684]">
+              DaVinci Resolve 显示器视口
+            </span>
+            {hudPosition !== "hidden" ? (
+              <motion.div
+                layout
+                transition={SPRING_SNAPPY}
+                className={`absolute left-1/2 flex h-5 w-[132px] -translate-x-1/2 items-center justify-center rounded-full bg-[#2563EB]/90 text-[9.5px] font-semibold text-white shadow-[0_4px_14px_rgba(37,99,235,0.45)] ${
+                  hudPosition === "top" ? "top-2.5" : "bottom-2.5"
+                }`}
+              >
+                HUD 悬浮胶囊
+              </motion.div>
+            ) : (
+              <span className="absolute bottom-2.5 rounded-full bg-[#282A2E] px-2.5 py-0.5 text-[9.5px] text-[#A1A7B3]">
+                日常隐藏 · 标定时自动弹出
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-1">
+            {HUD_POSITION_OPTIONS.map((opt) => {
+              const active = hudPosition === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-active={active ? "true" : "false"}
+                  title={opt.desc}
+                  onClick={() => updateHudPosition(opt.id)}
+                  style={{
+                    backgroundColor: active
+                      ? "var(--m3-primary)"
+                      : "var(--m3-surface-recessed)",
+                    color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
+                  }}
+                  className="m3-seg-btn py-2 text-[11.5px] font-semibold"
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </motion.section>
     </div>
+  );
+}
+
+function HapticToggleChip({
+  active,
+  label,
+  hint,
+  onClick,
+}: {
+  active: boolean;
+  label: string;
+  hint: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      title={hint}
+      onClick={onClick}
+      style={
+        active
+          ? {
+              backgroundColor: "var(--m3-secondary-container)",
+              color: "var(--m3-on-secondary-container)",
+            }
+          : {
+              backgroundColor: "var(--m3-surface-recessed)",
+              color: "var(--m3-text-subtle)",
+            }
+      }
+      className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold"
+    >
+      <span
+        style={{
+          backgroundColor: active ? "var(--m3-primary)" : "var(--m3-text-subtle)",
+        }}
+        className="h-1.5 w-1.5 rounded-full"
+      />
+      <span>{label}</span>
+    </button>
   );
 }
 

@@ -46,6 +46,7 @@ function createScenarioState(scenario: MockScenarioId): RuntimeState {
     activeLayerLabel: null,
     activeHints: [],
     cursorLockOwner: "none",
+    isVirtualMouseDown: false,
   };
 
   switch (scenario) {
@@ -231,6 +232,13 @@ class MockBackendEngine {
 
   setCursorLockOwner(owner: CursorLockOwner) {
     this.commitState({ ...this.state, cursorLockOwner: owner });
+  }
+
+  toggleVirtualMouseDown() {
+    this.commitState({
+      ...this.state,
+      isVirtualMouseDown: !this.state.isVirtualMouseDown,
+    });
   }
 
   toggleResolveFocus() {

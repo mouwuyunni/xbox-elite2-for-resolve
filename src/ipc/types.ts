@@ -90,6 +90,16 @@ export interface StickCurveConfig {
   handshakeDelayMs: number;
 }
 
+export type HudPosition = "bottom" | "top" | "hidden";
+
+export interface HapticsConfig {
+  enabled: boolean;
+  intensity: number;
+  onSlotSwitch: boolean;
+  onLayerSwitch: boolean;
+  onSafetyAlert: boolean;
+}
+
 export interface AppProfile {
   version: number;
   activeLayoutId: string;
@@ -100,6 +110,8 @@ export interface AppProfile {
   pages: SlotPage[];
   bindings: Record<string, TriggerConfig>;
   cursorOverrides?: Record<string, TriggerConfig>;
+  haptics?: HapticsConfig;
+  hudPosition?: HudPosition;
 }
 
 export type RuntimeMode =
@@ -128,6 +140,7 @@ export interface RuntimeState {
   activeLayerLabel: string | null;
   activeHints: ActiveHint[];
   cursorLockOwner: CursorLockOwner;
+  isVirtualMouseDown?: boolean;
 }
 
 export interface TelemetryFrame {

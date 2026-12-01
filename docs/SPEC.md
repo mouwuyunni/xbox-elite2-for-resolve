@@ -153,6 +153,16 @@ export interface StickCurveConfig {
   handshakeDelayMs: number;   // SetCursorPos 后等待按下延迟，默认 12ms
 }
 
+export type HudPosition = "bottom" | "top" | "hidden";
+
+export interface HapticsConfig {
+  enabled: boolean;          // 默认 true
+  intensity: number;         // 0.0 ~ 1.0，默认 0.35（柔和盲操微震强度）
+  onSlotSwitch: boolean;     // 切色轮/槽位微震（回到首槽位双脉冲），默认 true
+  onLayerSwitch: boolean;    // 进出按住层或切换虚拟光标微震，默认 true
+  onSafetyAlert: boolean;    // 看门狗释放 / UIPI 拦截 / 未标定拦截提醒震动，默认 true
+}
+
 export interface AppProfile {
   version: number;
   activeLayoutId: string;
@@ -163,6 +173,8 @@ export interface AppProfile {
   pages: SlotPage[];
   bindings: Record<string, TriggerConfig>; // key 为标准 XInput 键名: "LB"|"RB"|"LS"|"RS"|"A"|"B"|"X"|"Y"|"DPAD_UP"|...
   cursorOverrides?: Record<string, TriggerConfig>; // 光标模式中，层内覆写优先，再查此表与 bindings
+  haptics?: HapticsConfig;       // 可选向后兼容字段，省略时按默认柔和盲操震动补齐
+  hudPosition?: HudPosition;     // 可选向后兼容字段，默认 "bottom"；"hidden" 时仅在标定模式强制显示
 }
 ```
 
@@ -229,6 +241,7 @@ export interface RuntimeState {
   activeLayerLabel: string | null; // 如 "精调 30%" | "全屏检视"
   activeHints: Array<{ key: string; label: string }>; // 供 HUD 在按住修饰层时动态展示提示
   cursorLockOwner: "none" | "left_stick" | "right_stick" | "trigger";
+  isVirtualMouseDown?: boolean;    // 虚拟光标模式下左键按住状态（默认 false），供 cursor-halo 呈现按压缩圈反馈
 }
 
 export interface TelemetryFrame {
@@ -253,6 +266,6 @@ export interface CoordPickResult {
 
 | Window Label | 尺寸与定位 | 窗口属性 | 显示时机 |
 | :--- | :--- | :--- | :--- |
-| `main` | `1080x720`（可缩放，居中） | 自定义深色无边框标题栏 | 点击系统托盘图标或手柄 `Menu` 键唤出，关闭时隐藏至托盘 |
-| `hud` | 紧凑胶囊条（约 `360x48px`，底部或顶部居中，可配置） | `transparent: true`、`decorations: false`、`alwaysOnTop: true`、`skipTaskbar: true`、**鼠标穿透** | 仅当 `Resolve.exe` 处于前台（或标定中）时淡入显示 |
+| `main` | `1080x720`（可缩放，居中） | 自定义无边框标题栏（浅/深色双主题） | 点击系统托盘图标或手柄 `Menu` 键唤出，关闭时隐藏至托盘 |
+| `hud` | 紧凑胶囊条（约 `360x48px`，按 `Resolve.exe` 所在显示器工作区自动居中停靠于底部或顶部，由 `hudPosition` 控制） | `transparent: true`、`decorations: false`、`alwaysOnTop: true`、`skipTaskbar: true`、**鼠标穿透** | `Resolve.exe` 处于前台且 `hudPosition !== "hidden"` 时显示；`mode === "calibrating"` 时无论停靠配置如何均强制显示 |
 | `cursor-halo` | `64x64px` 跟随光标中心 | `transparent: true`、`decorations: false`、`alwaysOnTop: true`、`skipTaskbar: true`、**鼠标穿透** | 仅在 `mode === "cursor"` 时由后端通过 `SetWindowPos` 贴合光标移动显示 |

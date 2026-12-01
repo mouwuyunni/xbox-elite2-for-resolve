@@ -339,5 +339,26 @@ export function validateAppProfile(input: unknown): string | null {
     if (cursorErr) return cursorErr;
   }
 
+  if (profile.haptics !== undefined) {
+    if (!isRecord(profile.haptics)) return "haptics 必须为对象";
+    const h = profile.haptics;
+    if (typeof h.enabled !== "boolean") return "haptics.enabled 必须为布尔值";
+    if (!isFiniteNumber(h.intensity) || h.intensity < 0 || h.intensity > 1) {
+      return "haptics.intensity 必须在 0.0 ~ 1.0 之间";
+    }
+    if (typeof h.onSlotSwitch !== "boolean") return "haptics.onSlotSwitch 必须为布尔值";
+    if (typeof h.onLayerSwitch !== "boolean") return "haptics.onLayerSwitch 必须为布尔值";
+    if (typeof h.onSafetyAlert !== "boolean") return "haptics.onSafetyAlert 必须为布尔值";
+  }
+
+  if (
+    profile.hudPosition !== undefined &&
+    profile.hudPosition !== "bottom" &&
+    profile.hudPosition !== "top" &&
+    profile.hudPosition !== "hidden"
+  ) {
+    return `hudPosition 必须为 "bottom" | "top" | "hidden"`;
+  }
+
   return null;
 }

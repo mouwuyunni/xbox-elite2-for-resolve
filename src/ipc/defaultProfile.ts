@@ -1,7 +1,9 @@
 import type {
   AnchorKind,
   AppProfile,
+  HapticsConfig,
   HoldLayerConfig,
+  HudPosition,
   InternalCommand,
   MacroStep,
   SlotPage,
@@ -11,6 +13,34 @@ import type {
 } from "./types";
 
 const DEFAULT_HOLD_MS = 220;
+
+export const DEFAULT_HUD_POSITION: HudPosition = "bottom";
+
+export function createDefaultHaptics(): HapticsConfig {
+  return {
+    enabled: true,
+    intensity: 0.35,
+    onSlotSwitch: true,
+    onLayerSwitch: true,
+    onSafetyAlert: true,
+  };
+}
+
+export function resolveHaptics(profile: AppProfile | null | undefined): HapticsConfig {
+  const defaults = createDefaultHaptics();
+  if (!profile?.haptics) return defaults;
+  return {
+    enabled: profile.haptics.enabled ?? defaults.enabled,
+    intensity: profile.haptics.intensity ?? defaults.intensity,
+    onSlotSwitch: profile.haptics.onSlotSwitch ?? defaults.onSlotSwitch,
+    onLayerSwitch: profile.haptics.onLayerSwitch ?? defaults.onLayerSwitch,
+    onSafetyAlert: profile.haptics.onSafetyAlert ?? defaults.onSafetyAlert,
+  };
+}
+
+export function resolveHudPosition(profile: AppProfile | null | undefined): HudPosition {
+  return profile?.hudPosition ?? DEFAULT_HUD_POSITION;
+}
 
 const defaultCurve = (): StickCurveConfig => ({
   deadzone: 0.12,
@@ -187,6 +217,8 @@ export function createDefaultProfile(): AppProfile {
     cursorOverrides: {
       A: inspectBinding([{ type: "internal", command: "mouse_left_hold" }]),
     },
+    haptics: createDefaultHaptics(),
+    hudPosition: DEFAULT_HUD_POSITION,
   };
 }
 

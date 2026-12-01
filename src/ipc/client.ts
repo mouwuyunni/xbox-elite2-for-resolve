@@ -42,6 +42,7 @@ export const INITIAL_RUNTIME_STATE: RuntimeState = {
   activeLayerLabel: null,
   activeHints: [],
   cursorLockOwner: "none",
+  isVirtualMouseDown: false,
 };
 
 // Serialized telemetry toggle queue prevents out-of-order IPC calls during rapid hide/restore or tab switching.

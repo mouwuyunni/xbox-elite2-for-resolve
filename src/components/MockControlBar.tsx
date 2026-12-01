@@ -166,6 +166,17 @@ export function MockControlBar({ windowLabel, state }: MockControlBarProps) {
               </button>
               <button
                 type="button"
+                onClick={() => mockBackend.toggleVirtualMouseDown()}
+                className={`rounded-full px-2.5 py-1 text-[10px] font-medium transition-colors ${
+                  state.isVirtualMouseDown
+                    ? "bg-[#3B82F6] text-white"
+                    : "bg-[#282A2E] text-[#F2F4F8] hover:bg-[#303338]"
+                }`}
+              >
+                光标左键: {state.isVirtualMouseDown ? "按住" : "松开"}
+              </button>
+              <button
+                type="button"
                 onClick={() =>
                   mockBackend.triggerAlert(
                     "physical_mouse",
