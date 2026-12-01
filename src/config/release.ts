@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.1.0";
+export const APP_VERSION = "0.1.1";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -16,6 +16,17 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.1.1",
+    date: "2026-12-01",
+    items: [
+      { kind: "优化", text: "Material 3 Expressive 界面升级：增强浅/深色层次、快捷标定 FAB、连体形变按钮与间隙进度条" },
+      { kind: "修复", text: "防双开单实例保护：托盘驻留时再次双击 EXE 直接唤起已有配置台，避免重复触发手柄动作" },
+      { kind: "修复", text: "鼠标点击/滚轮/拖拽新增窗口命中校验，避免双屏副屏误点或 Resolve 弹窗错位" },
+      { kind: "修复", text: "全屏检视中途被打断时准确恢复状态，并消除连续标定丢点与取消竞态" },
+      { kind: "优化", text: "主窗隐藏至托盘后自动停止 30Hz 遥测省资源，强化导入配置校验与更新检查" },
+    ],
+  },
   {
     version: "v0.1.0",
     date: "2026-11-30",
