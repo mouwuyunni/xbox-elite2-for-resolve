@@ -64,13 +64,24 @@ impl AnchorSlot {
         self.calibrated.unwrap_or(true)
     }
 
-    fn is_valid(&self) -> bool {
-        !self.id.trim().is_empty()
-            && self.pos.is_valid()
-            && self.secondary_pos.is_none_or(RelativePoint::is_valid)
-            && self.reset_pos.is_none_or(RelativePoint::is_valid)
-            && self.panel_switch_pos.is_none_or(RelativePoint::is_valid)
-            && valid_scale(self.sensitivity_scale)
+    fn validate(&self, path: &str) -> io::Result<()> {
+        if self.id.trim().is_empty() {
+            return Err(invalid(format!("{path}.id 不能为空")));
+        }
+        if !valid_scale(self.sensitivity_scale) {
+            return Err(invalid(format!("{path}.sensitivityScale 必须为正数")));
+        }
+        for (field, pos) in [
+            ("pos", Some(self.pos)),
+            ("secondaryPos", self.secondary_pos),
+            ("resetPos", self.reset_pos),
+            ("panelSwitchPos", self.panel_switch_pos),
+        ] {
+            if let Some(pos) = pos {
+                validate_point(pos, &format!("{path}.{field}"))?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -140,16 +151,6 @@ impl MacroStep {
                 command: InternalCommand::ToggleSuspend | InternalCommand::OpenMainWindow
             }
         )
-    }
-
-    fn is_valid(&self) -> bool {
-        match self {
-            Self::KeyChord { keys } => {
-                !keys.is_empty() && keys.iter().all(|key| !key.trim().is_empty())
-            }
-            Self::ClickPoint { pos, .. } => pos.is_valid(),
-            _ => true,
-        }
     }
 }
 
@@ -233,12 +234,9 @@ impl TriggerConfig {
         }
     }
 
-    fn is_valid(&self) -> bool {
-        fn valid_steps(steps: &[MacroStep]) -> bool {
-            steps.iter().all(MacroStep::is_valid)
-        }
+    fn validate(&self, path: &str) -> io::Result<()> {
         match self {
-            Self::Instant { action } => valid_steps(action),
+            Self::Instant { action } => validate_steps(action, &format!("{path}.action")),
             Self::TapHold {
                 hold_ms,
                 on_tap,
@@ -246,35 +244,88 @@ impl TriggerConfig {
                 on_double_tap,
                 on_hold_layer,
             } => {
-                *hold_ms > 0
-                    && valid_steps(on_tap)
-                    && valid_steps(on_hold)
-                    && on_double_tap.as_deref().is_none_or(valid_steps)
-                    && on_hold_layer
-                        .as_deref()
-                        .is_none_or(|HoldLayerTrigger::HoldLayer(layer)| layer.is_valid())
+                if *hold_ms == 0 {
+                    return Err(invalid(format!("{path}.holdMs 必须大于零")));
+                }
+                validate_steps(on_tap, &format!("{path}.onTap"))?;
+                validate_steps(on_hold, &format!("{path}.onHold"))?;
+                if let Some(steps) = on_double_tap {
+                    validate_steps(steps, &format!("{path}.onDoubleTap"))?;
+                }
+                if let Some(HoldLayerTrigger::HoldLayer(layer)) = on_hold_layer.as_deref() {
+                    layer.validate(&format!("{path}.onHoldLayer"))?;
+                }
+                Ok(())
             }
             Self::MomentaryToggle {
                 on_press,
                 on_release,
-            } => valid_steps(on_press) && valid_steps(on_release),
-            Self::HoldLayer(layer) => layer.is_valid(),
+            } => {
+                validate_steps(on_press, &format!("{path}.onPress"))?;
+                validate_steps(on_release, &format!("{path}.onRelease"))
+            }
+            Self::HoldLayer(layer) => layer.validate(path),
         }
     }
 }
 
+fn invalid(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn validate_point(point: RelativePoint, path: &str) -> io::Result<()> {
+    for (name, value) in [("relX", point.rel_x), ("relY", point.rel_y)] {
+        if !(0.0..=1.0).contains(&value) {
+            return Err(invalid(format!("{path}.{name} 坐标越界")));
+        }
+    }
+    Ok(())
+}
+
+fn validate_steps(steps: &[MacroStep], path: &str) -> io::Result<()> {
+    if steps.len() > 32 {
+        return Err(invalid(format!("{path} 超过 32 步")));
+    }
+    for (index, step) in steps.iter().enumerate() {
+        let field = format!("{path}[{index}]");
+        match step {
+            MacroStep::KeyChord { keys } => {
+                if keys.is_empty() {
+                    return Err(invalid(format!("{field}.keys 不能为空")));
+                }
+                for (n, key) in keys.iter().enumerate() {
+                    if !crate::output::win32::supports_key(key) {
+                        return Err(invalid(format!(
+                            "{field}.keys[{n}] 不支持扫描码键名 {key:?}"
+                        )));
+                    }
+                }
+            }
+            MacroStep::Wait { ms } if *ms > 5000 => {
+                return Err(invalid(format!("{field}.ms 超过 5000ms")))
+            }
+            MacroStep::ClickPoint { pos, .. } => validate_point(*pos, &format!("{field}.pos"))?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl HoldLayerConfig {
-    fn is_valid(&self) -> bool {
-        !self.layer_id.trim().is_empty()
-            && valid_scale(self.sensitivity_scale)
-            && self
-                .on_enter
-                .iter()
-                .chain(&self.on_exit)
-                .flatten()
-                .all(MacroStep::is_valid)
-            && valid_bindings(&self.overrides)
-            && valid_bindings(&self.cursor_overrides)
+    fn validate(&self, path: &str) -> io::Result<()> {
+        if self.layer_id.trim().is_empty() {
+            return Err(invalid(format!("{path}.layerId 不能为空")));
+        }
+        if !valid_scale(self.sensitivity_scale) {
+            return Err(invalid(format!("{path}.sensitivityScale 必须为正数")));
+        }
+        for (name, steps) in [("onEnter", &self.on_enter), ("onExit", &self.on_exit)] {
+            if let Some(steps) = steps {
+                validate_steps(steps, &format!("{path}.{name}"))?;
+            }
+        }
+        validate_bindings(&self.overrides, &format!("{path}.overrides"))?;
+        validate_bindings(&self.cursor_overrides, &format!("{path}.cursorOverrides"))
     }
 }
 
@@ -282,10 +333,15 @@ fn valid_scale(scale: Option<f64>) -> bool {
     scale.is_none_or(|scale| scale.is_finite() && scale > 0.0)
 }
 
-fn valid_bindings(bindings: &Bindings) -> bool {
-    bindings
-        .iter()
-        .all(|(key, trigger)| !key.trim().is_empty() && trigger.is_valid())
+fn validate_bindings(bindings: &Bindings, path: &str) -> io::Result<()> {
+    for (key, binding) in bindings {
+        let field = format!("{path}.{key}");
+        if !crate::input::xinput::supports_button(key) {
+            return Err(invalid(format!("{field} 不是标准 XInput 键名")));
+        }
+        binding.validate(&field)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -313,11 +369,20 @@ impl Default for StickCurveConfig {
 }
 
 impl StickCurveConfig {
-    fn is_valid(self) -> bool {
-        (0.0..=0.4).contains(&self.deadzone)
-            && (1.0..=4.0).contains(&self.exponent)
-            && self.max_speed_px_per_sec.is_finite()
-            && self.max_speed_px_per_sec > 0.0
+    fn validate(self, path: &str) -> io::Result<()> {
+        for (field, valid) in [
+            ("deadzone", (0.0..=0.4).contains(&self.deadzone)),
+            ("exponent", (1.0..=4.0).contains(&self.exponent)),
+            (
+                "maxSpeedPxPerSec",
+                self.max_speed_px_per_sec.is_finite() && self.max_speed_px_per_sec > 0.0,
+            ),
+        ] {
+            if !valid {
+                return Err(invalid(format!("{path}.{field} 超出允许范围")));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -338,36 +403,35 @@ pub(crate) struct AppProfile {
 
 impl AppProfile {
     pub(crate) fn validate(&self) -> io::Result<()> {
-        let invalid = |field| io::Error::new(io::ErrorKind::InvalidData, field);
-        if self.version != PROFILE_VERSION || self.active_layout_id.trim().is_empty() {
-            return Err(invalid("unsupported profile version or missing layout ID"));
+        if self.version != PROFILE_VERSION {
+            return Err(invalid("version 不受支持".into()));
         }
-        if ![
-            self.left_stick_curve,
-            self.right_stick_curve,
-            self.trigger_curve,
-            self.cursor_curve,
-        ]
-        .into_iter()
-        .all(StickCurveConfig::is_valid)
-        {
-            return Err(invalid("invalid curve settings"));
+        if self.active_layout_id.trim().is_empty() {
+            return Err(invalid("activeLayoutId 不能为空".into()));
+        }
+        for (name, curve) in [
+            ("leftStickCurve", self.left_stick_curve),
+            ("rightStickCurve", self.right_stick_curve),
+            ("triggerCurve", self.trigger_curve),
+            ("cursorCurve", self.cursor_curve),
+        ] {
+            curve.validate(name)?;
         }
         let mut page_ids = BTreeSet::new();
         let mut slot_ids = BTreeSet::new();
-        for page in &self.pages {
+        for (p, page) in self.pages.iter().enumerate() {
             if page.id.trim().is_empty() || !page_ids.insert(&page.id) {
-                return Err(invalid("missing or duplicate slot page ID"));
+                return Err(invalid(format!("pages[{p}].id 为空或重复")));
             }
-            for slot in &page.slots {
-                if !slot.is_valid() || !slot_ids.insert(&slot.id) {
-                    return Err(invalid("invalid anchor slot or duplicate slot ID"));
+            for (n, slot) in page.slots.iter().enumerate() {
+                if !slot_ids.insert(&slot.id) {
+                    return Err(invalid(format!("pages[{p}].slots[{n}].id 重复")));
                 }
+                slot.validate(&format!("pages[{p}].slots[{n}]"))?;
             }
         }
-        if !valid_bindings(&self.bindings) || !valid_bindings(&self.cursor_overrides) {
-            return Err(invalid("invalid button binding"));
-        }
+        validate_bindings(&self.bindings, "bindings")?;
+        validate_bindings(&self.cursor_overrides, "cursorOverrides")?;
         Ok(())
     }
 }
@@ -664,6 +728,44 @@ pub(crate) fn default_profile() -> AppProfile {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn invalid_bindings_report_the_exact_nested_wire_path() {
+        let base = serde_json::to_value(default_profile()).unwrap();
+        for (binding, path) in [
+            (
+                json!({"type":"instant","action":[{"type":"keyChord","keys":["Ctrl","NotAKey"]}]}),
+                "bindings.LS.overrides.RT.action[0].keys[1]",
+            ),
+            (
+                json!({"type":"instant","action":[{"type":"wait","ms":5001}]}),
+                "bindings.LS.overrides.RT.action[0].ms",
+            ),
+            (
+                json!({"type":"instant","action":vec![json!({"type":"wait","ms":0});33]}),
+                "bindings.LS.overrides.RT.action",
+            ),
+        ] {
+            let mut value = base.clone();
+            value["bindings"]["LS"]["overrides"]["RT"] = binding;
+            let profile: AppProfile = serde_json::from_value(value).unwrap();
+            assert!(profile.validate().unwrap_err().to_string().contains(path));
+        }
+        let mut profile = default_profile();
+        profile
+            .cursor_overrides
+            .insert("BAD".into(), instant(vec![]));
+        assert!(profile
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("cursorOverrides.BAD"));
+        profile.cursor_overrides.remove("BAD");
+        profile
+            .bindings
+            .insert("B".into(), instant(vec![MacroStep::Wait { ms: 5000 }; 32]));
+        profile.validate().unwrap();
+    }
 
     #[test]
     fn profile_round_trips_with_exact_wire_names() {

@@ -3,7 +3,7 @@ use tauri::{AppHandle, State};
 
 use crate::{
     backend::{backend_when_ready, Backend, BackendSlot},
-    resolve::relaunch_elevated,
+    instance::launch_successor,
     state::{
         profile::{default_profile, AppProfile},
         runtime::RuntimeState,
@@ -103,8 +103,10 @@ pub(crate) async fn restart_as_admin(
     backend: BackendState<'_>,
 ) -> Result<(), String> {
     with_backend(backend, move |backend| {
+        static RESTART: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = RESTART.try_lock().map_err(|_| "已在交接输出权")?;
         let was_suspended = backend.call(|engine| engine.set_suspended(true))?;
-        match relaunch_elevated() {
+        match launch_successor() {
             Ok(()) => {
                 app.exit(0);
                 Ok(())

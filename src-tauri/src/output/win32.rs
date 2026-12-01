@@ -26,6 +26,7 @@ use crate::{
 #[derive(Debug)]
 pub(crate) enum OutputError {
     FocusChanged,
+    PointerMiss,
     Stopped,
     Failed(String),
 }
@@ -123,7 +124,9 @@ impl InputSafety {
     // Panic can run on the worker while it owns the gate. The atomic ledger stays readable.
     // If a different thread is injecting at the same time, it releases again after the call.
     pub(crate) fn shutdown(&self) -> bool {
-        self.stopped.store(true, Ordering::SeqCst);
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return !self.releases_pending();
+        }
         let _gate = self.gate.try_lock();
         self.release_unchecked()
     }
@@ -195,7 +198,17 @@ impl InputSafety {
         tracked: Tracked,
     ) -> OutputResult<()> {
         let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        self.checked_target(target, exact_window)?;
+        match tracked {
+            Tracked::Key(_, false) | Tracked::Mouse(_, false) => {}
+            Tracked::Mouse(_, true) | Tracked::Wheel => {
+                self.checked_target(target, true)?;
+                require_pointer_hit(target)?;
+                self.checked_target(target, true)?;
+            }
+            _ => {
+                self.checked_target(target, exact_window)?;
+            }
+        }
         if send(&[input]) != 1 {
             return Err(failure("SendInput 未能注入输入"));
         }
@@ -208,7 +221,7 @@ impl InputSafety {
                 self.buttons
                     .fetch_and(!button_bit(button), Ordering::SeqCst);
             }
-            Tracked::None => {}
+            Tracked::None | Tracked::Wheel => {}
         }
         if self.stopped() {
             self.release_unchecked();
@@ -256,7 +269,7 @@ impl InputSafety {
             target,
             false,
             mouse_input(MOUSEEVENTF_WHEEL, 0, 0, delta as u32),
-            Tracked::None,
+            Tracked::Wheel,
         )
     }
 
@@ -275,6 +288,7 @@ fn send(inputs: &[INPUT]) -> usize {
 
 enum Tracked {
     None,
+    Wheel,
     Mouse(MouseButton, bool),
     Key(ScanCode, bool),
 }
@@ -316,6 +330,13 @@ pub(crate) fn cursor_position() -> Option<POINT> {
     unsafe { GetCursorPos(&mut point) }.ok().map(|()| point)
 }
 
+fn require_pointer_hit(target: Target) -> OutputResult<()> {
+    cursor_position()
+        .filter(|point| target.hits_editing_client(*point))
+        .map(|_| ())
+        .ok_or(OutputError::PointerMiss)
+}
+
 fn failure(message: impl Into<String>) -> OutputError {
     OutputError::Failed(message.into())
 }
@@ -344,6 +365,14 @@ impl FractionalMotion {
 
 #[derive(Debug)]
 enum Stage {
+    BeginHold {
+        key: String,
+        inverse: Vec<MacroStep>,
+        applied: bool,
+    },
+    CloseHold(String),
+    FinishHold,
+    CommitChord,
     Key(ScanCode, bool),
     Wait(Duration),
     Click(RelativePoint, MouseButton),
@@ -385,13 +414,30 @@ impl DragPhase {
     }
 }
 
+/// Nested holds are ordered by actual execution. Each inverse retains only its
+/// outstanding keyboard steps; watchdog recovery never replays pointer or internal actions.
+#[derive(Debug)]
+struct HeldEffect {
+    key: String,
+    applied: bool,
+    inverse: VecDeque<MacroStep>,
+}
+
+#[derive(Clone, Copy)]
+enum HoldPhase {
+    Opening,
+    Closing,
+}
+
 pub(crate) struct Executor {
     safety: Arc<InputSafety>,
     queue: VecDeque<Stage>,
     waiting_until: Option<Instant>,
     drag: Option<Drag>,
     virtual_motion: FractionalMotion,
-    abort_restore: bool,
+    holds: Vec<HeldEffect>,
+    recording: Option<(usize, HoldPhase)>,
+    recovering_only: bool,
 }
 
 impl Executor {
@@ -402,11 +448,14 @@ impl Executor {
             waiting_until: None,
             drag: None,
             virtual_motion: FractionalMotion::default(),
-            abort_restore: false,
+            holds: Vec::new(),
+            recording: None,
+            recovering_only: false,
         }
     }
 
     pub(crate) fn macro_steps(&mut self, steps: Vec<MacroStep>) -> OutputResult<()> {
+        self.recovering_only = false;
         let mut stages = VecDeque::new();
         for step in steps {
             match step {
@@ -423,11 +472,54 @@ impl Executor {
         Ok(())
     }
 
+    pub(crate) fn begin_hold(
+        &mut self,
+        key: String,
+        inverse: Option<Vec<MacroStep>>,
+        immediate: bool,
+    ) {
+        self.recovering_only = false;
+        self.queue.push_back(match inverse {
+            Some(inverse) => Stage::BeginHold {
+                key,
+                inverse,
+                applied: immediate,
+            },
+            None => Stage::CloseHold(key),
+        });
+    }
+
+    pub(crate) fn finish_hold(&mut self) {
+        self.queue.push_back(Stage::FinishHold);
+    }
+
+    fn commit_effect(&mut self, chord: bool) {
+        if let Some((index, phase)) = self.recording {
+            let hold = &mut self.holds[index];
+            match phase {
+                HoldPhase::Opening => hold.applied = true,
+                HoldPhase::Closing if chord => {
+                    // Mark the inverse at primary DOWN, before either key is released.
+                    if let Some(i) = hold
+                        .inverse
+                        .iter()
+                        .position(|step| matches!(step, MacroStep::KeyChord { .. }))
+                    {
+                        hold.inverse.drain(..=i);
+                    }
+                }
+                HoldPhase::Closing => {}
+            }
+        }
+    }
+
     pub(crate) fn enqueue_drag(&mut self, request: DragRequest) {
+        self.recovering_only = false;
         self.queue.push_back(Stage::StartDrag(request));
     }
 
     pub(crate) fn mouse_button(&mut self, button: MouseButton, down: bool) {
+        self.recovering_only = false;
         self.queue.push_back(Stage::Button(button, down));
     }
 
@@ -447,21 +539,24 @@ impl Executor {
             return Ok(());
         }
         let drag = self.drag.take().expect("drag owner was checked");
-        let Some(active) = foreground.filter(|active| active.pid == drag.target.pid) else {
-            return Err(OutputError::FocusChanged);
-        };
         if matches!(drag.phase, DragPhase::Active) {
             self.safety
-                .button(active, false, drag.request.button, false)?;
+                .button(drag.target, false, drag.request.button, false)?;
         }
-        if restore && active == drag.target {
+        if restore && foreground == Some(drag.target) {
             self.safety.warp(drag.target, drag.origin)?;
         }
         Ok(())
     }
 
+    pub(crate) fn restoring(&self) -> bool {
+        self.recovering_only
+    }
+
     pub(crate) fn has_activity(&self) -> bool {
-        self.drag.is_some() || !self.queue.is_empty() || self.safety.mouse_held()
+        self.drag.is_some()
+            || (!self.recovering_only && !self.queue.is_empty())
+            || self.safety.mouse_held()
     }
 
     pub(crate) fn discard(&mut self) {
@@ -471,21 +566,39 @@ impl Executor {
         self.virtual_motion = FractionalMotion::default();
     }
 
-    pub(crate) fn interrupt(&mut self) -> bool {
-        // An unsent primary key makes inverse toggles ambiguous. Do not guess at Resolve state.
-        self.abort_restore = self.queue.iter().any(|stage| {
-            matches!(stage, Stage::Key(code, true) if !is_modifier_scan(*code))
-                || matches!(
-                    stage,
-                    Stage::Click(..) | Stage::Scroll(..) | Stage::Button(_, true)
-                )
-        });
-        self.discard();
-        self.safety.release_all()
+    pub(crate) fn interrupt(&mut self, restore: bool) -> bool {
+        let released = self.safety.release_all();
+        self.cancel_pending(restore);
+        released
     }
 
-    pub(crate) fn can_restore(&self) -> bool {
-        !self.abort_restore && !self.safety.releases_pending()
+    fn cancel_pending(&mut self, restore: bool) {
+        self.discard();
+        self.recording = None;
+        self.holds.retain(|hold| {
+            restore
+                && hold.applied
+                && hold
+                    .inverse
+                    .iter()
+                    .any(|step| matches!(step, MacroStep::KeyChord { .. }))
+        });
+        // Snapshot plans without removing the debt. A second interrupt can happen
+        // between modifier DOWN and primary DOWN, even after the physical button is up.
+        let plans: Vec<_> = self
+            .holds
+            .iter()
+            .rev()
+            .map(|hold| (hold.key.clone(), hold.inverse.iter().cloned().collect()))
+            .collect();
+        for (key, steps) in plans {
+            self.begin_hold(key, None, false);
+            // Compile each inverse independently. A changed keyboard layout
+            // may make one unavailable; outer holds must still be restored.
+            let _ = self.macro_steps(steps);
+            self.finish_hold();
+        }
+        self.recovering_only = true;
     }
 
     pub(crate) fn clear_virtual_motion(&mut self) {
@@ -535,7 +648,19 @@ impl Executor {
     }
 
     pub(crate) fn advance(&mut self, target: Option<Target>) -> OutputResult<()> {
-        let now = Instant::now();
+        let safety = Arc::clone(&self.safety);
+        self.advance_with_clock(Instant::now, target, |target, code, down| {
+            safety.key(target, code, down)
+        })
+    }
+
+    fn advance_with_clock(
+        &mut self,
+        clock: impl Fn() -> Instant,
+        target: Option<Target>,
+        mut key_output: impl FnMut(Target, ScanCode, bool) -> OutputResult<()>,
+    ) -> OutputResult<()> {
+        let now = clock();
         if let Some(drag) = &mut self.drag {
             match drag.phase {
                 DragPhase::SwitchingPanel(deadline) if now >= deadline => {
@@ -556,16 +681,58 @@ impl Executor {
         while let Some(stage) = self.queue.pop_front() {
             let target = target.ok_or(OutputError::FocusChanged)?;
             match stage {
-                Stage::Key(code, down) => self.safety.key(target, code, down)?,
+                Stage::BeginHold {
+                    key,
+                    inverse,
+                    applied,
+                } => {
+                    let index = self.holds.len();
+                    self.holds.push(HeldEffect {
+                        key,
+                        applied,
+                        inverse: inverse
+                            .into_iter()
+                            .filter(|step| {
+                                matches!(step, MacroStep::KeyChord { .. } | MacroStep::Wait { .. })
+                            })
+                            .collect(),
+                    });
+                    self.recording = Some((index, HoldPhase::Opening));
+                }
+                Stage::CloseHold(key) => {
+                    self.recording = self
+                        .holds
+                        .iter()
+                        .rposition(|hold| hold.key == key)
+                        .map(|i| (i, HoldPhase::Closing));
+                }
+                Stage::FinishHold => {
+                    if let Some((i, HoldPhase::Closing)) = self.recording.take() {
+                        self.holds.remove(i);
+                    }
+                }
+                Stage::CommitChord => self.commit_effect(true),
+                Stage::Key(code, down) => key_output(target, code, down)?,
                 Stage::Wait(duration) => {
                     if !duration.is_zero() {
-                        self.waiting_until = Some(after(Instant::now(), duration)?);
+                        self.waiting_until = Some(after(clock(), duration)?);
                         break;
                     }
                 }
-                Stage::Click(pos, button) => self.click_point(target, pos, button)?,
-                Stage::Scroll(delta) => self.safety.scroll(target, delta)?,
-                Stage::Button(button, down) => self.safety.button(target, false, button, down)?,
+                Stage::Click(pos, button) => {
+                    self.click_point(target, pos, button)?;
+                    self.commit_effect(false);
+                }
+                Stage::Scroll(delta) => {
+                    self.safety.scroll(target, delta)?;
+                    self.commit_effect(false);
+                }
+                Stage::Button(button, down) => {
+                    self.safety.button(target, false, button, down)?;
+                    if down {
+                        self.commit_effect(false);
+                    }
+                }
                 Stage::StartDrag(request) => self.begin_drag(target, request)?,
             }
         }
@@ -574,6 +741,7 @@ impl Executor {
 
     fn begin_drag(&mut self, target: Target, request: DragRequest) -> OutputResult<()> {
         let active = self.safety.checked_target(target, true)?;
+        require_pointer_hit(active)?;
         let origin = cursor_position().ok_or_else(|| failure("无法读取当前光标位置"))?;
         let phase = if let Some(switch) = request.panel_switch {
             self.click_point(active, switch, MouseButton::Left)?;
@@ -602,6 +770,9 @@ impl Executor {
             .client_rect()
             .and_then(|rect| rect.screen_point(request.anchor))
             .ok_or_else(|| failure("无法换算 Resolve 拖拽锚点"))?;
+        if !target.hits_editing_client(position) {
+            return Err(OutputError::PointerMiss);
+        }
         safety.warp(target, position)?;
         Ok(DragPhase::Handshake(after(
             Instant::now(),
@@ -615,11 +786,14 @@ impl Executor {
         pos: RelativePoint,
         button: MouseButton,
     ) -> OutputResult<()> {
-        let active = self.safety.checked_target(target, false)?;
+        let active = self.safety.checked_target(target, true)?;
         let screen = active
             .client_rect()
             .and_then(|rect| rect.screen_point(pos))
             .ok_or_else(|| failure("无法换算 Resolve 点击坐标"))?;
+        if !active.hits_editing_client(screen) {
+            return Err(OutputError::PointerMiss);
+        }
         self.safety.warp(active, screen)?;
         self.safety.button(active, true, button, true)?;
         self.safety.button(active, true, button, false)
@@ -657,6 +831,7 @@ fn append_chord(queue: &mut VecDeque<Stage>, keys: &[String]) -> OutputResult<()
     for &scan in &primary {
         queue.push_back(Stage::Key(scan, true));
     }
+    queue.push_back(Stage::CommitChord);
     queue.push_back(Stage::Wait(Duration::from_millis(15)));
     for &scan in primary.iter().rev().chain(modifiers.iter().rev()) {
         queue.push_back(Stage::Key(scan, false));
@@ -664,9 +839,10 @@ fn append_chord(queue: &mut VecDeque<Stage>, keys: &[String]) -> OutputResult<()
     Ok(())
 }
 
-fn is_modifier_scan(scan: ScanCode) -> bool {
-    matches!(scan.code, 0x1d | 0x2a | 0x36 | 0x38)
-        || (scan.extended && matches!(scan.code, 0x5b | 0x5c))
+pub(crate) fn supports_key(name: &str) -> bool {
+    virtual_key(name)
+        .and_then(|(vk, _)| ScanCode::from_virtual_key(vk))
+        .is_some()
 }
 
 fn virtual_key(key: &str) -> Option<(u16, bool)> {
@@ -722,7 +898,7 @@ fn virtual_key(key: &str) -> Option<(u16, bool)> {
             let number = upper.strip_prefix('F')?.parse::<u16>().ok()?;
             return (1..=24)
                 .contains(&number)
-                .then_some((VK_F1.0 + number - 1, false));
+                .then(|| (VK_F1.0 + number - 1, false));
         }
     };
     Some((vk.0, false))
@@ -731,6 +907,143 @@ fn virtual_key(key: &str) -> Option<(u16, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Playback {
+        machine: crate::state::machine::Machine,
+        out: Executor,
+        clock: Instant,
+        primary_downs: Vec<u16>,
+    }
+
+    impl Playback {
+        fn new() -> Self {
+            let mut machine =
+                crate::state::machine::Machine::new(crate::state::profile::default_profile())
+                    .unwrap();
+            machine.set_connected(true);
+            machine.set_focus(true);
+            Self {
+                machine,
+                out: Executor::new(Arc::new(InputSafety::default())),
+                clock: Instant::now(),
+                primary_downs: vec![],
+            }
+        }
+
+        fn queue(&mut self, actions: Vec<crate::state::machine::Action>) {
+            use crate::state::machine::{Action, SafetyReason};
+            for action in actions {
+                match action {
+                    Action::Macro(steps) => self.out.macro_steps(steps).unwrap(),
+                    Action::HeldMacro { key, restore, body } => {
+                        self.out.begin_hold(key, restore, body.is_empty());
+                        self.queue(body);
+                        self.out.finish_hold();
+                    }
+                    Action::ReleaseAllInputs(reason) => {
+                        self.out.cancel_pending(reason != SafetyReason::FocusLost)
+                    }
+                    unexpected => panic!("unexpected test action: {unexpected:?}"),
+                }
+            }
+        }
+
+        fn run(&mut self, ms: u64) {
+            // Record output at the same queue boundary as a successful Win32 insertion.
+            let target = Target {
+                hwnd: Default::default(),
+                pid: 123,
+            };
+            self.out
+                .advance_with_clock(
+                    || self.clock + Duration::from_millis(ms),
+                    Some(target),
+                    |_, code, down| {
+                        if down && code.code != 0x1d {
+                            self.primary_downs.push(code.code);
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+
+        fn button(&mut self, name: &str, down: bool, ms: u64) {
+            let actions = self.machine.button(name, down, ms);
+            self.queue(actions);
+            self.run(ms);
+        }
+
+        fn fullscreen_then_trigger(&mut self) {
+            self.button("A", true, 0);
+            let actions = self.machine.tick(220);
+            self.queue(actions);
+            self.run(220);
+            self.run(230);
+            self.run(245);
+            self.button("RT", true, 250);
+        }
+
+        fn interrupt(&mut self, ms: u64) {
+            let actions = self.machine.physical_mouse_moved();
+            self.queue(actions);
+            self.run(ms);
+        }
+    }
+
+    #[test]
+    fn interrupt_before_trigger_primary_restores_only_applied_outer_hold() {
+        let mut p = Playback::new();
+        p.fullscreen_then_trigger();
+        p.interrupt(255);
+        p.run(265);
+        p.run(280);
+        assert_eq!(p.primary_downs, [0x21, 0x21]); // F, F
+        assert!(p.out.holds.is_empty());
+    }
+
+    #[test]
+    fn interrupt_after_primary_and_during_each_inverse_never_toggles_twice() {
+        let mut p = Playback::new();
+        p.fullscreen_then_trigger();
+        p.run(260); // D down, UP is still pending
+        p.interrupt(261);
+        p.interrupt(266); // inverse Ctrl is down, inverse D is still pending
+        p.run(276);
+        p.interrupt(277); // D was restored; only F is still owed
+        p.run(287);
+        p.interrupt(288);
+        assert_eq!(p.primary_downs, [0x21, 0x20, 0x20, 0x21]);
+        assert!(p.out.holds.is_empty());
+    }
+
+    #[test]
+    fn either_physical_release_order_restores_both_actions_once() {
+        for (first, second) in [("A", "RT"), ("RT", "A")] {
+            let mut p = Playback::new();
+            p.fullscreen_then_trigger();
+            p.run(260);
+            p.button(first, false, 261);
+            p.button(second, false, 262);
+            for ms in [275, 285, 300, 310, 325] {
+                p.run(ms);
+            }
+            assert_eq!(p.primary_downs, [0x21, 0x20, 0x20, 0x21]);
+            assert!(p.out.holds.is_empty());
+        }
+    }
+
+    #[test]
+    fn focus_loss_discards_already_queued_recovery() {
+        let mut p = Playback::new();
+        p.fullscreen_then_trigger();
+        p.interrupt(252);
+        let actions = p.machine.set_focus(false);
+        p.queue(actions);
+        p.run(300);
+        assert_eq!(p.primary_downs, [0x21]);
+        assert!(p.out.holds.is_empty());
+    }
 
     #[test]
     fn fractional_motion_preserves_signed_xy_remainders_and_reversals() {
@@ -756,7 +1069,7 @@ mod tests {
         assert!(
             matches!(&stages[..], [
             Stage::Key(ctrl, true), Stage::Wait(first), Stage::Key(home, true),
-            Stage::Wait(second), Stage::Key(home_up, false), Stage::Key(ctrl_up, false),
+            Stage::CommitChord, Stage::Wait(second), Stage::Key(home_up, false), Stage::Key(ctrl_up, false),
         ] if ctrl == ctrl_up && home == home_up && !ctrl.extended && home.extended
             && first.as_millis() == 10 && second.as_millis() == 15),
             "{stages:?}"

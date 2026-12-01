@@ -1,4 +1,6 @@
 mod physical;
+#[cfg(test)]
+mod window_tests;
 
 pub(crate) use physical::{ForegroundChanges, PhysicalInput};
 
@@ -10,9 +12,9 @@ use std::{
     path::Path,
 };
 use windows::{
-    core::{w, Error, PCWSTR, PWSTR},
+    core::{w, Error, BOOL, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{HANDLE, HWND, POINT, RECT},
+        Foundation::{HANDLE, HWND, LPARAM, POINT, RECT},
         Graphics::Gdi::ClientToScreen,
         Security::{
             GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
@@ -31,7 +33,10 @@ use windows::{
         UI::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, SW_SHOWNORMAL,
+                EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetForegroundWindow,
+                GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
+                IsWindowVisible, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+                SW_SHOWNORMAL, WS_CAPTION, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
             },
         },
     },
@@ -52,6 +57,59 @@ impl Target {
         (pid != 0).then_some(Self { hwnd, pid })
     }
 
+    /// Resolve also creates top-level viewers and dialogs in the same PID. Only its
+    /// branded, resizable editing frame supplies the coordinate space for a profile.
+    fn is_editing_frame(self) -> bool {
+        let mut title = [0u16; 512];
+        let mut class = [0u16; 128];
+        unsafe {
+            let title_len = GetWindowTextW(self.hwnd, &mut title) as usize;
+            let class_len = GetClassNameW(self.hwnd, &mut class) as usize;
+            editing_frame(
+                &String::from_utf16_lossy(&title[..title_len]),
+                &String::from_utf16_lossy(&class[..class_len]),
+                GetWindowLongW(self.hwnd, GWL_STYLE) as u32,
+                GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32,
+                GetWindow(self.hwnd, GW_OWNER).is_ok(),
+            )
+        }
+    }
+
+    pub(crate) fn hits_editing_client(self, point: POINT) -> bool {
+        if !self.is_editing_frame()
+            || self
+                .client_rect()
+                .and_then(|rect| rect.relative_point(point))
+                .is_none()
+        {
+            return false;
+        }
+        // Some Qt auxiliary windows are unowned. If two visible windows could
+        // supply the profile coordinate space, refuse both until unambiguous.
+        unsafe extern "system" fn exclude_other_frames(hwnd: HWND, data: LPARAM) -> BOOL {
+            let target = unsafe { &*(data.0 as *const Target) };
+            let other = Target {
+                hwnd,
+                pid: window_pid(hwnd),
+            };
+            BOOL::from(
+                hwnd == target.hwnd
+                    || other.pid != target.pid
+                    || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+                    || !other.is_editing_frame(),
+            )
+        }
+        let unique = unsafe {
+            EnumWindows(
+                Some(exclude_other_frames),
+                LPARAM((&self as *const Target) as isize),
+            )
+        }
+        .is_ok();
+        let hit = unsafe { WindowFromPoint(point) };
+        unique && window_pid(hit) == self.pid && unsafe { GetAncestor(hit, GA_ROOT) } == self.hwnd
+    }
+
     pub(crate) fn client_rect(self) -> Option<ClientRect> {
         let mut rect = RECT::default();
         unsafe { GetClientRect(self.hwnd, &mut rect) }.ok()?;
@@ -70,6 +128,15 @@ impl Target {
         }
         ClientRect::new(start, end)
     }
+}
+
+fn editing_frame(title: &str, class: &str, style: u32, extended: u32, owned: bool) -> bool {
+    !owned
+        && class != "#32770"
+        && extended & WS_EX_TOOLWINDOW.0 == 0
+        && style & WS_CAPTION.0 == WS_CAPTION.0
+        && style & WS_MAXIMIZEBOX.0 != 0
+        && title.to_ascii_lowercase().contains("davinci resolve")
 }
 
 pub(crate) fn window_pid(hwnd: HWND) -> u32 {
@@ -255,15 +322,16 @@ fn integrity_level(process: HANDLE) -> windows::core::Result<u32> {
     ))
 }
 
-pub(crate) fn relaunch_elevated() -> Result<(), String> {
+pub(crate) fn relaunch_elevated(arguments: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let arguments = windows::core::HSTRING::from(arguments);
     let result = unsafe {
         ShellExecuteW(
             None,
             w!("runas"),
             PCWSTR(path.as_ptr()),
-            PCWSTR::null(),
+            &arguments,
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )
@@ -278,6 +346,23 @@ pub(crate) fn relaunch_elevated() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_frame_excludes_dialogs_tools_and_secondary_viewers() {
+        let style = WS_CAPTION.0 | WS_MAXIMIZEBOX.0;
+        let title = "DaVinci Resolve Studio - Test Project";
+        assert!(editing_frame(title, "QtWindow", style, 0, false));
+        assert!(!editing_frame(title, "QtWindow", style, 0, true));
+        assert!(!editing_frame(title, "#32770", style, 0, false));
+        assert!(!editing_frame(
+            title,
+            "QtWindow",
+            style,
+            WS_EX_TOOLWINDOW.0,
+            false
+        ));
+        assert!(!editing_frame("Video Scopes", "QtWindow", style, 0, false));
+    }
 
     #[test]
     fn physical_client_pixels_round_trip_on_a_negative_origin_monitor() {

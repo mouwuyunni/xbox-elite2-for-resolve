@@ -10,6 +10,12 @@ pub(super) enum TriggerEffect {
         held_by: Option<String>,
         steps: Vec<MacroStep>,
     },
+    HeldMacro {
+        key: String,
+        steps: Vec<MacroStep>,
+        // Some on entry, None on normal release.
+        restore: Option<Vec<MacroStep>>,
+    },
     EnterLayer {
         key: String,
         config: HoldLayerConfig,
@@ -141,7 +147,11 @@ impl TriggerEngine {
                 on_press,
                 on_release,
             } => {
-                emit_macro(&mut effects, Some(key), on_press);
+                effects.push(TriggerEffect::HeldMacro {
+                    key: key.into(),
+                    steps: on_press,
+                    restore: Some(on_release.clone()),
+                });
                 PressKind::Momentary { on_release }
             }
             TriggerConfig::HoldLayer(config) => {
@@ -271,14 +281,10 @@ impl TriggerEngine {
         Some(effects)
     }
 
-    pub(super) fn cancel_all(&mut self) -> Vec<TriggerEffect> {
-        let mut effects = Vec::new();
-        self.close_layers_from(0, &mut effects);
-        for press in self.presses.drain(..).rev() {
-            release_press(press, &mut effects);
-        }
+    pub(super) fn cancel_all(&mut self) {
+        self.layers.clear();
+        self.presses.clear();
         self.pending_taps.clear();
-        effects
     }
 
     pub(super) fn forget_buttons(&mut self) {
@@ -307,7 +313,11 @@ impl TriggerEngine {
                 }
             }
             if let Some(on_exit) = layer.config.on_exit {
-                emit_macro(effects, None, on_exit);
+                effects.push(TriggerEffect::HeldMacro {
+                    key: layer.key,
+                    steps: on_exit,
+                    restore: None,
+                });
             }
         }
     }
@@ -337,7 +347,11 @@ fn emit_macro(effects: &mut Vec<TriggerEffect>, held_by: Option<&str>, steps: Ve
 
 fn release_press(press: Press, effects: &mut Vec<TriggerEffect>) {
     if let PressKind::Momentary { on_release } = press.kind {
-        emit_macro(effects, None, on_release);
+        effects.push(TriggerEffect::HeldMacro {
+            key: press.key.clone(),
+            steps: on_release,
+            restore: None,
+        });
     }
     effects.push(TriggerEffect::ButtonReleased(press.key));
 }

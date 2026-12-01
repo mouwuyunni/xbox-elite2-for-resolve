@@ -1,6 +1,7 @@
 mod backend;
 mod commands;
 mod input;
+mod instance;
 mod output;
 mod resolve;
 mod state;
@@ -14,6 +15,11 @@ use state::profile::ProfileStore;
 use windows_ui::{configure_tray, OverlayWindows};
 
 pub fn run() {
+    let Some(instance) = instance::Session::enter().expect("无法取得映射输出权") else {
+        return;
+    };
+    let activate = Arc::clone(&instance.activate);
+    let mut session = Some(instance);
     // Tauri can start a configured webview before the user setup callback finishes.
     let backend_slot = BackendSlot::default();
     tauri::Builder::default()
@@ -34,7 +40,7 @@ pub fn run() {
                 let overlays = OverlayWindows::configure(app)?;
                 configure_tray(app)?;
                 let store = ProfileStore::in_app_data(app.path().app_data_dir()?);
-                let backend = Backend::start(app.handle().clone(), overlays, store)
+                let backend = Backend::start(app.handle().clone(), overlays, store, activate)
                     .map_err(io::Error::other)?;
                 backend.install_panic_hook(app.handle());
                 Ok(backend)
@@ -56,13 +62,16 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("failed to build Xbox Elite 2 for Resolve")
-        .run(|app, event| {
+        .run(move |app, event| {
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
                 if let Some(slot) = app.try_state::<BackendSlot>() {
                     if let Some(Ok(backend)) = slot.get() {
                         backend.stop(app);
                     }
                 }
+            }
+            if matches!(event, RunEvent::Exit) {
+                drop(session.take());
             }
         });
 }

@@ -35,6 +35,11 @@ pub(crate) enum SafetyReason {
 pub(crate) enum Action {
     /// Resolve-bound actions must be discarded if the target loses foreground.
     Macro(Vec<MacroStep>),
+    HeldMacro {
+        key: String,
+        restore: Option<Vec<MacroStep>>,
+        body: Vec<Action>,
+    },
     StartDrag {
         owner: CursorLockOwner,
         anchor: RelativePoint,
@@ -395,19 +400,8 @@ impl Machine {
         }
         self.mouse_held_by = None;
         self.capture_held_triggers();
-        let effects = self.triggers.cancel_all();
-        if self.is_focused && !self.uipi_mismatch && reason != SafetyReason::Panic {
-            for effect in effects {
-                if let TriggerEffect::Macro { mut steps, .. } = effect {
-                    steps.retain(|step| {
-                        matches!(step, MacroStep::KeyChord { .. } | MacroStep::Wait { .. })
-                    });
-                    if !steps.is_empty() {
-                        actions.push(Action::Macro(steps));
-                    }
-                }
-            }
-        }
+        // The executor owns the record of which configured effects reached Windows.
+        self.triggers.cancel_all();
         actions
     }
 
@@ -435,16 +429,26 @@ impl Machine {
                 TriggerEffect::Macro { held_by, steps } => {
                     self.apply_macro(held_by.as_deref(), steps, actions);
                 }
+                TriggerEffect::HeldMacro {
+                    key,
+                    steps,
+                    restore,
+                } => {
+                    self.held_macro(key, steps, restore, actions);
+                }
                 TriggerEffect::EnterLayer { key, config } if self.mapping_enabled() => {
                     let locks_axes = config.lock_axes == Some(true);
                     let on_enter = config.on_enter.clone();
+                    let on_exit = config.on_exit.clone();
                     if self.triggers.activate_layer(key.clone(), config) {
                         if locks_axes {
                             self.stop_drag(actions);
                             self.release_cursor_button(actions);
                             self.capture_held_triggers();
                         }
-                        if let Some(steps) = on_enter {
+                        if let Some(exit) = on_exit {
+                            self.held_macro(key, on_enter.unwrap_or_default(), Some(exit), actions);
+                        } else if let Some(steps) = on_enter {
                             self.apply_macro(Some(&key), steps, actions);
                         }
                     }
@@ -457,6 +461,18 @@ impl Machine {
                 _ => {}
             }
         }
+    }
+
+    fn held_macro(
+        &mut self,
+        key: String,
+        steps: Vec<MacroStep>,
+        restore: Option<Vec<MacroStep>>,
+        actions: &mut Vec<Action>,
+    ) {
+        let mut body = Vec::new();
+        self.apply_macro(restore.as_ref().map(|_| key.as_str()), steps, &mut body);
+        actions.push(Action::HeldMacro { key, restore, body });
     }
 
     fn apply_macro(
@@ -671,6 +687,14 @@ mod tests {
         Action::Macro(vec![key_chord(keys)])
     }
 
+    fn held(key: &str, keys: &[&str], entering: bool) -> Action {
+        Action::HeldMacro {
+            key: key.into(),
+            restore: entering.then(|| vec![key_chord(keys)]),
+            body: vec![chord(keys)],
+        }
+    }
+
     fn calibrated_profile() -> AppProfile {
         let mut profile = default_profile();
         let lift = &mut profile.pages[0].slots[0];
@@ -795,7 +819,7 @@ mod tests {
             vec![
                 Action::MouseUp(MouseButton::Left),
                 Action::ResetAxis(CursorLockOwner::LeftStick),
-                chord(&["Ctrl", "F"]),
+                held("A", &["Ctrl", "F"], true),
             ]
         );
         assert_eq!(machine.mode(), MachineMode::HoldSubLayer);
@@ -815,11 +839,17 @@ mod tests {
         assert!(machine.request_drag(CursorLockOwner::RightStick).is_empty());
         assert!(machine.button("RB", true, 222).is_empty());
         assert!(machine.button("RB", false, 223).is_empty());
-        assert_eq!(machine.button("RT", true, 224), vec![chord(&["Ctrl", "D"])]);
+        assert_eq!(
+            machine.button("RT", true, 224),
+            vec![held("RT", &["Ctrl", "D"], true)]
+        );
         assert!(machine.button("RT", true, 228).is_empty());
         assert_eq!(
             machine.button("A", false, 240),
-            vec![chord(&["Ctrl", "D"]), chord(&["Ctrl", "F"]),]
+            vec![
+                held("RT", &["Ctrl", "D"], false),
+                held("A", &["Ctrl", "F"], false),
+            ]
         );
         assert_eq!(machine.mode(), MachineMode::AnchorMode);
         assert!(machine.request_drag(CursorLockOwner::Trigger).is_empty());
@@ -837,15 +867,21 @@ mod tests {
     fn rt_can_toggle_repeatedly_and_is_not_restored_twice() {
         let mut machine = running(default_profile());
         machine.button("A", true, 0);
-        assert_eq!(machine.tick(220), vec![chord(&["Ctrl", "F"])]);
+        assert_eq!(machine.tick(220), vec![held("A", &["Ctrl", "F"], true)]);
         for now in [224, 240] {
-            assert_eq!(machine.button("RT", true, now), vec![chord(&["Ctrl", "D"])]);
+            assert_eq!(
+                machine.button("RT", true, now),
+                vec![held("RT", &["Ctrl", "D"], true)]
+            );
             assert_eq!(
                 machine.button("RT", false, now + 4),
-                vec![chord(&["Ctrl", "D"])]
+                vec![held("RT", &["Ctrl", "D"], false)]
             );
         }
-        assert_eq!(machine.button("A", false, 248), vec![chord(&["Ctrl", "F"])]);
+        assert_eq!(
+            machine.button("A", false, 248),
+            vec![held("A", &["Ctrl", "F"], false)]
+        );
     }
 
     #[test]
@@ -859,10 +895,13 @@ mod tests {
             vec![
                 Action::MouseUp(MouseButton::Left),
                 Action::ResetAxis(CursorLockOwner::Trigger),
-                chord(&["Ctrl", "F"]),
+                held("A", &["Ctrl", "F"], true),
             ]
         );
-        assert_eq!(machine.button("A", false, 228), vec![chord(&["Ctrl", "F"])]);
+        assert_eq!(
+            machine.button("A", false, 228),
+            vec![held("A", &["Ctrl", "F"], false)]
+        );
         assert!(machine.request_drag(CursorLockOwner::Trigger).is_empty());
         assert!(machine.button("RT", false, 232).is_empty());
         assert_eq!(machine.request_drag(CursorLockOwner::Trigger).len(), 1);
@@ -878,16 +917,26 @@ mod tests {
         layer.overrides.insert("A".into(), inspect);
         layer.on_exit = Some(vec![key_chord(&["Shift", "H"])]);
         let mut machine = running(profile);
-        assert!(machine.button("LS", true, 0).is_empty());
+        assert_eq!(
+            machine.button("LS", true, 0),
+            vec![Action::HeldMacro {
+                key: "LS".into(),
+                restore: Some(vec![key_chord(&["Shift", "H"])]),
+                body: vec![]
+            }]
+        );
         assert!(machine.button("A", true, 4).is_empty());
-        assert_eq!(machine.tick(224), vec![chord(&["Ctrl", "F"])]);
-        assert_eq!(machine.button("RT", true, 228), vec![chord(&["Ctrl", "D"])]);
+        assert_eq!(machine.tick(224), vec![held("A", &["Ctrl", "F"], true)]);
+        assert_eq!(
+            machine.button("RT", true, 228),
+            vec![held("RT", &["Ctrl", "D"], true)]
+        );
         assert_eq!(
             machine.button("LS", false, 232),
             vec![
-                chord(&["Ctrl", "D"]),
-                chord(&["Ctrl", "F"]),
-                chord(&["Shift", "H"]),
+                held("RT", &["Ctrl", "D"], false),
+                held("A", &["Ctrl", "F"], false),
+                held("LS", &["Shift", "H"], false),
             ]
         );
         assert!(machine.button("A", false, 236).is_empty());
@@ -992,11 +1041,7 @@ mod tests {
         machine.button("RT", true, 224);
         assert_eq!(
             machine.set_suspended(true),
-            vec![
-                Action::ReleaseAllInputs(SafetyReason::Suspended),
-                chord(&["Ctrl", "D"]),
-                chord(&["Ctrl", "F"]),
-            ]
+            vec![Action::ReleaseAllInputs(SafetyReason::Suspended),]
         );
         assert_eq!(machine.mode(), MachineMode::Suspended);
         assert!(machine.button("RT", false, 228).is_empty());
@@ -1022,7 +1067,10 @@ mod tests {
             vec![Action::ReleaseAllInputs(SafetyReason::Calibration),]
         );
         assert_eq!(machine.mode(), MachineMode::Calibrating);
-        assert_eq!(machine.runtime_state().active_slot_label, "Lift reset point");
+        assert_eq!(
+            machine.runtime_state().active_slot_label,
+            "Lift reset point"
+        );
         assert!(machine
             .pick_coordinate(point(1.1, 0.0), 1920, 1080)
             .is_none());

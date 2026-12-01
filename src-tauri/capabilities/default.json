@@ -5,13 +5,21 @@
       "identifier": "local-windows",
       "description": "Allow the app windows to subscribe to backend IPC events.",
       "windows": ["main", "hud", "cursor-halo"],
-      "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+      "permissions": ["allow-get-runtime-state", "core:event:allow-listen", "core:event:allow-unlisten"]
     },
     {
-      "identifier": "main-titlebar",
-      "description": "Allow the main window to handle custom title bar actions.",
+      "identifier": "main-controls",
+      "description": "Allow the main window to manage profiles, mapping and custom title bar actions.",
       "windows": ["main"],
       "permissions": [
+        "allow-get-profile",
+        "allow-save-profile",
+        "allow-reset-default-profile",
+        "allow-set-suspended",
+        "allow-start-coord-pick",
+        "allow-cancel-coord-pick",
+        "allow-set-telemetry-enabled",
+        "allow-restart-as-admin",
         "core:window:allow-start-dragging",
         "core:window:allow-minimize",
         "core:window:allow-close",

@@ -40,6 +40,10 @@ const BUTTONS: [(u16, &str); 16] = [
     (LT_MASK, "LT"),
     (RT_MASK, "RT"),
 ];
+pub(crate) fn supports_button(name: &str) -> bool {
+    BUTTONS.iter().any(|(_, button)| *button == name)
+}
+
 const BUTTON_MASK: u16 = 0xF3FF;
 
 #[derive(Clone, Copy, Default)]

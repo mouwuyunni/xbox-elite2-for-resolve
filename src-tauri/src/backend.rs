@@ -51,6 +51,7 @@ impl Backend {
         app: AppHandle,
         overlays: OverlayWindows,
         store: ProfileStore,
+        activate: Arc<crate::instance::Signal>,
     ) -> Result<Self, String> {
         let profile = store.load().map_err(|error| error.to_string())?;
         let machine = Machine::new(profile).map_err(|error| error.to_string())?;
@@ -82,7 +83,7 @@ impl Backend {
                 if ready.send(Ok(())).is_err() {
                     return;
                 }
-                if let Err(error) = engine.run(&clock, &physical, &worker_wake, &inbox) {
+                if let Err(error) = engine.run(&clock, &physical, &worker_wake, &inbox, &activate) {
                     worker_safety.shutdown();
                     engine.alert("worker_failed", &error.to_string());
                 }
@@ -294,6 +295,7 @@ impl Engine {
         physical: &PhysicalInput,
         wake: &WakeEvent,
         inbox: &mpsc::Receiver<Job>,
+        activate: &crate::instance::Signal,
     ) -> windows::core::Result<()> {
         let started = Instant::now();
         let mut next_poll = started;
@@ -301,6 +303,10 @@ impl Engine {
         while !self.safety.stopped() {
             let now = Instant::now();
             let now_ms = now.duration_since(started).as_millis() as u64;
+            if activate.requested() {
+                let app = self.app.clone();
+                let _ = self.app.run_on_main_thread(move || show_main(&app));
+            }
             let input = physical.drain();
             self.update_foreground(now_ms, input.foreground);
             let manual_pointer =
@@ -312,7 +318,11 @@ impl Engine {
                 if input.escape {
                     self.machine.cancel_calibration();
                 } else if let Some(point) = input.left_click {
-                    if let Some(rect) = self.target.and_then(Target::client_rect) {
+                    if let Some(rect) = self
+                        .target
+                        .filter(|target| target.hits_editing_client(point))
+                        .and_then(Target::client_rect)
+                    {
                         if let Some(relative) = rect.relative_point(point) {
                             if let Some(action) =
                                 self.machine
@@ -360,8 +370,10 @@ impl Engine {
                     next_poll = now + POLL_INTERVAL;
                 }
             }
-            let result = self.executor.advance(self.target);
-            self.handle_output(result);
+            if !self.safety.releases_pending() {
+                let result = self.executor.advance(self.target);
+                self.handle_output(result);
+            }
             self.publish_state();
             self.overlays.follow_cursor();
             self.publish_telemetry();
@@ -595,16 +607,33 @@ impl Engine {
             let result = match action {
                 Action::ReleaseAllInputs(reason) => {
                     interrupted = true;
-                    let released = self.executor.interrupt();
+                    let can_restore = self.target.is_some()
+                        && !matches!(
+                            reason,
+                            SafetyReason::FocusLost
+                                | SafetyReason::UipiMismatch
+                                | SafetyReason::Panic
+                        );
+                    let released = self.executor.interrupt(can_restore);
                     self.reset_axes();
                     let (code, message) = reason_message(reason);
                     enqueue_alert(&self.app, code, message, released);
                     Ok(())
                 }
-                Action::Macro(steps) if !interrupted || self.executor.can_restore() => {
-                    self.executor.macro_steps(steps)
+                Action::Macro(steps) => self.executor.macro_steps(steps),
+                Action::HeldMacro { key, restore, body } => {
+                    let immediate = !body.iter().any(|action| match action {
+                        Action::Macro(steps) => steps
+                            .iter()
+                            .any(|s| !matches!(s, crate::state::profile::MacroStep::Wait { .. })),
+                        Action::MouseDown(_) => true,
+                        _ => false,
+                    });
+                    self.executor.begin_hold(key, restore, immediate);
+                    self.dispatch(body);
+                    self.executor.finish_hold();
+                    Ok(())
                 }
-                Action::Macro(_) => Ok(()),
                 Action::StartDrag {
                     owner,
                     anchor,
@@ -662,6 +691,10 @@ impl Engine {
     fn handle_output(&mut self, result: Result<(), OutputError>) {
         match result {
             Ok(()) => {}
+            Err(OutputError::PointerMiss) => {
+                let actions = self.machine.physical_mouse_moved();
+                self.dispatch(actions);
+            }
             Err(OutputError::FocusChanged) => {
                 self.target = None;
                 let actions = self.machine.set_focus(false);
@@ -671,9 +704,11 @@ impl Engine {
                 self.executor.discard();
             }
             Err(OutputError::Failed(message)) => {
-                let released = self.executor.interrupt();
+                // An ordinary failure may leave independent outer holds to unwind.
+                // A failed recovery must not enter an endless retry loop.
+                let restore = self.target.is_some() && !self.executor.restoring();
+                let released = self.executor.interrupt(restore);
                 self.reset_axes();
-                // Drop the state machine's inverse macros because output failed partway through.
                 self.machine.emergency_stop();
                 enqueue_alert(&self.app, "output_failed", &message, released);
             }
