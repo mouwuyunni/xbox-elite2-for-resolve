@@ -43,6 +43,7 @@ pub(crate) enum Action {
     /// Resolve-bound actions must be discarded if the target loses foreground.
     Macro(Vec<MacroStep>),
     OrderedStep(OrderedStep),
+    ActivateLayout(String),
     StartVirtualHold,
     EndVirtualHold,
     HeldMacro {
@@ -114,8 +115,9 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    pub(crate) fn new(profile: AppProfile) -> io::Result<Self> {
+    pub(crate) fn new(mut profile: AppProfile) -> io::Result<Self> {
         profile.validate()?;
+        profile.sync_layout();
         Ok(Self {
             profile,
             triggers: TriggerEngine::default(),
@@ -168,6 +170,12 @@ impl Machine {
             is_resolve_focused: self.is_focused,
             controller_connected: self.is_connected,
             uipi_mismatch: self.uipi_mismatch,
+            active_layout_id: self.profile.active_layout_id.clone(),
+            active_layout_name: self
+                .profile
+                .active_layout()
+                .map(|layout| layout.name.clone())
+                .unwrap_or_default(),
             active_page_name: page.map(|page| page.name.clone()).unwrap_or_default(),
             active_slot_id: slot.map(|slot| slot.id.clone()).unwrap_or_default(),
             active_slot_label: match &self.calibration {
@@ -190,6 +198,13 @@ impl Machine {
         &self.profile
     }
 
+    // Dispatch reaches this action only after any pending old drag was stopped.
+    pub(crate) fn activate_layout(&mut self, id: String) {
+        self.profile.active_layout_id = id;
+        self.profile.sync_layout();
+        self.feedback = Some(Feedback::Slot { first: false });
+    }
+
     pub(crate) fn uipi_mismatch(&self) -> bool {
         self.uipi_mismatch
     }
@@ -203,7 +218,11 @@ impl Machine {
     }
 
     pub(crate) fn replace_profile(&mut self, profile: AppProfile) -> Vec<Action> {
+        let changed_layout = self.profile.active_layout_id != profile.active_layout_id;
         let actions = self.interrupt(SafetyReason::ProfileChanged);
+        if changed_layout {
+            self.feedback = Some(Feedback::Slot { first: false });
+        }
         self.profile = profile;
         self.left = Selection::default();
         self.right = Selection::default();
@@ -363,7 +382,7 @@ impl Machine {
         let start = Action::StartDrag {
             owner,
             anchor: target.anchor,
-            panel_switch: target.slot.panel_switch_pos,
+            panel_switch: target.slot.coords.panel_switch_pos,
             horizontal_only: target.horizontal_only,
             button,
             handshake_delay_ms: target.curve.handshake_delay_ms,
@@ -386,8 +405,8 @@ impl Machine {
 
     pub(crate) fn blocked_anchor_deadzone(&self, owner: CursorLockOwner) -> Option<f64> {
         let (slot, curve) = self.axis_slot(owner)?;
-        (!slot.is_calibrated()
-            || (owner == CursorLockOwner::Trigger && slot.secondary_pos.is_none()))
+        (!slot.coords.is_calibrated()
+            || (owner == CursorLockOwner::Trigger && slot.coords.secondary_pos.is_none()))
         .then_some(curve.deadzone)
     }
 
@@ -413,13 +432,13 @@ impl Machine {
 
     fn drag_target(&self, owner: CursorLockOwner) -> Option<DragTarget<'_>> {
         let (slot, curve) = self.axis_slot(owner)?;
-        if !slot.is_calibrated() {
+        if !slot.coords.is_calibrated() {
             return None;
         }
         let anchor = if owner == CursorLockOwner::Trigger {
-            slot.secondary_pos?
+            slot.coords.secondary_pos?
         } else {
-            slot.pos
+            slot.coords.pos
         };
         Some(DragTarget {
             slot,
@@ -610,9 +629,31 @@ impl Machine {
             NextRightSlot => self.cycle_slot(StickBinding::Right, true, actions),
             PrevSlotPage => self.cycle_page(false, actions),
             NextSlotPage => self.cycle_page(true, actions),
+            PrevLayout | NextLayout => {
+                if let Some(layouts) = self
+                    .profile
+                    .layouts
+                    .as_deref()
+                    .filter(|layouts| layouts.len() > 1)
+                {
+                    if let Some(index) = layouts
+                        .iter()
+                        .position(|layout| layout.id == self.profile.active_layout_id)
+                    {
+                        let next = layouts[wrap(index, layouts.len(), command == NextLayout)]
+                            .id
+                            .clone();
+                        self.stop_drag(actions);
+                        actions.push(Action::ActivateLayout(next));
+                    }
+                }
+            }
             ResetActiveSlot => {
                 let (_, slot) = self.selected(self.displayed_stick);
-                if let Some(pos) = slot.and_then(|slot| slot.reset_pos) {
+                if let Some(pos) = slot
+                    .filter(|slot| slot.coords.is_calibrated())
+                    .and_then(|slot| slot.coords.reset_pos)
+                {
                     self.stop_drag(actions);
                     actions.push(Action::Macro(vec![MacroStep::ClickPoint {
                         pos,
@@ -746,6 +787,8 @@ fn binding_label(trigger: &TriggerConfig) -> Option<String> {
     steps.iter().find_map(|step| match step {
         MacroStep::KeyChord { keys } => Some(keys.join("+")),
         MacroStep::Internal { command } => match command {
+            InternalCommand::PrevLayout => Some("上一布局".into()),
+            InternalCommand::NextLayout => Some("下一布局".into()),
             InternalCommand::PrevSlotPage => Some("上一槽位页".into()),
             InternalCommand::NextSlotPage => Some("下一槽位页".into()),
             InternalCommand::MouseMiddleClick => Some("鼠标中键".into()),
@@ -784,15 +827,16 @@ mod tests {
 
     fn calibrated_profile() -> AppProfile {
         let mut profile = default_profile();
+        profile.layouts = None; // Legacy fixture: the machine migrates these points on load.
         let lift = &mut profile.pages[0].slots[0];
-        lift.pos = point(0.2, 0.7);
-        lift.secondary_pos = Some(point(0.21, 0.8));
-        lift.calibrated = Some(true);
+        lift.coords.pos = point(0.2, 0.7);
+        lift.coords.secondary_pos = Some(point(0.21, 0.8));
+        lift.coords.calibrated = Some(true);
         let hdr = &mut profile.pages[2].slots[0];
-        hdr.pos = point(0.7, 0.7);
-        hdr.panel_switch_pos = Some(point(0.5, 0.65));
+        hdr.coords.pos = point(0.7, 0.7);
+        hdr.coords.panel_switch_pos = Some(point(0.5, 0.65));
         hdr.button = MouseButton::Middle;
-        hdr.calibrated = Some(true);
+        hdr.coords.calibrated = Some(true);
         profile
     }
 
@@ -804,6 +848,113 @@ mod tests {
         assert!(machine.set_connected(true).is_empty());
         assert_eq!(machine.mode(), MachineMode::AnchorMode);
         machine
+    }
+
+    #[test]
+    fn layout_commands_wrap_release_the_drag_and_project_only_selected_coordinates() {
+        use InternalCommand::{NextLayout, PrevLayout, ResetActiveSlot};
+        let mut profile = calibrated_profile();
+        profile.sync_layout();
+        let slot_id = profile.pages[0].slots[0].id.clone();
+        let mut gallery = profile.pages[0].slots[0].coords;
+        gallery.pos = point(0.4, 0.5);
+        gallery.secondary_pos = Some(point(0.55, 0.7));
+        gallery.reset_pos = Some(point(0.8, 0.9));
+        gallery.panel_switch_pos = Some(point(0.6, 0.3));
+        profile.layouts.as_mut().unwrap()[1]
+            .coords
+            .insert(slot_id.clone(), gallery);
+        for (key, command) in [("X", NextLayout), ("Y", PrevLayout), ("B", ResetActiveSlot)] {
+            profile.bindings.insert(
+                key.into(),
+                TriggerConfig::Instant {
+                    action: vec![MacroStep::Internal { command }],
+                },
+            );
+        }
+        let mut machine = running(profile);
+        let drag = |m: &mut Machine, owner| match m.request_drag(owner).pop().unwrap() {
+            Action::StartDrag {
+                anchor,
+                panel_switch,
+                ..
+            } => (anchor, panel_switch),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(
+            drag(&mut machine, CursorLockOwner::LeftStick),
+            (point(0.2, 0.7), None)
+        );
+        let commit = |m: &mut Machine, actions: Vec<Action>| {
+            let Some(Action::ActivateLayout(id)) = actions.last() else {
+                panic!("missing layout switch")
+            };
+            m.activate_layout(id.clone());
+        };
+        let actions = machine.button("X", true, 0);
+        assert_eq!(
+            actions,
+            [
+                Action::MouseUp(MouseButton::Left),
+                Action::ResetAxis(CursorLockOwner::LeftStick),
+                Action::ActivateLayout("gallery_open".into())
+            ]
+        );
+        assert_eq!(machine.profile().active_layout_id, "default");
+        commit(&mut machine, actions);
+        let state = machine.runtime_state(false);
+        assert_eq!(
+            (
+                state.active_layout_id.as_str(),
+                state.active_layout_name.as_str()
+            ),
+            ("gallery_open", "展开画廊")
+        );
+        assert_eq!(
+            machine.feedback.take(),
+            Some(Feedback::Slot { first: false })
+        );
+        assert_eq!(machine.profile().pages[0].slots[0].coords, gallery);
+        assert_eq!(
+            drag(&mut machine, CursorLockOwner::LeftStick),
+            (gallery.pos, gallery.panel_switch_pos)
+        );
+        assert_eq!(
+            drag(&mut machine, CursorLockOwner::Trigger),
+            (gallery.secondary_pos.unwrap(), gallery.panel_switch_pos)
+        );
+        assert!(
+            matches!(machine.button("B",true,4).last(),Some(Action::Macro(steps))
+            if matches!(steps.as_slice(), [MacroStep::ClickPoint { pos, .. }] if Some(*pos) == gallery.reset_pos))
+        );
+        machine.button("X", false, 8);
+        let actions = machine.button("X", true, 12);
+        commit(&mut machine, actions);
+        assert_eq!(machine.profile().active_layout_id, "scopes_open");
+        assert!(machine.request_drag(CursorLockOwner::LeftStick).is_empty());
+        assert!(machine.request_drag(CursorLockOwner::Trigger).is_empty());
+        machine.button("B", false, 14);
+        assert!(machine.button("B", true, 16).is_empty());
+        machine.button("X", false, 20);
+        let actions = machine.button("X", true, 24);
+        commit(&mut machine, actions);
+        assert_eq!(
+            drag(&mut machine, CursorLockOwner::LeftStick),
+            (point(0.2, 0.7), None)
+        );
+        let actions = machine.button("Y", true, 28);
+        commit(&mut machine, actions);
+        assert_eq!(machine.profile().active_layout_id, "scopes_open");
+
+        // A separately calibrated reset point is still blocked when the main slot is disabled.
+        let mut profile = machine.profile().clone();
+        gallery.calibrated = Some(false);
+        profile.layouts.as_mut().unwrap()[2]
+            .coords
+            .insert(slot_id, gallery);
+        let mut machine = running(profile);
+        assert!(machine.button("B", true, 0).is_empty());
+        assert!(machine.request_drag(CursorLockOwner::Trigger).is_empty());
     }
 
     #[test]

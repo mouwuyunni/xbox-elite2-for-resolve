@@ -39,13 +39,9 @@ pub(crate) enum AnchorKind {
     Drag1d,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AnchorSlot {
-    pub id: String,
-    pub label: String,
-    pub kind: AnchorKind,
-    pub button: MouseButton,
+pub(crate) struct SlotCoords {
     pub pos: RelativePoint,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calibrated: Option<bool>,
@@ -55,22 +51,27 @@ pub(crate) struct AnchorSlot {
     pub reset_pos: Option<RelativePoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_switch_pos: Option<RelativePoint>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sensitivity_scale: Option<f64>,
 }
 
-impl AnchorSlot {
+impl SlotCoords {
+    fn uncalibrated() -> Self {
+        Self {
+            pos: RelativePoint {
+                rel_x: 0.0,
+                rel_y: 0.0,
+            },
+            calibrated: Some(false),
+            secondary_pos: None,
+            reset_pos: None,
+            panel_switch_pos: None,
+        }
+    }
+
     pub(crate) fn is_calibrated(&self) -> bool {
         self.calibrated.unwrap_or(true)
     }
 
     fn validate(&self, path: &str) -> io::Result<()> {
-        if self.id.trim().is_empty() {
-            return Err(invalid(format!("{path}.id 不能为空")));
-        }
-        if !valid_scale(self.sensitivity_scale) {
-            return Err(invalid(format!("{path}.sensitivityScale 必须为正数")));
-        }
         for (field, pos) in [
             ("pos", Some(self.pos)),
             ("secondaryPos", self.secondary_pos),
@@ -82,6 +83,55 @@ impl AnchorSlot {
             }
         }
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LayoutPreset {
+    pub id: String,
+    pub name: String,
+    pub coords: BTreeMap<String, SlotCoords>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RecenterDragConfig {
+    pub enabled: bool,
+    pub edge_margin_px: u32,
+}
+
+impl Default for RecenterDragConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            edge_margin_px: 24,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AnchorSlot {
+    pub id: String,
+    pub label: String,
+    pub kind: AnchorKind,
+    pub button: MouseButton,
+    #[serde(flatten)]
+    pub coords: SlotCoords,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity_scale: Option<f64>,
+}
+
+impl AnchorSlot {
+    fn validate(&self, path: &str) -> io::Result<()> {
+        if self.id.trim().is_empty() {
+            return Err(invalid(format!("{path}.id 不能为空")));
+        }
+        if !valid_scale(self.sensitivity_scale) {
+            return Err(invalid(format!("{path}.sensitivityScale 必须为正数")));
+        }
+        self.coords.validate(path)
     }
 }
 
@@ -111,6 +161,8 @@ pub(crate) enum InternalCommand {
     NextRightSlot,
     PrevSlotPage,
     NextSlotPage,
+    PrevLayout,
+    NextLayout,
     ResetActiveSlot,
     ToggleSuspend,
     OpenMainWindow,
@@ -426,6 +478,10 @@ pub(crate) struct AppProfile {
     pub hud_position: Option<HudPosition>,
     pub version: u32,
     pub active_layout_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layouts: Option<Vec<LayoutPreset>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recenter_drag: Option<RecenterDragConfig>,
     pub left_stick_curve: StickCurveConfig,
     pub right_stick_curve: StickCurveConfig,
     pub trigger_curve: StickCurveConfig,
@@ -437,6 +493,63 @@ pub(crate) struct AppProfile {
 }
 
 impl AppProfile {
+    // All runtime coordinate reads use the active projection in pages. Missing
+    // slots must clear every legacy point, including reset and panel-switch.
+    pub(crate) fn sync_layout(&mut self) {
+        const BUILTINS: [(&str, &str); 3] = [
+            ("default", "默认单屏"),
+            ("gallery_open", "展开画廊"),
+            ("scopes_open", "浮动示波器"),
+        ];
+        let layouts = self.layouts.get_or_insert_with(Vec::new);
+        if layouts.is_empty() {
+            let coords = self
+                .pages
+                .iter()
+                .flat_map(|page| &page.slots)
+                .map(|slot| (slot.id.clone(), slot.coords))
+                .collect();
+            let name = BUILTINS
+                .iter()
+                .find(|(id, _)| *id == self.active_layout_id)
+                .map_or(self.active_layout_id.as_str(), |(_, name)| *name);
+            layouts.push(LayoutPreset {
+                id: self.active_layout_id.clone(),
+                name: name.to_owned(),
+                coords,
+            });
+            layouts.extend(
+                BUILTINS
+                    .into_iter()
+                    .filter(|(id, _)| *id != self.active_layout_id)
+                    .map(|(id, name)| LayoutPreset {
+                        id: id.into(),
+                        name: name.into(),
+                        coords: BTreeMap::new(),
+                    }),
+            );
+        }
+        if let Some(layout) = layouts
+            .iter()
+            .find(|layout| layout.id == self.active_layout_id)
+        {
+            for slot in self.pages.iter_mut().flat_map(|page| &mut page.slots) {
+                slot.coords = layout
+                    .coords
+                    .get(&slot.id)
+                    .copied()
+                    .unwrap_or_else(SlotCoords::uncalibrated);
+            }
+        }
+    }
+
+    pub(crate) fn active_layout(&self) -> Option<&LayoutPreset> {
+        self.layouts
+            .as_ref()?
+            .iter()
+            .find(|layout| layout.id == self.active_layout_id)
+    }
+
     pub(crate) fn validate(&self) -> io::Result<()> {
         if self
             .haptics
@@ -457,6 +570,31 @@ impl AppProfile {
             ("cursorCurve", self.cursor_curve),
         ] {
             curve.validate(name)?;
+        }
+        if self
+            .recenter_drag
+            .is_some_and(|config| !(8..=120).contains(&config.edge_margin_px))
+        {
+            return Err(invalid(
+                "recenterDrag.edgeMarginPx 必须在 8..=120 范围内".into(),
+            ));
+        }
+        if let Some(layouts) = &self.layouts {
+            let mut ids = BTreeSet::new();
+            for (i, layout) in layouts.iter().enumerate() {
+                if layout.id.trim().is_empty() || !ids.insert(&layout.id) {
+                    return Err(invalid(format!("layouts[{i}].id 为空或重复")));
+                }
+                if layout.name.trim().is_empty() {
+                    return Err(invalid(format!("layouts[{i}].name 不能为空")));
+                }
+                for (id, coords) in &layout.coords {
+                    coords.validate(&format!("layouts[{i}].coords.{id}"))?;
+                }
+            }
+            if !layouts.is_empty() && !ids.contains(&self.active_layout_id) {
+                return Err(invalid("activeLayoutId 未匹配任何布局".into()));
+            }
         }
         let mut page_ids = BTreeSet::new();
         let mut slot_ids = BTreeSet::new();
@@ -494,10 +632,12 @@ impl ProfileStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(default_profile()),
             Err(error) => return Err(error),
         };
-        Ok(serde_json::from_slice::<AppProfile>(&bytes)
+        let mut profile = serde_json::from_slice::<AppProfile>(&bytes)
             .ok()
             .filter(|profile| profile.validate().is_ok())
-            .unwrap_or_else(default_profile))
+            .unwrap_or_else(default_profile);
+        profile.sync_layout();
+        Ok(profile)
     }
 
     pub(crate) fn save(&self, profile: &AppProfile) -> io::Result<()> {
@@ -587,14 +727,7 @@ fn page(
                 label: (*label).into(),
                 kind,
                 button: MouseButton::Left,
-                pos: RelativePoint {
-                    rel_x: 0.0,
-                    rel_y: 0.0,
-                },
-                calibrated: Some(false),
-                secondary_pos: None,
-                reset_pos: None,
-                panel_switch_pos: None,
+                coords: SlotCoords::uncalibrated(),
                 sensitivity_scale: None,
             })
             .collect(),
@@ -680,7 +813,9 @@ pub(crate) fn default_profile() -> AppProfile {
         add_node.clone(),
     ];
 
-    AppProfile {
+    let mut profile = AppProfile {
+        layouts: None,
+        recenter_drag: Some(RecenterDragConfig::default()),
         haptics: Some(HapticsConfig::default()),
         hud_position: Some(HudPosition::Bottom),
         version: PROFILE_VERSION,
@@ -764,7 +899,9 @@ pub(crate) fn default_profile() -> AppProfile {
                 command: MouseLeftHold,
             }]),
         )]),
-    }
+    };
+    profile.sync_layout();
+    profile
 }
 
 #[cfg(test)]
@@ -864,6 +1001,91 @@ mod tests {
     }
 
     #[test]
+    fn v1_store_migrates_every_point_and_preserves_custom_layout_id() {
+        let dir = std::env::temp_dir().join(format!("elite2-v1-layout-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = ProfileStore::in_app_data(&dir);
+        let mut legacy = default_profile();
+        legacy.layouts = None;
+        legacy.recenter_drag = None;
+        let coordinates = SlotCoords {
+            pos: RelativePoint {
+                rel_x: 0.1,
+                rel_y: 0.2,
+            },
+            calibrated: None,
+            secondary_pos: Some(RelativePoint {
+                rel_x: 0.3,
+                rel_y: 0.4,
+            }),
+            reset_pos: Some(RelativePoint {
+                rel_x: 0.5,
+                rel_y: 0.6,
+            }),
+            panel_switch_pos: Some(RelativePoint {
+                rel_x: 0.7,
+                rel_y: 0.8,
+            }),
+        };
+        legacy.pages[0].slots[0].coords = coordinates;
+        for active in ["gallery_open", "custom"] {
+            legacy.active_layout_id = active.into();
+            fs::write(&store.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            let migrated = store.load().unwrap();
+            migrated.validate().unwrap();
+            assert_eq!(migrated.active_layout_id, active);
+            assert_eq!(migrated.pages, legacy.pages);
+            let layout = migrated.active_layout().unwrap();
+            for slot in legacy.pages.iter().flat_map(|page| &page.slots) {
+                assert_eq!(layout.coords.get(&slot.id), Some(&slot.coords));
+            }
+            assert!(migrated
+                .layouts
+                .as_ref()
+                .unwrap()
+                .iter()
+                .filter(|layout| layout.id != active)
+                .all(|layout| layout.coords.is_empty()));
+            assert_eq!(
+                migrated.recenter_drag.unwrap_or_default().edge_margin_px,
+                24
+            );
+            store.save(&migrated).unwrap();
+            assert_eq!(store.load().unwrap(), migrated);
+        }
+        fs::remove_file(&store.path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_layout_metadata_coordinates_and_physical_margins() {
+        let base = serde_json::to_value(default_profile()).unwrap();
+        assert_eq!(
+            base["recenterDrag"],
+            json!({"enabled":true,"edgeMarginPx":24})
+        );
+        for (pointer, value) in [
+            ("/layouts/0/id", json!(" ")),
+            ("/layouts/1/id", json!("default")),
+            ("/layouts/0/name", json!(" ")),
+            ("/activeLayoutId", json!("missing")),
+            ("/layouts/0/coords/primary_lift/pos/relX", json!(-0.01)),
+            ("/recenterDrag/edgeMarginPx", json!(7)),
+            ("/recenterDrag/edgeMarginPx", json!(121)),
+        ] {
+            let mut invalid = base.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                serde_json::from_value::<AppProfile>(invalid)
+                    .unwrap()
+                    .validate()
+                    .is_err(),
+                "{pointer}"
+            );
+        }
+    }
+
+    #[test]
     fn existing_profiles_can_omit_the_new_optional_fields() {
         let mut value = serde_json::to_value(default_profile()).unwrap();
         for field in ["haptics", "hudPosition", "cursorOverrides"] {
@@ -892,7 +1114,7 @@ mod tests {
             HudPosition::Bottom
         );
         assert!(profile.cursor_overrides.is_empty());
-        assert!(profile.pages[0].slots[0].is_calibrated());
+        assert!(profile.pages[0].slots[0].coords.is_calibrated());
     }
 
     #[test]

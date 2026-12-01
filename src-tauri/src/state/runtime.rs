@@ -39,6 +39,10 @@ pub(crate) struct RuntimeState {
     pub is_resolve_focused: bool,
     pub controller_connected: bool,
     pub uipi_mismatch: bool,
+    #[serde(default)]
+    pub active_layout_id: String,
+    #[serde(default)]
+    pub active_layout_name: String,
     pub active_page_name: String,
     pub active_slot_id: String,
     pub active_slot_label: String,
@@ -88,7 +92,7 @@ mod tests {
             to_value(state).unwrap(),
             json!({
                 "isVirtualMouseDown": false, "mode": "anchor", "isResolveFocused": true, "controllerConnected": false,
-                "uipiMismatch": false, "activePageName": "", "activeSlotId": "",
+                "uipiMismatch": false, "activeLayoutId": "", "activeLayoutName": "", "activePageName": "", "activeSlotId": "",
                 "activeSlotLabel": "", "activeLayerId": null, "activeLayerLabel": null,
                 "activeHints": [], "cursorLockOwner": "left_stick"
             })

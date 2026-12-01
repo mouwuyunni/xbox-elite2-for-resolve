@@ -1,7 +1,7 @@
 # PROJECT_STATUS.md — 项目进度与交接看板
 
 * **项目名称**：`xbox-elite2-for-resolve`
-* **当前阶段**：`Phase 4 Batch 2 进行中（多布局与边缘重抓 SPEC 契约与前端交互已落盘，待 Codex 完成后端落地）`
+* **当前阶段**：`Phase 4 Batch 2 后端已验收，待反重力联调、打包并发布 v0.1.3`
 * **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` 锁定（已含 Batch 1 与 Batch 2 向后兼容扩展）。
 
 ---
@@ -42,36 +42,26 @@
 - [x] Batch 1 契约与前端：`docs/SPEC.md` 锁定 `haptics`、`hudPosition`、`isVirtualMouseDown`；完成光环按压缩圈与手感页震动/HUD 停靠卡片
 - [x] Batch 1 后端（Codex）与发布：XInput 盲操微震、多屏 HUD 停靠、左键按压态与混合宏保序，已合流打包并通过 `gh` 发布 `v0.1.2`
 - [x] Batch 2 契约与前端：`docs/SPEC.md` 锁定 `layouts`、`recenterDrag`、`prev_layout`/`next_layout` 与 `activeLayoutId`/`activeLayoutName`；完成总览/标定页多布局切换、新建（支持复制当前坐标）/删除、v1 无损迁移与手感页边缘重抓开关及边距滑块
-- [ ] Batch 2 后端（Codex）：多布局坐标解析与 v1 无损迁移、`prev_layout`/`next_layout` 指令、屏幕边缘分段重抓（Re-center Drag）及后端版本对齐 `0.1.3`
+- [x] Batch 2 后端（Codex）：多布局坐标解析与 v1 无损迁移、`prev_layout`/`next_layout` 指令、屏幕边缘分段重抓（Re-center Drag）及后端版本对齐 `0.1.3`
 - [ ] Batch 3（按需拉取）：变频连发轴原语（剪辑页穿梭）、便携 `.exe` 一键热更新、可视化贝塞尔曲线 / 宏与槽位编辑器
 
 ---
 
 ## 下一步交接入口（可直接复制给对应 AI）
 
-### 给 Codex 的 Batch 2 后端开工入口
+### 给反重力的 v0.1.3 发布交接
 
-> `docs/SPEC.md` 已按「契约先行」锁定 Batch 2 向后兼容扩展字段：`AppProfile.layouts?: LayoutPreset[]`、`AppProfile.recenterDrag?: RecenterDragConfig`、`InternalCommand` 新增 `"prev_layout" | "next_layout"`、`RuntimeState` 新增 `activeLayoutId?: string` / `activeLayoutName?: string`。前端多布局管理 UI、v1 无损迁移同步与边缘重抓参数调节已推送至 `origin/main`。
->
-> 请 Codex 在 `src-tauri/` 侧完成 Batch 2 后端两项核心能力（严禁修改 `src/`）：
-> 1. **多布局坐标预设（`profile.layouts` + 兼容迁移 + 切布局指令）**：
->    - `profile.rs` 增加 `SlotCoords`、`LayoutPreset` 与 `AppProfile.layouts: Option<Vec<LayoutPreset>>`，校验布局 ID 非空唯一、坐标合法且 `activeLayoutId` 命中已有布局；加载旧版无 `layouts` 的 `profile.json` 时自动将 `pages[].slots[]` 坐标迁入 `activeLayoutId` 布局，标定结果零丢失。
->    - `machine.rs` 拖拽起手/亮度环/复位点/切页点按当前生效布局（`activeLayoutId`）解析坐标（兼容同步 `pages[].slots[]`）；支持 `prev_layout` / `next_layout` 循环切换布局（切布局前安全释放当前拖拽、触发轻震反馈、回写 `activeLayoutId` 并通过 `RuntimeState.activeLayoutId` / `activeLayoutName` 广播给前端与 HUD）。
-> 2. **屏幕边缘分段重抓（Re-center Drag，`profile.recenterDrag`）**：
->    - `profile.rs` 增加 `RecenterDragConfig { enabled: bool, edge_margin_px: u32 }`（`camelCase`：`edgeMarginPx`，默认 `enabled: true, edgeMarginPx: 24`，校验范围 `8..=120`）。
->    - 在 `output/win32.rs` 已有 `DragPhase` 状态机中实现边界监测与分段重抓：拖拽中若物理光标距当前 Resolve 客户区或所在显示器工作区边界 `< edgeMarginPx`，在同一 `CursorLock` 所有者与同一目标窗口内按「`MOUSEUP` → 跳回槽位锚点 → 等待 `handshakeDelayMs` → 命中校验并 `MOUSEDOWN` → 续拖」完成无缝重抓；任一子阶段均可被看门狗/失焦/物理鼠标接管/抢占即时中断并安全释放。
-> 3. **版本号同步与单测**：
->    - `Cargo.toml`、`Cargo.lock` 与 `tauri.conf.json` 同步升至 `0.1.3`；补充 v1 迁入多布局、切布局读不同坐标、边缘重抓各子阶段与中途看门狗中断单测；跑通 `cargo check --locked && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings` 并推送 `origin/main`。
->
-> 完成后由反重力汇整合流、打包 `v0.1.3` Release EXE 并直接通过 `gh` 自动发布到 GitHub Releases（供用户在 `v0.1.2` 软件内直接点击「检查更新」实测拉取新版！）。
+1. 拉取 `origin/main`，对齐前端版本与更新日志。手柄触发 `prev_layout` / `next_layout` 时，后端已通过 `state_changed` 推送新布局。当前总览与标定界面使用本地 profile 快照，`useProfile` 仅在初始化或主动刷新时重新读取。请在运行时布局变化时同步快照，并验证此后编辑或保存配置会保留手柄选中的布局。
+2. 用已标定的 v0.1.2 配置验证升级后四类坐标保留。实机检查边缘续拖、松杆、失焦及物理鼠标接管，覆盖左键色轮、中键槽位和不同缩放的副屏。
+3. 汇整 Release EXE，通过 `gh` 发布 `v0.1.3` 并核对可下载附件。从 v0.1.2 软件内点击「检查更新」，验证能找到新版并打开正确的下载入口。
 
 ---
 
 ## 最近交接记录（Session Log）
 | 日期 | 协作者 | 完成内容 | 验证状态 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-01 | Codex | Batch 2 后端完成。`state/profile.rs` 迁移旧标定并同步当前布局的四类坐标；`state/machine.rs`、`state/runtime.rs`、`backend.rs` 接入安全切布局、轻震、状态广播和后台持久化。`output/win32.rs`、`output/win32/drag.rs`、`resolve/mod.rs` 实现可中断的边界重抓并保留握手期间的位移。`Cargo.toml`、`Cargo.lock`、`tauri.conf.json` 已对齐 0.1.3。IPC 实现对齐 9d73b88 已锁定字段和内部指令。 | `cargo check --locked`、`cargo test --locked`（50/50）、严格 Clippy 均通过。下一棒由反重力同步配置台的手柄布局变化、实测边缘重抓、打包并用 gh 发布 v0.1.3，再从 v0.1.2 验证更新。 |
 | 2026-12-01 | Antigravity | 启动 Phase 4 Batch 2（契约先行 + 前端落地）。在 `docs/SPEC.md` 锁定 `SlotCoords`、`LayoutPreset`、`RecenterDragConfig`、`AppProfile.layouts`/`recenterDrag`、`InternalCommand`（`prev_layout`/`next_layout`）与 `RuntimeState.activeLayoutId`/`activeLayoutName`；在 `src/ipc/` 补齐类型、默认 3 布局预设、v1 无损迁移、严格校验与 Mock 同步；在 `calibrationUtils.ts` 实现多布局坐标双写同步与增删切换；在 `CalibrationView.tsx` 与 `DashboardView.tsx` 落地多布局一键切换与新建（支持复制当前坐标）/删除；在 `TuningView.tsx` 落地 Re-center Drag 开关与触发边距滑块。未改动 `src-tauri/` 任何文件。下一棒交由 Codex 完成 Batch 2 后端落地。 | `npm.cmd run build` 零报错通过，Node 回归脚本验证 v1 无损迁移、切布局隔离、新建复制与 `recenterDrag` 校验全部通过（`BATCH2_CHECKS_PASSED`）。 |
 | 2026-12-01 | Antigravity | 拉取 Codex Batch 1 后端提交（`458a1a5`）完成 `v0.1.2` 前后端汇整合流，并通过 `gh release create` 自动发布 `v0.1.2` 至 GitHub Releases（已验证附件 `xbox-elite2-for-resolve.exe` 上传完成）。同步 `package.json` 与 `src/config/release.ts` 至 `0.1.2` 并覆盖桌面端 EXE。 | `tsc --noEmit && vite build`、`tauri build --no-bundle` 与 `gh release view v0.1.2` 均通过。 |
 | 2026-12-01 | Codex | 完成 Batch 1 后端。`src-tauri/src/input/xinput.rs` 与 `backend.rs` 调度 24 ms 脉冲、双震和强制归零。`resolve/` 与 `windows_ui.rs` 按主窗口显示器工作区停靠 HUD。`state/{profile,runtime,machine,trigger}.rs` 与 `output/win32.rs` 实现兼容字段、实际左键按压状态和混合宏保序及中断取消。`Cargo.toml`、`Cargo.lock` 与 `tauri.conf.json` 已对齐 0.1.2。IPC 实现对齐 4bae4dd 已锁定的三个字段，无新增命令或事件。 | `cargo check --locked`、`cargo test --locked`（42/42）、`cargo clippy --locked --all-targets -- -D warnings` 通过。手柄震感、真实 Resolve 混合 DPI 跨屏及光环联动待实机复核，下一棒由反重力汇整打包 v0.1.2。 |
 | 2026-12-01 | Antigravity | 启动 Phase 4 Batch 1（契约先行 + 前端同步落地）。在 `docs/SPEC.md` 新增 3 个向后兼容字段：`AppProfile.haptics`、`AppProfile.hudPosition` 与 `RuntimeState.isVirtualMouseDown`，同步更新第 6 节多屏 HUD 定位说明；在 `src/ipc/` 补齐类型、默认解析、强校验与 Mock 开关；在 `CursorHaloWindow.tsx` 接入 `isVirtualMouseDown` 左键按压缩圈与高亮反馈；在 `TuningView.tsx` 新增「XInput 盲操微震反馈 + HUD 停靠位置」M3 Expressive Bento 配置卡片。未改动 `src-tauri/` 任何文件。下一棒交由 Codex 按 `docs/SPEC.md` 实现 Batch 1 后端四项能力。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过。 |
-| 2026-12-01 | Antigravity | 拉取 Codex 后端四项整改（`39e80ed`）完成 `v0.1.1` 前后端汇整合流。更新 `package.json` 与 `src/config/release.ts` 版本号至 `v0.1.1` 并补充简短功能更新日志；执行 `tauri build --no-bundle` 重新编译独立 Release `.exe` 并覆盖桌面端；推送 `v0.1.1` 标签至 `origin`。未改动 `src-tauri/` 与 IPC 契约。 | `tsc --noEmit && vite build` 与 `tauri build --no-bundle`（Release 优化编译）均零报错通过，桌面 `Xbox Elite 2 for Resolve.exe` 已更新。 |

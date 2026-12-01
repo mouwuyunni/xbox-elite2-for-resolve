@@ -45,8 +45,10 @@ pub(crate) struct Backend {
     safety: Arc<InputSafety>,
     worker: Mutex<Option<JoinHandle<()>>>,
     motors: Arc<Motors>,
-    store: ProfileStore,
-    profile_write: Mutex<()>,
+    store: Arc<ProfileStore>,
+    // Serializes atomic file replacements. A full IPC save supersedes layout
+    // snapshots queued by the previous profile, even if the disk writer lags.
+    profile_write: Arc<Mutex<u64>>,
 }
 
 impl Backend {
@@ -58,6 +60,10 @@ impl Backend {
     ) -> Result<Self, String> {
         let profile = store.load().map_err(|error| error.to_string())?;
         let machine = Machine::new(profile).map_err(|error| error.to_string())?;
+        let store = Arc::new(store);
+        let profile_write = Arc::new(Mutex::new(0));
+        let layout_store = Arc::clone(&store);
+        let layout_epoch = Arc::clone(&profile_write);
         let wake = Arc::new(WakeEvent::new().map_err(|error| error.to_string())?);
         let safety = Arc::new(InputSafety::default());
         let (jobs, inbox) = mpsc::channel::<Job>();
@@ -83,6 +89,29 @@ impl Backend {
                         return;
                     }
                 };
+                let (layout_tx, layout_rx) = mpsc::channel::<(u64, AppProfile)>();
+                let writer_app = app.clone();
+                let writer = thread::Builder::new()
+                    .name("resolve-layout-save".into())
+                    .spawn(move || {
+                        write_layouts(&layout_store, &layout_epoch, layout_rx, |error| {
+                            post(
+                                &writer_app,
+                                "watchdog_alert",
+                                WatchdogAlert {
+                                    code: "layout_save_failed".into(),
+                                    message: format!("当前布局尚未保存：{error}"),
+                                },
+                            );
+                        });
+                    });
+                let writer = match writer {
+                    Ok(writer) => writer,
+                    Err(error) => {
+                        let _ = ready.send(Err(error.to_string()));
+                        return;
+                    }
+                };
                 let mut engine = Engine::new(
                     app,
                     machine,
@@ -90,6 +119,7 @@ impl Backend {
                     Arc::clone(&worker_safety),
                     overlays,
                     Arc::clone(&worker_motors),
+                    layout_tx,
                 );
                 if ready.send(Ok(())).is_err() {
                     return;
@@ -102,6 +132,11 @@ impl Backend {
                 if worker_safety.releases_pending() {
                     worker_safety.release_all();
                 }
+                // Close unanswered IPC jobs before draining the writer. An IPC
+                // caller can be waiting for its reply while holding profile_write.
+                drop(inbox);
+                drop(engine);
+                let _ = writer.join();
             })
             .map_err(|error| error.to_string())?;
         if let Err(error) = startup
@@ -118,7 +153,7 @@ impl Backend {
             worker: Mutex::new(Some(worker)),
             motors,
             store,
-            profile_write: Mutex::new(()),
+            profile_write,
         })
     }
 
@@ -141,15 +176,20 @@ impl Backend {
         response.recv().map_err(|_| WORKER_STOPPED.into())
     }
 
-    pub(crate) fn save_profile(&self, profile: AppProfile) -> Result<(), String> {
-        let _write = self
+    pub(crate) fn save_profile(&self, mut profile: AppProfile) -> Result<(), String> {
+        profile.validate().map_err(|error| error.to_string())?;
+        profile.sync_layout();
+        let mut epoch = self
             .profile_write
             .lock()
             .map_err(|error| error.to_string())?;
         self.store
             .save(&profile)
             .map_err(|error| error.to_string())?;
+        *epoch = epoch.wrapping_add(1);
+        let updated_epoch = *epoch;
         self.call(move |engine| {
+            engine.profile_epoch = updated_epoch;
             let actions = engine.machine.replace_profile(profile);
             engine.dispatch(actions);
         })
@@ -197,6 +237,29 @@ impl Backend {
                 ),
             },
         );
+    }
+}
+
+fn write_layouts(
+    store: &ProfileStore,
+    current_epoch: &Mutex<u64>,
+    snapshots: mpsc::Receiver<(u64, AppProfile)>,
+    report_error: impl Fn(std::io::Error),
+) {
+    while let Ok(first) = snapshots.recv() {
+        let (epoch, profile) = snapshots.try_iter().last().unwrap_or(first);
+        let result = {
+            let current = current_epoch
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if epoch != *current {
+                continue;
+            }
+            store.save(&profile)
+        };
+        if let Err(error) = result {
+            report_error(error);
+        }
     }
 }
 
@@ -262,6 +325,8 @@ impl Axis {
 pub(crate) struct Engine {
     app: AppHandle,
     machine: Machine,
+    profile_epoch: u64,
+    layout_tx: mpsc::Sender<(u64, AppProfile)>,
     xinput: XInput,
     edges: ControllerEdges,
     connected: bool,
@@ -288,10 +353,13 @@ impl Engine {
         safety: Arc<InputSafety>,
         overlays: OverlayWindows,
         motors: Arc<Motors>,
+        layout_tx: mpsc::Sender<(u64, AppProfile)>,
     ) -> Self {
         Self {
             app,
             machine,
+            layout_tx,
+            profile_epoch: 0,
             focus,
             overlays,
             xinput: XInput::new(motors),
@@ -705,6 +773,17 @@ impl Engine {
                     Ok(())
                 }
                 Action::Macro(steps) => self.executor.macro_steps(steps),
+                Action::ActivateLayout(id) => {
+                    self.machine.activate_layout(id);
+                    if self
+                        .layout_tx
+                        .send((self.profile_epoch, self.profile()))
+                        .is_err()
+                    {
+                        self.alert("layout_save_failed", "布局保存线程已停止");
+                    }
+                    Ok(())
+                }
                 Action::OrderedStep(step) => {
                     self.executor.ordered_step(step);
                     Ok(())
@@ -738,6 +817,7 @@ impl Engine {
                     handshake_delay_ms,
                 } => {
                     self.executor.enqueue_drag(DragRequest {
+                        recenter: self.machine.profile().recenter_drag.unwrap_or_default(),
                         owner,
                         anchor,
                         panel_switch,
@@ -871,6 +951,33 @@ fn reason_message(reason: SafetyReason) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_writer_drains_latest_switch_and_rejects_stale_profile_snapshots() {
+        let dir = std::env::temp_dir().join(format!("elite2-layout-writer-{}", std::process::id()));
+        let store = ProfileStore::in_app_data(&dir);
+        let epoch = Mutex::new(1);
+        let mut profile = crate::state::profile::default_profile();
+        let (tx, rx) = mpsc::channel();
+        for id in ["gallery_open", "scopes_open"] {
+            profile.active_layout_id = id.into();
+            profile.sync_layout();
+            tx.send((1, profile.clone())).unwrap();
+        }
+        drop(tx);
+        write_layouts(&store, &epoch, rx, |err| panic!("{err}"));
+        assert_eq!(store.load().unwrap(), profile);
+
+        // A full profile import finished while an old controller save was pending.
+        let (tx, rx) = mpsc::channel();
+        tx.send((0, crate::state::profile::default_profile()))
+            .unwrap();
+        drop(tx);
+        write_layouts(&store, &epoch, rx, |err| panic!("{err}"));
+        assert_eq!(store.load().unwrap(), profile);
+        std::fs::remove_file(dir.join("profile.json")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn a_preempted_axis_cannot_steal_back_the_lock_until_it_returns_to_neutral() {

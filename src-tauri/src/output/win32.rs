@@ -384,38 +384,9 @@ enum Stage {
     StartVirtualHold,
 }
 
-#[derive(Debug)]
-pub(crate) struct DragRequest {
-    pub owner: CursorLockOwner,
-    pub anchor: RelativePoint,
-    pub panel_switch: Option<RelativePoint>,
-    pub horizontal_only: bool,
-    pub button: MouseButton,
-    pub handshake_delay_ms: u64,
-}
-
-struct Drag {
-    target: Target,
-    request: DragRequest,
-    origin: POINT,
-    phase: DragPhase,
-    motion: FractionalMotion,
-}
-
-enum DragPhase {
-    SwitchingPanel(Instant),
-    Handshake(Instant),
-    Active,
-}
-
-impl DragPhase {
-    fn deadline(&self) -> Option<Instant> {
-        match self {
-            Self::SwitchingPanel(deadline) | Self::Handshake(deadline) => Some(*deadline),
-            Self::Active => None,
-        }
-    }
-}
+mod drag;
+use drag::Drag;
+pub(crate) use drag::DragRequest;
 
 /// Nested holds are ordered by actual execution. Each inverse retains only its
 /// outstanding keyboard steps; watchdog recovery never replays pointer or internal actions.
@@ -581,7 +552,7 @@ impl Executor {
             return Ok(());
         }
         let drag = self.drag.take().expect("drag owner was checked");
-        if matches!(drag.phase, DragPhase::Active) {
+        if drag.button_down() {
             self.safety
                 .button(drag.target, false, drag.request.button, false)?;
         }
@@ -611,7 +582,12 @@ impl Executor {
     }
 
     pub(crate) fn interrupt(&mut self, restore: bool) -> bool {
-        let released = self.safety.release_all();
+        let safety = Arc::clone(&self.safety);
+        self.interrupt_with(restore, || safety.release_all())
+    }
+
+    fn interrupt_with(&mut self, restore: bool, release: impl FnOnce() -> bool) -> bool {
+        let released = release();
         self.cancel_pending(restore);
         released
     }
@@ -652,26 +628,16 @@ impl Executor {
     pub(crate) fn move_drag(
         &mut self,
         owner: CursorLockOwner,
-        mut delta: Vector,
+        delta: Vector,
     ) -> OutputResult<Vector> {
-        let Some(drag) = self
+        match self
             .drag
             .as_mut()
-            .filter(|drag| drag.request.owner == owner && matches!(drag.phase, DragPhase::Active))
-        else {
-            return Ok(Vector::ZERO);
-        };
-        if drag.request.horizontal_only {
-            delta.y = 0.0;
+            .filter(|drag| drag.request.owner == owner)
+        {
+            Some(drag) => drag.move_by(self.safety.as_ref(), delta, Instant::now()),
+            None => Ok(Vector::ZERO),
         }
-        let (x, y) = drag.motion.push(delta);
-        if x != 0 || y != 0 {
-            self.safety.move_relative(drag.target, true, x, y)?;
-        }
-        Ok(Vector {
-            x: f64::from(x),
-            y: f64::from(y),
-        })
     }
 
     pub(crate) fn move_virtual(&mut self, target: Target, delta: Vector) -> OutputResult<Vector> {
@@ -686,7 +652,7 @@ impl Executor {
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        let drag = self.drag.as_ref().and_then(|drag| drag.phase.deadline());
+        let drag = self.drag.as_ref().and_then(|drag| drag.deadline());
         let queue = self.waiting_until.filter(|_| !self.queue.is_empty());
         drag.into_iter().chain(queue).min()
     }
@@ -711,17 +677,7 @@ impl Executor {
         self.queue.append(&mut self.continuation);
         let now = clock();
         if let Some(drag) = &mut self.drag {
-            match drag.phase {
-                DragPhase::SwitchingPanel(deadline) if now >= deadline => {
-                    drag.phase = Self::warp_to_anchor(&self.safety, drag.target, &drag.request)?;
-                }
-                DragPhase::Handshake(deadline) if now >= deadline => {
-                    self.safety
-                        .button(drag.target, true, drag.request.button, true)?;
-                    drag.phase = DragPhase::Active;
-                }
-                _ => {}
-            }
+            drag.advance(self.safety.as_ref(), &clock)?;
         }
         if self.waiting_until.is_some_and(|until| now < until) {
             return Ok(Progress::Idle);
@@ -806,41 +762,16 @@ impl Executor {
         let active = self.safety.checked_target(target, true)?;
         require_pointer_hit(active)?;
         let origin = cursor_position().ok_or_else(|| failure("无法读取当前光标位置"))?;
-        let phase = if let Some(switch) = request.panel_switch {
+        let panel = request.panel_switch;
+        if let Some(switch) = panel {
             self.click_point(active, switch, MouseButton::Left)?;
-            // Give the panel click time to reach Resolve before moving to the anchor.
-            DragPhase::SwitchingPanel(Instant::now() + Duration::from_millis(12))
-        } else {
-            Self::warp_to_anchor(&self.safety, active, &request)?
-        };
-        let drag = Drag {
-            target: active,
-            request,
-            origin,
-            phase,
-            motion: FractionalMotion::default(),
-        };
+        }
+        let mut drag = Drag::new(active, request, origin, Instant::now());
+        if panel.is_none() {
+            drag.advance(self.safety.as_ref(), &Instant::now)?;
+        }
         self.drag = Some(drag);
         Ok(())
-    }
-
-    fn warp_to_anchor(
-        safety: &InputSafety,
-        target: Target,
-        request: &DragRequest,
-    ) -> OutputResult<DragPhase> {
-        let position = target
-            .client_rect()
-            .and_then(|rect| rect.screen_point(request.anchor))
-            .ok_or_else(|| failure("无法换算 Resolve 拖拽锚点"))?;
-        if !target.hits_editing_client(position) {
-            return Err(OutputError::PointerMiss);
-        }
-        safety.warp(target, position)?;
-        Ok(DragPhase::Handshake(after(
-            Instant::now(),
-            Duration::from_millis(request.handshake_delay_ms),
-        )?))
     }
 
     fn click_point(

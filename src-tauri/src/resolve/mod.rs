@@ -186,6 +186,15 @@ impl ClientRect {
         })
     }
 
+    pub(crate) fn bounds(self) -> RECT {
+        RECT {
+            left: self.origin.x,
+            top: self.origin.y,
+            right: (i64::from(self.origin.x) + i64::from(self.width)) as i32,
+            bottom: (i64::from(self.origin.y) + i64::from(self.height)) as i32,
+        }
+    }
+
     pub(crate) fn screen_point(self, relative: RelativePoint) -> Option<POINT> {
         if !relative.is_valid() {
             return None;
