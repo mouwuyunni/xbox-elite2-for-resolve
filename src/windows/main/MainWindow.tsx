@@ -23,6 +23,7 @@ import {
 } from "../../styles";
 import { IconShieldAlert } from "../../components/Icons";
 import { MockControlBar } from "../../components/MockControlBar";
+import { OnboardingModal } from "../../components/OnboardingModal";
 import { UpdateModal } from "../../components/UpdateModal";
 import {
   ToastViewport,
@@ -69,6 +70,8 @@ export function MainWindow() {
   const [saving, setSaving] = useState(false);
 
   // Update checker & changelog dialog state
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const onboardingCheckedRef = useRef(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -252,6 +255,38 @@ export function MainWindow() {
     },
     [handleSaveProfile, pushToast]
   );
+
+  useEffect(() => {
+    if (!profile || onboardingCheckedRef.current) return;
+    onboardingCheckedRef.current = true;
+    try {
+      if (window.localStorage.getItem("xd-resolve.onboarding.v1") === "done") {
+        return;
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    const hasAnyCalibrated = profile.pages.some((page) =>
+      page.slots.some((slot) => slot.calibrated)
+    );
+    if (!hasAnyCalibrated) {
+      setOnboardingOpen(true);
+    }
+  }, [profile]);
+
+  const dismissOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+    try {
+      window.localStorage.setItem("xd-resolve.onboarding.v1", "done");
+    } catch {
+      // Ignore storage write errors
+    }
+  }, []);
+
+  const handleOnboardingStartCalibration = useCallback(() => {
+    dismissOnboarding();
+    setActiveView("calibration");
+  }, [dismissOnboarding]);
 
   useEffect(() => {
     let disposed = false;
@@ -626,6 +661,14 @@ export function MainWindow() {
         </main>
       </div>
 
+      <OnboardingModal
+        open={onboardingOpen}
+        state={state}
+        restartingAdmin={restartingAdmin}
+        onRestartAdmin={() => void handleRestartAsAdmin()}
+        onStartCalibration={handleOnboardingStartCalibration}
+        onDismiss={dismissOnboarding}
+      />
       <UpdateModal
         open={updateModalOpen}
         checking={checkingUpdate}
