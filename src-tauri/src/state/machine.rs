@@ -1,7 +1,7 @@
 use super::{
     profile::{
-        AnchorKind, AnchorSlot, AppProfile, InternalCommand, MacroStep, MouseButton, RelativePoint,
-        SlotPage, StickBinding, StickCurveConfig, TriggerConfig,
+        AnchorKind, AnchorSlot, AppProfile, InternalCommand, KeyRepeatConfig, MacroStep,
+        MouseButton, RelativePoint, SlotPage, StickBinding, StickCurveConfig, TriggerConfig,
     },
     runtime::{ActiveHint, CoordPickResult, CursorLockOwner, RuntimeMode, RuntimeState},
     trigger::{layer_binding, TriggerEffect, TriggerEngine},
@@ -63,6 +63,7 @@ pub(crate) enum Action {
     MouseUp(MouseButton),
     /// Reset the gesture and pending motion while preserving Snapback history.
     ResetAxis(CursorLockOwner),
+    CancelRepeat(CursorLockOwner),
     /// Cancel pending output and issue both mouse ups plus tracked key ups.
     ReleaseAllInputs(SafetyReason),
     OpenMainWindow,
@@ -357,10 +358,10 @@ impl Machine {
         self.mapping_enabled() && self.cursor_mode && !self.axes_locked()
     }
 
-    pub(crate) fn axis_settings(&self, owner: CursorLockOwner) -> Option<(StickCurveConfig, f64)> {
+    pub(crate) fn axis_settings(&self, owner: CursorLockOwner) -> Option<(&StickCurveConfig, f64)> {
         let scale = self.triggers.sensitivity_scale();
         if self.virtual_cursor_enabled() && owner == CursorLockOwner::LeftStick {
-            return Some((self.profile.cursor_curve, scale));
+            return Some((&self.profile.cursor_curve, scale));
         }
         self.drag_target(owner).map(|target| {
             (
@@ -405,34 +406,65 @@ impl Machine {
 
     pub(crate) fn blocked_anchor_deadzone(&self, owner: CursorLockOwner) -> Option<f64> {
         let (slot, curve) = self.axis_slot(owner)?;
-        (!slot.coords.is_calibrated()
+        if slot.kind == AnchorKind::KeyRepeat1d {
+            return None;
+        }
+        (!slot.is_calibrated()
             || (owner == CursorLockOwner::Trigger && slot.coords.secondary_pos.is_none()))
         .then_some(curve.deadzone)
     }
 
-    fn axis_slot(&self, owner: CursorLockOwner) -> Option<(&AnchorSlot, StickCurveConfig)> {
+    fn axis_slot(&self, owner: CursorLockOwner) -> Option<(&AnchorSlot, &StickCurveConfig)> {
         if !self.mapping_enabled() || self.cursor_mode || self.axes_locked() {
             return None;
         }
         let (_, slot) = self.selected(owner_stick(owner));
         let slot = slot?;
         let curve = match owner {
-            CursorLockOwner::LeftStick => self.profile.left_stick_curve,
-            CursorLockOwner::RightStick => self.profile.right_stick_curve,
+            CursorLockOwner::LeftStick => &self.profile.left_stick_curve,
+            CursorLockOwner::RightStick => &self.profile.right_stick_curve,
             CursorLockOwner::Trigger
                 if !self.triggers.axis_button_captured("LT")
                     && !self.triggers.axis_button_captured("RT") =>
             {
-                self.profile.trigger_curve
+                &self.profile.trigger_curve
             }
             _ => return None,
         };
         Some((slot, curve))
     }
 
+    pub(crate) fn repeat_settings(
+        &self,
+        owner: CursorLockOwner,
+    ) -> Option<(&KeyRepeatConfig, &StickCurveConfig, f64)> {
+        let (slot, curve) = self.axis_slot(owner)?;
+        if owner == CursorLockOwner::Trigger || slot.kind != AnchorKind::KeyRepeat1d {
+            return None;
+        }
+        Some((
+            slot.repeat_config.as_ref()?,
+            curve,
+            self.triggers.sensitivity_scale() * slot.sensitivity_scale.unwrap_or(1.0),
+        ))
+    }
+
+    fn cancel_repeat(&self, stick: StickBinding, actions: &mut Vec<Action>) {
+        if self
+            .selected(stick)
+            .1
+            .is_some_and(|slot| slot.kind == AnchorKind::KeyRepeat1d)
+        {
+            actions.push(Action::CancelRepeat(match stick {
+                StickBinding::Left => CursorLockOwner::LeftStick,
+                StickBinding::Right => CursorLockOwner::RightStick,
+            }));
+        }
+    }
+
     fn drag_target(&self, owner: CursorLockOwner) -> Option<DragTarget<'_>> {
         let (slot, curve) = self.axis_slot(owner)?;
-        if !slot.coords.is_calibrated() {
+        if slot.kind == AnchorKind::KeyRepeat1d || !slot.is_calibrated() {
             return None;
         }
         let anchor = if owner == CursorLockOwner::Trigger {
@@ -507,6 +539,8 @@ impl Machine {
                     if self.triggers.activate_layer(key.clone(), config) {
                         self.feedback = Some(Feedback::Layer);
                         if locks_axes {
+                            self.cancel_repeat(StickBinding::Left, actions);
+                            self.cancel_repeat(StickBinding::Right, actions);
                             self.stop_drag(actions);
                             self.release_cursor_button(actions);
                             self.capture_held_triggers();
@@ -617,6 +651,8 @@ impl Machine {
         use InternalCommand::*;
         match command {
             ToggleCursorMode => {
+                self.cancel_repeat(StickBinding::Left, actions);
+                self.cancel_repeat(StickBinding::Right, actions);
                 self.stop_drag(actions);
                 self.release_cursor_button(actions);
                 self.capture_held_triggers();
@@ -644,6 +680,8 @@ impl Machine {
                             .id
                             .clone();
                         self.stop_drag(actions);
+                        self.cancel_repeat(StickBinding::Left, actions);
+                        self.cancel_repeat(StickBinding::Right, actions);
                         actions.push(Action::ActivateLayout(next));
                     }
                 }
@@ -651,7 +689,7 @@ impl Machine {
             ResetActiveSlot => {
                 let (_, slot) = self.selected(self.displayed_stick);
                 if let Some(pos) = slot
-                    .filter(|slot| slot.coords.is_calibrated())
+                    .filter(|slot| slot.kind != AnchorKind::KeyRepeat1d && slot.is_calibrated())
                     .and_then(|slot| slot.coords.reset_pos)
                 {
                     self.stop_drag(actions);
@@ -730,6 +768,7 @@ impl Machine {
     }
 
     fn stop_drag_for_stick(&mut self, stick: StickBinding, actions: &mut Vec<Action>) {
+        self.cancel_repeat(stick, actions);
         if self
             .drag_lock
             .is_some_and(|lock| owner_stick(lock.owner) == stick)
@@ -762,7 +801,7 @@ impl Machine {
 struct DragTarget<'a> {
     slot: &'a AnchorSlot,
     anchor: RelativePoint,
-    curve: StickCurveConfig,
+    curve: &'a StickCurveConfig,
     horizontal_only: bool,
 }
 
@@ -848,6 +887,66 @@ mod tests {
         assert!(machine.set_connected(true).is_empty());
         assert_eq!(machine.mode(), MachineMode::AnchorMode);
         machine
+    }
+
+    #[test]
+    fn repeat_slot_needs_no_pick_and_respects_mapping_and_gesture_boundaries() {
+        use CursorLockOwner::{LeftStick, RightStick, Trigger};
+        let mut profile = calibrated_profile();
+        let slot = &mut profile.pages[0].slots[0];
+        slot.kind = AnchorKind::KeyRepeat1d;
+        slot.coords.calibrated = Some(false);
+        slot.sensitivity_scale = Some(2.0);
+        slot.repeat_config = Some(KeyRepeatConfig {
+            negative_keys: vec!["Left".into()],
+            positive_keys: vec!["Right".into()],
+            min_rate_hz: 1.0,
+            max_rate_hz: 8.0,
+            axis: None,
+        });
+        let mut machine = running(profile);
+        assert_eq!(machine.repeat_settings(LeftStick).unwrap().2, 2.0);
+        machine.button("LS", true, 1);
+        assert_eq!(machine.repeat_settings(LeftStick).unwrap().2, 0.6);
+        machine.button("LS", false, 2);
+        assert!(machine.blocked_anchor_deadzone(LeftStick).is_none());
+        machine.request_drag(RightStick);
+        assert!(machine.request_drag(LeftStick).is_empty());
+        assert!(machine.request_drag(Trigger).is_empty());
+        assert_eq!(machine.cursor_lock_owner(), RightStick);
+        assert!(machine
+            .button("RB", true, 3)
+            .contains(&Action::CancelRepeat(LeftStick)));
+        assert!(machine.repeat_settings(LeftStick).is_none());
+        machine.button("LB", true, 4);
+        machine.button("A", true, 5);
+        assert!(machine.tick(500).contains(&Action::CancelRepeat(LeftStick)));
+        assert!(machine.repeat_settings(LeftStick).is_none());
+        machine.button("A", false, 510);
+        assert!(machine
+            .button("X", true, 520)
+            .contains(&Action::CancelRepeat(LeftStick)));
+        assert!(machine.repeat_settings(LeftStick).is_none());
+        machine.button("X", false, 521);
+        machine.button("X", true, 522);
+        assert!(machine.repeat_settings(LeftStick).is_some());
+        for reason in [
+            SafetyReason::FocusLost,
+            SafetyReason::Suspended,
+            SafetyReason::ControllerDisconnected,
+        ] {
+            let actions = match reason {
+                SafetyReason::FocusLost => machine.set_focus(false),
+                SafetyReason::Suspended => machine.set_suspended(true),
+                _ => machine.set_connected(false),
+            };
+            assert!(actions.contains(&Action::ReleaseAllInputs(reason)));
+            assert!(machine.repeat_settings(LeftStick).is_none());
+            machine.set_focus(true);
+            machine.set_suspended(false);
+            machine.set_connected(true);
+            assert!(machine.repeat_settings(LeftStick).is_some());
+        }
     }
 
     #[test]

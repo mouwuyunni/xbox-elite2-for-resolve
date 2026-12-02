@@ -440,6 +440,27 @@ impl Executor {
         }
     }
 
+    // A repeat pulse finishes in this poll. Never enqueue future presses that could
+    // survive centering, reversal or a slot change. A timed macro owns its held keys.
+    pub(crate) fn repeat_chord(&self, target: Target, keys: &[String]) -> OutputResult<bool> {
+        if self
+            .safety
+            .keys
+            .iter()
+            .any(|word| word.load(Ordering::SeqCst) != 0)
+        {
+            return Ok(false);
+        }
+        let (modifiers, primary) = chord_codes(keys)?;
+        for &code in modifiers.iter().chain(&primary) {
+            self.safety.key(target, code, true)?;
+        }
+        for &code in primary.iter().rev().chain(modifiers.iter().rev()) {
+            self.safety.key(target, code, false)?;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn macro_steps(&mut self, steps: Vec<MacroStep>) -> OutputResult<()> {
         self.recovering_only = false;
         let mut stages = VecDeque::new();
@@ -799,7 +820,7 @@ fn after(now: Instant, duration: Duration) -> OutputResult<Instant> {
         .ok_or_else(|| failure("动作延时超出系统时钟范围"))
 }
 
-fn append_chord(queue: &mut VecDeque<Stage>, keys: &[String]) -> OutputResult<()> {
+fn chord_codes(keys: &[String]) -> OutputResult<(Vec<ScanCode>, Vec<ScanCode>)> {
     let mut modifiers = Vec::new();
     let mut primary = Vec::new();
     for key in keys {
@@ -816,6 +837,11 @@ fn append_chord(queue: &mut VecDeque<Stage>, keys: &[String]) -> OutputResult<()
             group.push(scan);
         }
     }
+    Ok((modifiers, primary))
+}
+
+fn append_chord(queue: &mut VecDeque<Stage>, keys: &[String]) -> OutputResult<()> {
+    let (modifiers, primary) = chord_codes(keys)?;
     for &scan in &modifiers {
         queue.push_back(Stage::Key(scan, true));
     }

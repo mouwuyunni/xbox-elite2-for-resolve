@@ -37,6 +37,27 @@ pub(crate) enum AnchorKind {
     Drag2d,
     #[serde(rename = "drag_1d")]
     Drag1d,
+    #[serde(rename = "key_repeat_1d")]
+    KeyRepeat1d,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RepeatAxis {
+    #[default]
+    X,
+    Y,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KeyRepeatConfig {
+    pub negative_keys: Vec<String>,
+    pub positive_keys: Vec<String>,
+    pub min_rate_hz: f64,
+    pub max_rate_hz: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<RepeatAxis>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -116,6 +137,8 @@ pub(crate) struct AnchorSlot {
     pub id: String,
     pub label: String,
     pub kind: AnchorKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_config: Option<KeyRepeatConfig>,
     pub button: MouseButton,
     #[serde(flatten)]
     pub coords: SlotCoords,
@@ -124,12 +147,32 @@ pub(crate) struct AnchorSlot {
 }
 
 impl AnchorSlot {
+    pub(crate) fn is_calibrated(&self) -> bool {
+        self.kind == AnchorKind::KeyRepeat1d || self.coords.is_calibrated()
+    }
+
     fn validate(&self, path: &str) -> io::Result<()> {
         if self.id.trim().is_empty() {
             return Err(invalid(format!("{path}.id 不能为空")));
         }
         if !valid_scale(self.sensitivity_scale) {
             return Err(invalid(format!("{path}.sensitivityScale 必须为正数")));
+        }
+        if self.kind == AnchorKind::KeyRepeat1d && self.repeat_config.is_none() {
+            return Err(invalid(format!("{path}.repeatConfig 必填")));
+        }
+        if let Some(config) = &self.repeat_config {
+            for (field, keys) in [
+                ("negativeKeys", &config.negative_keys),
+                ("positiveKeys", &config.positive_keys),
+            ] {
+                validate_keys(keys, &format!("{path}.repeatConfig.{field}"))?;
+            }
+            if !(0.5..=60.0).contains(&config.min_rate_hz)
+                || !(config.min_rate_hz..=60.0).contains(&config.max_rate_hz)
+            {
+                return Err(invalid(format!("{path}.repeatConfig 频率超出允许范围")));
+            }
         }
         self.coords.validate(path)
     }
@@ -334,6 +377,18 @@ fn validate_point(point: RelativePoint, path: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn validate_keys(keys: &[String], path: &str) -> io::Result<()> {
+    if keys.is_empty() {
+        return Err(invalid(format!("{path} 不能为空")));
+    }
+    for (index, key) in keys.iter().enumerate() {
+        if !crate::output::win32::supports_key(key) {
+            return Err(invalid(format!("{path}[{index}] 不支持扫描码键名 {key:?}")));
+        }
+    }
+    Ok(())
+}
+
 fn validate_steps(steps: &[MacroStep], path: &str) -> io::Result<()> {
     if steps.len() > 32 {
         return Err(invalid(format!("{path} 超过 32 步")));
@@ -342,16 +397,7 @@ fn validate_steps(steps: &[MacroStep], path: &str) -> io::Result<()> {
         let field = format!("{path}[{index}]");
         match step {
             MacroStep::KeyChord { keys } => {
-                if keys.is_empty() {
-                    return Err(invalid(format!("{field}.keys 不能为空")));
-                }
-                for (n, key) in keys.iter().enumerate() {
-                    if !crate::output::win32::supports_key(key) {
-                        return Err(invalid(format!(
-                            "{field}.keys[{n}] 不支持扫描码键名 {key:?}"
-                        )));
-                    }
-                }
+                validate_keys(keys, &format!("{field}.keys"))?;
             }
             MacroStep::Wait { ms } if *ms > 5000 => {
                 return Err(invalid(format!("{field}.ms 超过 5000ms")))
@@ -398,7 +444,16 @@ fn validate_bindings(bindings: &Bindings, path: &str) -> io::Result<()> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct CurveControlPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct StickCurveConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_points: Option<Vec<CurveControlPoint>>,
     pub deadzone: f64,
     pub exponent: f64,
     pub max_speed_px_per_sec: f64,
@@ -411,6 +466,7 @@ impl Default for StickCurveConfig {
     fn default() -> Self {
         Self {
             deadzone: 0.12,
+            control_points: None,
             exponent: 2.4,
             max_speed_px_per_sec: 650.0,
             release_debounce_ms: 80,
@@ -421,7 +477,20 @@ impl Default for StickCurveConfig {
 }
 
 impl StickCurveConfig {
-    fn validate(self, path: &str) -> io::Result<()> {
+    fn validate(&self, path: &str) -> io::Result<()> {
+        let points = self.control_points.as_deref().unwrap_or_default();
+        if points.len() > 4
+            || points
+                .iter()
+                .any(|p| !(0.02..=0.98).contains(&p.x) || !(0.0..=1.0).contains(&p.y))
+            || points
+                .windows(2)
+                .any(|pair| pair[1].x - pair[0].x + f64::EPSILON < 0.02 || pair[1].y < pair[0].y)
+        {
+            return Err(invalid(format!(
+                "{path}.controlPoints 超出允许范围或顺序无效"
+            )));
+        }
         for (field, valid) in [
             ("deadzone", (0.0..=0.4).contains(&self.deadzone)),
             ("exponent", (1.0..=4.0).contains(&self.exponent)),
@@ -573,10 +642,10 @@ impl AppProfile {
             return Err(invalid("activeLayoutId 不能为空".into()));
         }
         for (name, curve) in [
-            ("leftStickCurve", self.left_stick_curve),
-            ("rightStickCurve", self.right_stick_curve),
-            ("triggerCurve", self.trigger_curve),
-            ("cursorCurve", self.cursor_curve),
+            ("leftStickCurve", &self.left_stick_curve),
+            ("rightStickCurve", &self.right_stick_curve),
+            ("triggerCurve", &self.trigger_curve),
+            ("cursorCurve", &self.cursor_curve),
         ] {
             curve.validate(name)?;
         }
@@ -736,6 +805,7 @@ fn page(
                 label: (*label).into(),
                 kind,
                 button: MouseButton::Left,
+                repeat_config: None,
                 coords: SlotCoords::uncalibrated(),
                 sensitivity_scale: None,
             })
@@ -955,6 +1025,62 @@ mod tests {
             .bindings
             .insert("B".into(), instant(vec![MacroStep::Wait { ms: 5000 }; 32]));
         profile.validate().unwrap();
+    }
+
+    #[test]
+    fn repeat_wire_fields_validate_keys_rates_axis_and_calibration() {
+        use serde_json::json;
+        let mut value = serde_json::to_value(&default_profile().pages[0].slots[0]).unwrap();
+        assert!(value.get("repeatConfig").is_none());
+        value["kind"] = json!("key_repeat_1d");
+        let parse = |value| serde_json::from_value::<AnchorSlot>(value).unwrap();
+        assert!(parse(value.clone()).validate("slot").is_err());
+        value["repeatConfig"] = json!({"negativeKeys":["Ctrl","Left"],"positiveKeys":["Right"], "minRateHz":60.0,"maxRateHz":60.0,"axis":"y"});
+        let slot = parse(value.clone());
+        slot.validate("slot").unwrap();
+        assert!(slot.is_calibrated());
+        assert_eq!(serde_json::to_value(slot).unwrap(), value);
+        for (field, bad) in [
+            ("negativeKeys", json!([])),
+            ("positiveKeys", json!(["unknown"])),
+            ("minRateHz", json!(0.49)),
+            ("maxRateHz", json!(59.0)),
+            ("maxRateHz", json!(61.0)),
+        ] {
+            let mut invalid = value.clone();
+            invalid["repeatConfig"][field] = bad;
+            assert!(parse(invalid).validate("slot").is_err());
+        }
+    }
+
+    #[test]
+    fn control_points_validate_count_spacing_and_monotonicity() {
+        let validate = |pairs: &[(f64, f64)]| {
+            StickCurveConfig {
+                control_points: Some(
+                    pairs
+                        .iter()
+                        .map(|&(x, y)| CurveControlPoint { x, y })
+                        .collect(),
+                ),
+                ..Default::default()
+            }
+            .validate("curve")
+        };
+        assert!(validate(&[]).is_ok());
+        assert!(validate(&[(0.02, 0.0), (0.28, 0.5), (0.30, 0.5), (0.98, 1.0)]).is_ok());
+        for pairs in [
+            &[(0.01, 0.0)][..],
+            &[(0.99, 0.0)],
+            &[(0.5, 1.1)],
+            &[(0.5, -0.1)],
+            &[(0.5, 0.8), (0.6, 0.7)],
+            &[(0.2, 0.0), (0.219, 0.0)],
+            &[(0.3, 0.0), (0.2, 0.0)],
+            &[(0.1, 0.5), (0.2, 0.5), (0.3, 0.5), (0.4, 0.5), (0.5, 0.5)],
+        ] {
+            assert!(validate(pairs).is_err());
+        }
     }
 
     #[test]

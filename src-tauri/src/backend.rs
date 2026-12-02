@@ -10,7 +10,10 @@ use tauri::{AppHandle, Emitter};
 
 use crate::{
     input::{
-        curve::{curved_velocity, displacement, normalize_deadzone, SnapbackFilter, Vector},
+        curve::{
+            curved_velocity, displacement, normalize_deadzone, response_ratio, SnapbackFilter,
+            Vector,
+        },
         xinput::{
             ControllerEdges, ControllerSample, Motors, PollClock, WakeEvent, XInput, POLL_INTERVAL,
         },
@@ -19,7 +22,7 @@ use crate::{
     resolve::{FocusTracker, ForegroundChanges, PhysicalInput, Target},
     state::{
         machine::{Action, Feedback, Machine, SafetyReason},
-        profile::{AppProfile, ProfileStore},
+        profile::{AppProfile, KeyRepeatConfig, ProfileStore, RepeatAxis, StickCurveConfig},
         runtime::{CursorLockOwner, RuntimeState, TelemetryFrame},
     },
     windows_ui::{show_main, OverlayWindows},
@@ -303,15 +306,97 @@ fn post<T: serde::Serialize + Clone + Send + 'static>(
 }
 
 #[derive(Default)]
+struct RepeatPhase {
+    last: Option<(bool, u64)>,
+    fraction: f64,
+}
+
+impl RepeatPhase {
+    fn pulse(
+        &mut self,
+        input: f64,
+        now_ms: u64,
+        config: &KeyRepeatConfig,
+        curve: &StickCurveConfig,
+        scale: f64,
+    ) -> bool {
+        if input.abs() <= curve.deadzone {
+            *self = Self::default();
+            return false;
+        }
+        let positive = input > 0.0;
+        let Some((previous, last_ms)) = self.last.replace((positive, now_ms)) else {
+            return true;
+        };
+        if previous != positive {
+            *self = Self::default();
+            return false;
+        }
+        let magnitude = (input.abs() - curve.deadzone) / (1.0 - curve.deadzone);
+        let u = response_ratio(magnitude, curve);
+        let rate = (config.min_rate_hz + (config.max_rate_hz - config.min_rate_hz) * u) * scale;
+        let cycles = self.fraction + rate * (now_ms.saturating_sub(last_ms) as f64 / 1000.0);
+        if cycles >= 1.0 {
+            // Emit at most one chord per polling tick and discard overdue whole cycles.
+            self.fraction = if cycles.is_finite() {
+                cycles.fract()
+            } else {
+                0.0
+            };
+            true
+        } else {
+            self.fraction = cycles;
+            false
+        }
+    }
+}
+
+#[derive(Default)]
 struct Axis {
     filter: SnapbackFilter,
+    repeat: RepeatPhase,
     needs_neutral: bool,
     centered_at: Option<u64>,
     pushing_blocked_slot: bool,
 }
 
 impl Axis {
+    fn repeat_keys<'a>(
+        &mut self,
+        raw: Vector,
+        now_ms: u64,
+        config: &'a KeyRepeatConfig,
+        curve: &StickCurveConfig,
+        scale: f64,
+    ) -> Option<&'a [String]> {
+        let input = match config.axis.unwrap_or_default() {
+            RepeatAxis::X => raw.x,
+            RepeatAxis::Y => raw.y,
+        };
+        if !self.accept(input.abs() <= curve.deadzone) {
+            return None;
+        }
+        let filtered = self
+            .filter
+            .sample(
+                Vector { x: input, y: 0.0 },
+                now_ms,
+                curve.snapback_window_ms,
+            )
+            .input
+            .x;
+        if !self.repeat.pulse(filtered, now_ms, config, curve, scale) {
+            return None;
+        }
+        Some(if filtered > 0.0 {
+            &config.positive_keys
+        } else {
+            &config.negative_keys
+        })
+    }
+
     fn rearm(&mut self) {
+        self.repeat = RepeatPhase::default();
         self.needs_neutral = true;
         self.centered_at = None;
     }
@@ -427,6 +512,7 @@ impl Engine {
                 }
             } else if manual_pointer {
                 if self.moving
+                    || self.axes.iter().any(|axis| axis.repeat.last.is_some())
                     || self.executor.has_activity()
                     || self.machine.has_pending_bindings()
                 {
@@ -652,6 +738,20 @@ impl Engine {
         ];
         let mut motion = [Vector::ZERO; 3];
         for (index, owner) in OWNERS.into_iter().enumerate() {
+            if let Some((config, curve, scale)) = self.machine.repeat_settings(owner) {
+                let axis = &mut self.axes[index];
+                if let Some(keys) = axis.repeat_keys(raw[index], now_ms, config, curve, scale) {
+                    if let Some(target) = self.target {
+                        match self.executor.repeat_chord(target, keys) {
+                            Ok(true) => {}
+                            // Retry on the next live sample without queuing a stale chord.
+                            Ok(false) => axis.repeat = RepeatPhase::default(),
+                            Err(error) => self.handle_output(Err(error)),
+                        }
+                    }
+                }
+                continue;
+            }
             let Some((curve, scale)) = self.machine.axis_settings(owner) else {
                 let pushed = self
                     .machine
@@ -685,7 +785,7 @@ impl Engine {
             let filtered = axis
                 .filter
                 .sample(raw[index], now_ms, curve.snapback_window_ms);
-            let velocity = curved_velocity(filtered.input, &curve, scale);
+            let velocity = curved_velocity(filtered.input, curve, scale);
             let is_centered = velocity == Vector::ZERO;
             if is_centered || filtered.end_drag {
                 let centered_at = axis.centered_at.get_or_insert(now_ms);
@@ -853,6 +953,13 @@ impl Engine {
                 // Machine pairs drag ups with ResetAxis. Cancel the old handshake and release it
                 // immediately, before a successor is allowed to warp the cursor.
                 Action::MouseUp(_) => Ok(()),
+                Action::CancelRepeat(owner) => {
+                    if let Some(index) = owner_index(owner) {
+                        self.axes[index].rearm();
+                        self.axes[index].filter.reset();
+                    }
+                    Ok(())
+                }
                 Action::ResetAxis(owner) => {
                     if let Some(index) = owner_index(owner) {
                         self.axes[index].rearm();
@@ -964,6 +1071,72 @@ fn reason_message(reason: SafetyReason) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeat_samples_only_the_selected_axis_and_suppresses_its_rebound() {
+        let mut config = KeyRepeatConfig {
+            negative_keys: vec!["Left".into()],
+            positive_keys: vec!["Right".into()],
+            min_rate_hz: 2.0,
+            max_rate_hz: 10.0,
+            axis: None,
+        };
+        let curve = StickCurveConfig::default();
+        for direction in [None, Some(RepeatAxis::Y)] {
+            config.axis = direction;
+            let raw = |value| match direction {
+                None => Vector { x: value, y: 1.0 },
+                Some(_) => Vector { x: 1.0, y: value },
+            };
+            let mut axis = Axis::default();
+            let mut sample = |v, ms| axis.repeat_keys(raw(v), ms, &config, &curve, 1.0);
+            assert!(sample(0.1, 0).is_none());
+            assert_eq!(sample(0.9, 4), Some(config.positive_keys.as_slice()));
+            assert!(sample(0.0, 8).is_none());
+            assert!(sample(-0.25, 12).is_none());
+            assert_eq!(sample(-0.25, 53), Some(config.negative_keys.as_slice()));
+            axis.rearm();
+            assert!(axis
+                .repeat_keys(raw(-0.9), 100, &config, &curve, 1.0)
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn repeat_phase_tracks_deflection_curve_scale_and_gesture_boundaries() {
+        use crate::state::profile::CurveControlPoint;
+        let config = KeyRepeatConfig {
+            negative_keys: vec!["Left".into()],
+            positive_keys: vec!["Right".into()],
+            min_rate_hz: 2.0,
+            max_rate_hz: 10.0,
+            axis: None,
+        };
+        let curve = StickCurveConfig {
+            deadzone: 0.2,
+            control_points: Some(vec![CurveControlPoint { x: 0.5, y: 0.25 }]),
+            ..Default::default()
+        };
+        let mut phase = RepeatPhase::default();
+        let mut pulse = |x, ms, scale| phase.pulse(x, ms, &config, &curve, scale);
+        assert!(!pulse(0.2, 0, 1.0));
+        assert!(pulse(0.6, 1, 1.0)); // first crossing, four pulses per second
+        assert!(!pulse(0.6, 250, 1.0));
+        assert!(pulse(0.6, 252, 1.0));
+        assert!(!pulse(1.0, 350, 1.0));
+        assert!(pulse(1.0, 352, 1.0));
+        assert!(!pulse(1.0, 550, 0.5));
+        assert!(pulse(1.0, 553, 0.5));
+        assert!(!pulse(1.0, 640, 1.0));
+        assert!(!pulse(-1.0, 641, 1.0)); // discard positive remainder
+        assert!(pulse(-1.0, 645, 1.0));
+        assert!(!pulse(-1.0, 740, 1.0));
+        assert!(!pulse(0.0, 741, 1.0));
+        assert!(!pulse(0.0, 3000, 1.0));
+        assert!(pulse(-1.0, 3001, 1.0));
+        assert!(pulse(-1.0, 6001, 1.0)); // overdue cycles do not spill into later ticks
+        assert!(!pulse(-1.0, 6005, 1.0));
+    }
 
     #[test]
     fn layout_writer_drains_latest_switch_and_rejects_stale_profile_snapshots() {

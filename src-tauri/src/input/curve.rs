@@ -1,4 +1,4 @@
-use crate::state::profile::StickCurveConfig;
+use crate::state::profile::{CurveControlPoint, StickCurveConfig};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct Vector {
@@ -46,9 +46,64 @@ pub(crate) fn normalize_deadzone(input: Vector, deadzone: f64) -> Vector {
     input.scale((magnitude - deadzone) / ((1.0 - deadzone) * magnitude))
 }
 
+// Fritsch-Carlson tangents on at most six knots, including the implicit endpoints.
+fn interpolate(u: f64, points: &[CurveControlPoint]) -> f64 {
+    let mut knots = [CurveControlPoint { x: 0.0, y: 0.0 }; 6];
+    let last = points.len() + 1;
+    knots[1..last].copy_from_slice(points);
+    knots[last] = CurveControlPoint { x: 1.0, y: 1.0 };
+    let mut slopes = [0.0; 5];
+    let mut tangents = [0.0; 6];
+    for i in 0..last {
+        slopes[i] = (knots[i + 1].y - knots[i].y) / (knots[i + 1].x - knots[i].x);
+    }
+    tangents[0] = slopes[0];
+    tangents[last] = slopes[last - 1];
+    for i in 1..last {
+        tangents[i] = (slopes[i - 1] + slopes[i]) * 0.5;
+    }
+    for (i, &slope) in slopes[..last].iter().enumerate() {
+        if slope == 0.0 {
+            tangents[i] = 0.0;
+            tangents[i + 1] = 0.0;
+        } else {
+            let norm = tangents[i].hypot(tangents[i + 1]);
+            if norm > 3.0 * slope {
+                let factor = 3.0 * slope / norm;
+                tangents[i] *= factor;
+                tangents[i + 1] *= factor;
+            }
+        }
+    }
+    let i = knots[1..last].partition_point(|point| point.x < u);
+    let (a, b) = (knots[i], knots[i + 1]);
+    let width = b.x - a.x;
+    let t = ((u - a.x) / width).clamp(0.0, 1.0);
+    let v = 1.0 - t;
+    (a.y * v * v * (1.0 + 2.0 * t)
+        + b.y * t * t * (3.0 - 2.0 * t)
+        + width * t * v * (v * tangents[i] - t * tangents[i + 1]))
+        .clamp(a.y, b.y)
+}
+
+pub(crate) fn response_ratio(magnitude: f64, config: &StickCurveConfig) -> f64 {
+    match config.control_points.as_deref() {
+        None | Some([]) => magnitude.powf(config.exponent),
+        Some(points) => interpolate(magnitude, points),
+    }
+}
+
 pub(crate) fn curved_velocity(input: Vector, config: &StickCurveConfig, scale: f64) -> Vector {
     let normalized = normalize_deadzone(input, config.deadzone);
     let magnitude = normalized.magnitude();
+    if let Some(points) = config.control_points.as_deref().filter(|p| !p.is_empty()) {
+        if magnitude == 0.0 {
+            return Vector::ZERO;
+        }
+        return normalized.scale(
+            interpolate(magnitude, points) / magnitude * config.max_speed_px_per_sec * scale,
+        );
+    }
     normalized.scale(magnitude.powf(config.exponent - 1.0) * config.max_speed_px_per_sec * scale)
 }
 
@@ -166,6 +221,44 @@ mod tests {
 
     fn assert_close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn custom_curve_interpolates_knots_without_overshoot_and_has_shared_tangents() {
+        let points = [(0.02, 0.4), (0.70, 0.4), (0.72, 0.98), (0.98, 0.99)]
+            .map(|(x, y)| CurveControlPoint { x, y });
+        let mut previous = interpolate(0.0, &points);
+        assert_eq!(previous, 0.0);
+        for i in 1..=10000 {
+            let y = interpolate(i as f64 / 10000.0, &points);
+            assert!(y >= previous && y <= 1.0);
+            previous = y;
+        }
+        assert_eq!(previous, 1.0);
+        for p in points {
+            assert_close(interpolate(p.x, &points), p.y);
+            let h = 1e-7;
+            let left = (p.y - interpolate(p.x - h, &points)) / h;
+            let right = (interpolate(p.x + h, &points) - p.y) / h;
+            assert!((left - right).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn custom_velocity_preserves_direction_and_empty_curve_preserves_legacy_bits() {
+        let input = Vector { x: 0.3, y: -0.4 };
+        let mut curve = StickCurveConfig::default();
+        let original = curved_velocity(input, &curve, 0.3);
+        curve.control_points = Some(vec![]);
+        assert_eq!(curved_velocity(input, &curve, 0.3), original);
+        curve.control_points = Some(vec![CurveControlPoint {
+            x: (0.5 - curve.deadzone) / (1.0 - curve.deadzone),
+            y: 0.8,
+        }]);
+        let speed = curved_velocity(input, &curve, 0.3);
+        assert_close(speed.x, 0.6 * 0.8 * 650.0 * 0.3);
+        assert_close(speed.y, -0.8 * 0.8 * 650.0 * 0.3);
+        assert_eq!(curved_velocity(Vector::ZERO, &curve, 1.0), Vector::ZERO);
     }
 
     #[test]

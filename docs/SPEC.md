@@ -69,7 +69,7 @@ export interface RelativePoint {
 export interface KeyRepeatConfig {
   negativeKeys: string[];         // 轴负向（默认向左）重复发送的扫描码键组合，如 ["Left"]
   positiveKeys: string[];         // 轴正向（默认向右）重复发送的扫描码键组合，如 ["Right"]
-  minRateHz: number;              // 刚过死区时的最低连发频率（次/秒），默认 2.0 (0.5 ~ 30.0)
+  minRateHz: number;              // 刚过死区时的最低连发频率（次/秒），默认 2.0 (0.5 ~ maxRateHz)
   maxRateHz: number;              // 满偏时的最高连发频率（次/秒），默认 24.0 (minRateHz ~ 60.0)
   axis?: "x" | "y";               // 采样轴方向，默认 "x"（水平）；可选 "y"（上下步进）
 }
