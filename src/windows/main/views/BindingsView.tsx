@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   cloneProfile,
+  useTelemetry,
   validateAppProfile,
   type AppProfile,
   type RuntimeMode,
@@ -32,7 +33,22 @@ import {
 } from "./bindings/bindingUtils";
 import { collectCalibratedSlotCoordPresets } from "../calibrationUtils";
 import { BindingEditModal } from "./bindings/BindingEditModal";
+import { ControllerDiagramPanel } from "./bindings/ControllerDiagramPanel";
+import type { LayerTab } from "./bindings/controllerDiagramUtils";
 import { SlotManagerSection } from "./bindings/SlotManagerSection";
+
+const DIAGRAM_EXPANDED_STORAGE_KEY = "xd-resolve.bindings-diagram-expanded.v1";
+
+function loadInitialDiagramExpanded(): boolean {
+  try {
+    const raw = window.localStorage.getItem(DIAGRAM_EXPANDED_STORAGE_KEY);
+    if (raw === "0" || raw === "false") return false;
+    if (raw === "1" || raw === "true") return true;
+  } catch {
+    // Ignore storage read errors
+  }
+  return true;
+}
 
 export interface ViewDirtyReport {
   dirty: boolean;
@@ -43,13 +59,13 @@ export interface ViewDirtyReport {
 interface BindingsViewProps {
   profile: AppProfile | null;
   runtimeMode?: RuntimeMode;
+  controllerConnected?: boolean;
   saving: boolean;
   onSaveProfile: (next: AppProfile, successTitle?: string) => Promise<boolean>;
   onDirtyStateChange?: (report: ViewDirtyReport) => void;
 }
 
 type EditorSection = "bindings" | "slots";
-type LayerTab = "base" | "cursor" | `layer:${string}`;
 
 interface ModalState {
   mode: "create" | "edit";
@@ -82,12 +98,16 @@ function stripLayoutCoordsForCompare(profile: AppProfile): unknown {
 export function BindingsView({
   profile,
   runtimeMode = "idle",
+  controllerConnected = false,
   saving,
   onSaveProfile,
   onDirtyStateChange,
 }: BindingsViewProps) {
   const [section, setSection] = useState<EditorSection>("bindings");
   const [activeLayer, setActiveLayer] = useState<LayerTab>("base");
+  const [diagramExpanded, setDiagramExpanded] = useState<boolean>(
+    loadInitialDiagramExpanded
+  );
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState<AppProfile | null>(() =>
     profile ? cloneProfile(profile) : null
@@ -95,6 +115,25 @@ export function BindingsView({
   const [modal, setModal] = useState<ModalState | null>(null);
   const prevProfileRef = useRef<AppProfile | null>(profile);
   const isDirtyRef = useRef(false);
+
+  // Only stream 30Hz telemetry while the Bindings section is active AND the diagram is expanded.
+  // Switching tabs, collapsing the diagram, or hiding the window to tray automatically stops the stream.
+  const telemetry = useTelemetry(section === "bindings" && diagramExpanded);
+
+  const handleToggleDiagramExpanded = useCallback(() => {
+    setDiagramExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(
+          DIAGRAM_EXPANDED_STORAGE_KEY,
+          next ? "1" : "0"
+        );
+      } catch {
+        // Ignore storage write errors
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const prevProfile = prevProfileRef.current;
@@ -283,6 +322,58 @@ export function BindingsView({
       trigger: entry.trigger,
     });
   };
+
+  const handleDiagramEditKey = useCallback(
+    (rawKey: string, targetLayer: LayerTab) => {
+      if (!draft) return;
+      const buttonKey = rawKey.trim().toUpperCase();
+      if (!buttonKey) return;
+
+      if (targetLayer !== activeLayer) {
+        setActiveLayer(targetLayer);
+      }
+
+      if (targetLayer === "base") {
+        const existing = draft.bindings[buttonKey];
+        setModal({
+          mode: existing ? "edit" : "create",
+          scope: { kind: "base" },
+          scopeLabel: "默认层",
+          allowHoldLayer: true,
+          buttonKey,
+          trigger: existing ?? createDefaultTrigger("instant"),
+        });
+        return;
+      }
+
+      if (targetLayer === "cursor") {
+        const existing = draft.cursorOverrides?.[buttonKey];
+        setModal({
+          mode: existing ? "edit" : "create",
+          scope: { kind: "cursor" },
+          scopeLabel: "虚拟光标覆写",
+          allowHoldLayer: true,
+          buttonKey,
+          trigger: existing ?? createDefaultTrigger("instant"),
+        });
+        return;
+      }
+
+      const layerId = targetLayer.slice("layer:".length);
+      const matched = holdLayers.find((item) => item.layer.layerId === layerId);
+      if (!matched) return;
+      const existing = matched.layer.overrides[buttonKey];
+      setModal({
+        mode: existing ? "edit" : "create",
+        scope: { kind: "hold_layer", layerId, cursorOnly: false },
+        scopeLabel: matched.layer.layerLabel,
+        allowHoldLayer: false,
+        buttonKey,
+        trigger: existing ?? createDefaultTrigger("instant"),
+      });
+    },
+    [draft, activeLayer, holdLayers]
+  );
 
   const modalUsedLayerIds = useMemo(() => {
     if (!draft || !modal) return new Set<string>();
@@ -615,6 +706,19 @@ export function BindingsView({
       {/* Section 1: Bindings & Macros */}
       {section === "bindings" && (
         <>
+          {/* Collapsible 3D Translucent Wireframe Xbox Elite Series 2 Diagram */}
+          <ControllerDiagramPanel
+            draft={draft}
+            activeLayer={activeLayer}
+            holdLayers={holdLayers}
+            telemetry={telemetry}
+            controllerConnected={controllerConnected}
+            expanded={diagramExpanded}
+            onToggleExpanded={handleToggleDiagramExpanded}
+            onSelectLayer={setActiveLayer}
+            onEditKey={handleDiagramEditKey}
+          />
+
           {activeHoldLayer && (
             <motion.div
               custom={1}

@@ -163,6 +163,10 @@ class MockBackendEngine {
   private profile: AppProfile = createMockDefaultProfile();
   private telemetryTimer: number | null = null;
   private telemetryPhase = 0;
+  private mockPressedButtons = new Set<string>();
+  private mockAutoDemo = true;
+  private mockLtLatched = false;
+  private mockRtLatched = false;
   private channel: BroadcastChannel | null = null;
 
   private listeners: { [K in IpcEventName]: Set<Listener<K>> } = {
@@ -456,9 +460,69 @@ class MockBackendEngine {
     this.commitState(restored);
   }
 
+  toggleMockButton(buttonKey: string): string[] {
+    const key = buttonKey.trim().toUpperCase();
+    if (!key) return Array.from(this.mockPressedButtons);
+    if (this.mockPressedButtons.has(key)) {
+      this.mockPressedButtons.delete(key);
+    } else {
+      this.mockPressedButtons.add(key);
+    }
+    return Array.from(this.mockPressedButtons);
+  }
+
+  clearMockButtons() {
+    this.mockPressedButtons.clear();
+  }
+
+  getMockButtons(): string[] {
+    return Array.from(this.mockPressedButtons);
+  }
+
+  setMockAutoDemo(enabled: boolean) {
+    this.mockAutoDemo = enabled;
+  }
+
+  isMockAutoDemo(): boolean {
+    return this.mockAutoDemo;
+  }
+
   async setTelemetryEnabled(enabled: boolean): Promise<void> {
     if (enabled && this.telemetryTimer === null && typeof window !== "undefined") {
+      const demoSequence: Array<{ buttons: string[]; duration: number }> = [
+        { buttons: [], duration: 1.4 },
+        { buttons: ["LB"], duration: 0.9 },
+        { buttons: [], duration: 0.6 },
+        { buttons: ["RB"], duration: 0.9 },
+        { buttons: [], duration: 0.6 },
+        { buttons: ["LS"], duration: 1.9 },
+        { buttons: ["LS", "Y"], duration: 0.9 },
+        { buttons: [], duration: 0.8 },
+        { buttons: ["RS"], duration: 0.9 },
+        { buttons: ["X"], duration: 0.8 },
+        { buttons: ["DPAD_RIGHT"], duration: 0.8 },
+        { buttons: ["A"], duration: 1.4 },
+      ];
+      const totalCycle = demoSequence.reduce((acc, s) => acc + s.duration, 0);
+
       this.telemetryTimer = window.setInterval(() => {
+        if (!this.state.controllerConnected) {
+          this.mockLtLatched = false;
+          this.mockRtLatched = false;
+          this.emitLocal("telemetry_frame", {
+            rawLx: 0,
+            rawLy: 0,
+            outDx: 0,
+            outDy: 0,
+            rawRx: 0,
+            rawRy: 0,
+            rawLt: 0,
+            rawRt: 0,
+            pressedButtons: [],
+          });
+          return;
+        }
+
         this.telemetryPhase += 0.09;
         const t = this.telemetryPhase;
         const rawLx = Number((Math.sin(t) * 0.72).toFixed(3));
@@ -469,15 +533,52 @@ class MockBackendEngine {
         const gain = ratio * (curve.maxSpeedPxPerSec / 60);
         const outDx = mag > 0 ? Number(((rawLx / mag) * gain).toFixed(2)) : 0;
         const outDy = mag > 0 ? Number(((-rawLy / mag) * gain).toFixed(2)) : 0;
+        const rawLt = Number(
+          Math.max(0, Math.sin(t * 0.55) * 0.68 + 0.14).toFixed(3)
+        );
+        const rawRt = Number(
+          Math.max(0, Math.cos(t * 0.55) * 0.78 + 0.12).toFixed(3)
+        );
+
+        // Mirror backend XInput trigger hysteresis (press >= 30/255, release < 24/255)
+        if (!this.mockLtLatched && rawLt >= 30 / 255) this.mockLtLatched = true;
+        else if (this.mockLtLatched && rawLt < 24 / 255) this.mockLtLatched = false;
+        if (!this.mockRtLatched && rawRt >= 30 / 255) this.mockRtLatched = true;
+        else if (this.mockRtLatched && rawRt < 24 / 255) this.mockRtLatched = false;
+
+        const pressed = new Set<string>(this.mockPressedButtons);
+
+        if (this.mockPressedButtons.size === 0) {
+          if (this.scenario === "hold_precision") {
+            pressed.add("LS");
+          } else if (this.scenario === "hold_inspect") {
+            pressed.add("A");
+          } else if (this.mockAutoDemo) {
+            const elapsedSec = (t / 0.09) * 0.033;
+            let cursor = elapsedSec % totalCycle;
+            for (const step of demoSequence) {
+              if (cursor < step.duration) {
+                for (const btn of step.buttons) pressed.add(btn);
+                break;
+              }
+              cursor -= step.duration;
+            }
+          }
+        }
+
+        if (this.mockLtLatched) pressed.add("LT");
+        if (this.mockRtLatched) pressed.add("RT");
+
         const frame: TelemetryFrame = {
           rawLx,
           rawLy,
           outDx,
           outDy,
-          rawRx: Number((Math.cos(t * 0.5) * 0.35).toFixed(3)),
-          rawRy: Number((Math.sin(t * 0.4) * 0.28).toFixed(3)),
-          rawLt: Number(((Math.sin(t * 0.7) * 0.5 + 0.5) * 0.45).toFixed(3)),
-          rawRt: Number(((Math.cos(t * 0.7) * 0.5 + 0.5) * 0.65).toFixed(3)),
+          rawRx: Number((Math.cos(t * 0.5) * 0.48).toFixed(3)),
+          rawRy: Number((Math.sin(t * 0.4) * 0.42).toFixed(3)),
+          rawLt: Math.min(1, rawLt),
+          rawRt: Math.min(1, rawRt),
+          pressedButtons: Array.from(pressed),
         };
         this.emitLocal("telemetry_frame", frame);
       }, 33);

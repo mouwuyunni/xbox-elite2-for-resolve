@@ -763,6 +763,7 @@ export function MainWindow() {
                   <BindingsView
                     profile={profile}
                     runtimeMode={state.mode}
+                    controllerConnected={state.controllerConnected}
                     saving={saving}
                     onSaveProfile={(next, title) => handleSaveProfile(next, title)}
                     onDirtyStateChange={setViewDirty}

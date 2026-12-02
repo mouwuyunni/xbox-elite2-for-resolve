@@ -99,6 +99,20 @@ body {
   --m3-scroll-thumb: #C3D3EC;
   --m3-scroll-thumb-hover: #A4BBE0;
   --m3-scrim: rgba(15, 23, 42, 0.34);
+
+  /* Translucent 3D Wireframe / X-Ray Controller Tokens (Light) */
+  --m3-xray-stage-bg: radial-gradient(ellipse at 50% 48%, rgba(37, 99, 235, 0.08) 0%, rgba(235, 241, 250, 0.72) 64%, rgba(235, 241, 250, 0.32) 100%);
+  --m3-xray-shell-top: rgba(255, 255, 255, 0.76);
+  --m3-xray-shell-bottom: rgba(211, 227, 253, 0.42);
+  --m3-xray-depth-fill: rgba(37, 99, 235, 0.10);
+  --m3-xray-stroke: rgba(37, 99, 235, 0.42);
+  --m3-xray-stroke-soft: rgba(37, 99, 235, 0.18);
+  --m3-xray-rib: rgba(37, 99, 235, 0.14);
+  --m3-xray-paddle-fill: rgba(109, 74, 255, 0.12);
+  --m3-xray-paddle-stroke: rgba(109, 74, 255, 0.48);
+  --m3-xray-cap-fill: rgba(255, 255, 255, 0.88);
+  --m3-xray-well-fill: rgba(214, 226, 245, 0.56);
+  --m3-xray-leader: rgba(37, 99, 235, 0.24);
 }
 
 /* ============================================================================
@@ -156,6 +170,20 @@ body {
   --m3-scroll-thumb: #282A2E;
   --m3-scroll-thumb-hover: #383B42;
   --m3-scrim: rgba(0, 0, 0, 0.56);
+
+  /* Translucent 3D Wireframe / X-Ray Controller Tokens (Dark) */
+  --m3-xray-stage-bg: radial-gradient(ellipse at 50% 48%, rgba(59, 130, 246, 0.13) 0%, rgba(22, 23, 26, 0.88) 66%, rgba(18, 19, 22, 0.65) 100%);
+  --m3-xray-shell-top: rgba(42, 52, 72, 0.58);
+  --m3-xray-shell-bottom: rgba(22, 27, 38, 0.42);
+  --m3-xray-depth-fill: rgba(59, 130, 246, 0.11);
+  --m3-xray-stroke: rgba(96, 165, 250, 0.48);
+  --m3-xray-stroke-soft: rgba(96, 165, 250, 0.20);
+  --m3-xray-rib: rgba(147, 197, 253, 0.13);
+  --m3-xray-paddle-fill: rgba(167, 139, 250, 0.15);
+  --m3-xray-paddle-stroke: rgba(167, 139, 250, 0.56);
+  --m3-xray-cap-fill: rgba(34, 40, 54, 0.88);
+  --m3-xray-well-fill: rgba(18, 20, 26, 0.72);
+  --m3-xray-leader: rgba(96, 165, 250, 0.25);
 }
 
 /* Native select dropdown contrast guard across Light & Dark themes on WebView2 */

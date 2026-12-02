@@ -244,6 +244,7 @@ export interface TelemetryFrame {
   rawRy: number;
   rawLt: number;
   rawRt: number;
+  pressedButtons?: string[];
 }
 
 export interface CoordPickResult {

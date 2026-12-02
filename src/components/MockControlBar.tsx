@@ -30,6 +30,21 @@ const WINDOWS: Array<{ id: WindowLabel; label: string }> = [
   { id: "cursor-halo", label: "#cursor-halo" },
 ];
 
+const MOCK_BUTTONS = [
+  "LB",
+  "RB",
+  "LS",
+  "RS",
+  "A",
+  "B",
+  "X",
+  "Y",
+  "DPAD_UP",
+  "DPAD_RIGHT",
+  "VIEW",
+  "MENU",
+] as const;
+
 /**
  * Floating offline preview controller.
  * Strictly renders ONLY when running outside Tauri (browser preview / `?mock=1`).
@@ -46,10 +61,26 @@ function MockControlBarInner({ windowLabel, state }: MockControlBarProps) {
   const [activeScenario, setActiveScenario] = useState<MockScenarioId>(() =>
     mockBackend.getScenario()
   );
+  const [heldButtons, setHeldButtons] = useState<string[]>(() =>
+    mockBackend.getMockButtons()
+  );
+  const [autoDemo, setAutoDemo] = useState<boolean>(() =>
+    mockBackend.isMockAutoDemo()
+  );
 
   const selectScenario = (id: MockScenarioId) => {
     setActiveScenario(id);
     mockBackend.setScenario(id);
+  };
+
+  const toggleButton = (key: string) => {
+    setHeldButtons(mockBackend.toggleMockButton(key));
+  };
+
+  const toggleAutoDemo = () => {
+    const next = !autoDemo;
+    setAutoDemo(next);
+    mockBackend.setMockAutoDemo(next);
   };
 
   const switchWindowHash = (target: WindowLabel) => {
@@ -200,6 +231,64 @@ function MockControlBarInner({ windowLabel, state }: MockControlBarProps) {
                 </button>
               )}
             </div>
+
+            {windowLabel === "main" && (
+              <div className="mt-2.5 border-t border-white/8 pt-2.5">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[10px] font-medium tracking-wide text-[#6F7684] uppercase">
+                    模拟手柄按键（透视图测试）
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={toggleAutoDemo}
+                      className={`rounded-full px-2 py-0.5 text-[9.5px] font-medium transition-colors ${
+                        autoDemo
+                          ? "bg-[#3B82F6]/25 text-[#60A5FA]"
+                          : "bg-[#16171A] text-[#6F7684]"
+                      }`}
+                    >
+                      自动演示: {autoDemo ? "开" : "关"}
+                    </button>
+                    {heldButtons.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          mockBackend.clearMockButtons();
+                          setHeldButtons([]);
+                        }}
+                        className="rounded-full bg-[#16171A] px-2 py-0.5 text-[9.5px] text-[#A1A7B3] hover:text-white"
+                      >
+                        清空
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {MOCK_BUTTONS.map((btn) => {
+                    const active = heldButtons.includes(btn);
+                    return (
+                      <button
+                        key={btn}
+                        type="button"
+                        onClick={() => toggleButton(btn)}
+                        className={`rounded-[8px] px-2 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                          active
+                            ? "bg-[#3B82F6] text-white"
+                            : "bg-[#16171A] text-[#A1A7B3] hover:bg-[#282A2E] hover:text-[#F2F4F8]"
+                        }`}
+                      >
+                        {btn === "DPAD_UP"
+                          ? "D↑"
+                          : btn === "DPAD_RIGHT"
+                            ? "D→"
+                            : btn}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
