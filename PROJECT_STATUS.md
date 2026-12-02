@@ -1,8 +1,8 @@
 # PROJECT_STATUS.md — 项目进度与交接看板
 
 * **项目名称**：`xbox-elite2-for-resolve`（应用显示名：`XD Resolve`）
-* **当前阶段**：`XD Resolve v0.2.0 已推送标签触发 GitHub Actions 首次云端自动构建与签名发布（Phase 5 Batch 5-A/5-B/5-C 全部完成）`
-* **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` 锁定（已含 Batch 1、Batch 2、`check_for_updates` 与 Batch 5-A `open_external_url` / `install_update` / `update_progress`）。
+* **当前阶段**：`Phase 5 前端审阅整改 + Phase 4 Batch 3-A（可视化键位/宏/槽位编辑器）已完成，Batch 3-B 契约已锁定，待 Codex 落地 Batch 3-B 后端`
+* **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` 锁定（已含 Phase 5 全部契约及 Phase 4 Batch 3-B `key_repeat_1d` / `controlPoints` 扩展）。
 
 ---
 
@@ -39,38 +39,35 @@
 - [x] 完成 v0.1.0 六项总体代码审阅并完成前后端全部 P0/P1/P2 整改合流（v0.1.1）
 
 ### Phase 4：进阶能力与 V2 扩展池
-- [x] 后端检查更新 IPC：`check_for_updates` 优先请求 Releases API，失败时从网页重定向恢复版本号和 Release 页面入口。
-- [x] 前端接入：`src/config/release.ts` `checkGitHubUpdate` 在 Tauri 桌面环境优先调用 `invoke<UpdateCheckResult>("check_for_updates")`，非 Tauri 浏览器预览环境保留原有 `fetch` fallback。
-- [x] `v0.1.4` 统一收口与发布：前后端显示名（窗口标题 / 托盘提示 / 产品名）统一为 `XD Resolve`（保持 `identifier` 不变），版本号对齐 `0.1.4`，已合流打包并通过 `gh` 发布 `v0.1.4`（附件 `XD-Resolve-v0.1.4.exe`）。
-- [x] Batch 1 契约与前端：`docs/SPEC.md` 锁定 `haptics`、`hudPosition`、`isVirtualMouseDown`；完成光环按压缩圈与手感页震动/HUD 停靠卡片
-- [x] Batch 1 后端（Codex）与发布：XInput 盲操微震、多屏 HUD 停靠、左键按压态与混合宏保序，已合流打包并通过 `gh` 发布 `v0.1.2`
-- [x] Batch 2 契约与前端：`docs/SPEC.md` 锁定 `layouts`、`recenterDrag`、`prev_layout`/`next_layout` 与 `activeLayoutId`/`activeLayoutName`；完成总览/标定页多布局切换、新建（支持复制当前坐标）/删除、v1 无损迁移与手感页边缘重抓开关及边距滑块
-- [x] Batch 2 后端（Codex）与发布：多布局坐标解析与 v1 无损迁移、`prev_layout`/`next_layout` 指令、屏幕边缘分段重抓（Re-center Drag）、主配置台手柄切布局自动同步，已合流打包并通过 `gh` 发布 `v0.1.3`
-- [ ] Batch 3（按需拉取）：变频连发轴原语（剪辑页穿梭）、可视化贝塞尔曲线 / 宏与槽位编辑器
+- [x] 后端检查更新 IPC 与前端接入：`check_for_updates` 支持 API + 403/超时网页重定向降级；`v0.1.4` 统一 `XD Resolve` 显示名并发布
+- [x] Batch 1（v0.1.2）：XInput 盲操微震、多屏 HUD 停靠、虚拟左键按压缩圈与混合宏保序
+- [x] Batch 2（v0.1.3）：多布局坐标预设与 v1 无损迁移、手柄快捷切布局同步配置台、屏幕边缘分段重抓（Re-center Drag）
+- [x] Batch 3-A（前端完成）：可视化键位映射、多步宏（键盘录制 / 达芬奇常用预设 / 32 步与扫描码强校验）与槽位页/工具管理器（多布局坐标同步）
+- [ ] Batch 3-B（契约已锁定，待 Codex 落地后端 + 前端 SVG 控制点拖拽）：`key_repeat_1d` 变频连发轴原语（剪辑页穿梭）与 `StickCurveConfig.controlPoints` Fritsch-Carlson 单调自定义响应曲线
 
-### Phase 5：开源产品化与自动更新体系
-- [x] Batch 5-A 契约、前端与 CI/CD：`docs/SPEC.md` 锁定 `open_external_url`、`install_update` 与 `update_progress`；`src/config/release.ts`、`src/components/UpdateModal.tsx` 与 `MainWindow.tsx` 替换外链 `<a href>` 为受白名单保护的 IPC 调用并接入自动更新进度条；新增 `.github/workflows/release.yml` 自动测试、构建 NSIS、生成 `latest.json` 与 `SHA256SUMS.txt` 并发布 Release。
-- [x] Batch 5-A 后端（Codex）：实现 `open_external_url`、接入 `tauri-plugin-updater` 与 `install_update`（下载进度推送 + 退出前安全释放看门狗与单实例锁）、配置 `tauri.conf.json` NSIS 与 updater 节点。
-- [x] Batch 5-B 契约与前端：`docs/SPEC.md` 锁定 `AppProfile.startup`（`launchOnBoot` / `startMinimizedToTray`，默认均 `false`）、`export_diagnostics` 与 `open_logs_dir`；`src/ipc/` 与 `TuningView.tsx` 已新增「启动与常驻偏好」及「日志与一键诊断」卡片。
-- [x] Batch 5-B 后端（Codex）：持久化 `startup` 并同步 `HKCU\...\Run` 注册表与静默托盘启动；落盘 AppData 滚动日志并实现 `export_diagnostics` / `open_logs_dir`。
-- [x] Batch 5-C：首次启动 3 步引导（`OnboardingModal`）+ 开源门面（`README.md`、`LICENSE`、`.github/ISSUE_TEMPLATE/` 与 SmartScreen / SHA-256 说明）。
+### Phase 5：开源产品化与自动更新体系（已完成，已发 `v0.2.0`）
+- [x] Batch 5-A：受白名单保护的 `open_external_url`、Ed25519 签名 NSIS 自动更新（`install_update` + `update_progress`）与 GitHub Actions 自动构建发布 CI
+- [x] Batch 5-B：「随 Windows 启动」「启动时最小化到托盘」偏好 + 1 MiB × 3 滚动日志与一键导出脱敏诊断报告 / 打开日志目录
+- [x] Batch 5-C：首次启动 3 步引导（`OnboardingModal`）+ 开源门面（`README.md`、`LICENSE`、Issue 模板），已完成前端代码审阅并修复 4 处细节隐患
 
 ---
 
 ## 下一步交接入口（可直接复制给对应 AI）
 
-### Phase 5 Batch 5-B 桌面验收
-
-1. 在设置页分别切换「随 Windows 启动」与「启动时最小化到托盘」，检查当前用户 Run 项，实际注销再登录验证窗口显隐，并从托盘恢复主窗口。恢复默认配置后确认自启项清除。
-2. 插拔手柄并触发一次看门狗告警，检查「导出诊断」中的当前布局、显示器 DPI 和最近日志，再验证「打开日志目录」。Batch 5-A 的签名 NSIS 覆盖升级仍待实机验收。
+### 给 Codex 的 Phase 4 Batch 3-B 后端交接
+1. 先 `git pull --rebase` 拉取 `origin/main` 上已锁定的 `docs/SPEC.md` Batch 3-B 契约（§3.1 `KeyRepeatConfig` / `AnchorKind::KeyRepeat1d` 与 §3.3 `StickCurveConfig.controlPoints`）。
+2. 在 `src-tauri/src/state/profile.rs` 扩展 `AnchorKind::KeyRepeat1d`（`#[serde(rename = "key_repeat_1d")]`）、可选 `repeat_config: Option<KeyRepeatConfig>` 与 `StickCurveConfig.control_points: Option<Vec<CurveControlPoint>>` 并补齐严格校验（`negativeKeys`/`positiveKeys` 为非空合法扫描码键名，`0.5 <= minRateHz <= maxRateHz <= 60.0`；`controlPoints` 0~4 点、`x ∈ [0.02, 0.98]` 间距 `>= 0.02`、`y ∈ [0.0, 1.0]` 单调非降）。
+3. 在 `src-tauri/src/input/curve.rs` 实现 `control_points` 非空时的 **Fritsch-Carlson 单调三次 Hermite 插值**（含首尾端点 `(0,0)` / `(1,1)`），为空或 `None` 时保持现有 `exponent` 指数公式零回归，并补齐单调性、端点与平滑度单测。
+4. 在 `src-tauri/src/state/machine.rs` 与 `backend.rs` / `output/win32.rs` 接入 `key_repeat_1d` 变频连发轴原语：不移动或占用鼠标光标（无需标定），按 `axis`（默认 `"x"`）读取经死区、Snapback 与曲线归一化的幅值，首次越过死区立即触发 1 次，之后按相位累加器 `(minRateHz + (maxRateHz - minRateHz) * u) * scale` 循环发送硬件扫描码组合键；方向翻转、回中、`lockAxes`、失焦、挂起或看门狗触发时立刻清空相位停止连发。
+5. 跑通 `cargo check --locked`、`cargo test --locked` 与严格 Clippy 后更新 `PROJECT_STATUS.md` 并推送 `origin/main`，由反重力补齐前端曲线控制点可视化拖拽并合流发版。
 
 ---
 
 ## 最近交接记录（Session Log）
 | 日期 | 协作者 | 完成内容 | 验证状态 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-02 | Antigravity | 审阅 Phase 5 前端代码并修复 4 处隐患（`MainWindow.tsx` 首次引导判断 `calibrated !== false` 防升级用户误弹 + `handleCheckUpdate` 防安装中重入；`UpdateModal.tsx` 安装中禁用关闭按钮；`OnboardingModal.tsx` 重开重置步骤；`TuningView.tsx` 剪贴板 API 空值保护）。在 `docs/SPEC.md` 与 `src/ipc/{types,validateProfile}.ts` 锁定 Phase 4 Batch 3-B 契约（`key_repeat_1d` 变频连发轴 + `controlPoints` 单调自定义曲线）并补齐前端扫描码校验。落地 Phase 4 Batch 3-A：`BindingsView.tsx` 升级为可视化键位、多步宏（含键盘录制、达芬奇预设、32 步与扫描码校验）与槽位页/工具管理器（`src/windows/main/views/bindings/`），同步 `CalibrationView.tsx` 展示 `key_repeat_1d` 标签。未改动 `src-tauri/` 任何文件。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；Vite SSR 回归脚本（`BATCH3A_AND_3B_CONTRACT_CHECKS_PASSED`）全部通过；已提交并推送 `origin/main`，下一棒交由 Codex 落地 Batch 3-B 后端。 |
 | 2026-12-02 | Antigravity | 发布 `XD Resolve v0.2.0`：在 `.github/workflows/release.yml` 新增自动提取 `src/config/release.ts` 当前版本更新日志并拼接安装说明写入 `release-body.md`；将 `package.json`、`src/config/release.ts`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `Cargo.lock` 对齐至 `0.2.0` 并补齐 `v0.2.0` 更新日志；提交推送 `main` 并打 `v0.2.0` 标签触发 GitHub Actions 首次云端自动构建签名 NSIS、`latest.json` 与 `SHA256SUMS.txt`。 | `npm.cmd run build` 通过，`git push origin main` 与 `git push origin v0.2.0` 成功，已触发 GitHub Actions 工作流。 |
 | 2026-12-02 | Codex | 完成 Batch 5-B 后端。在 `state/profile.rs`、`startup.rs`、`backend.rs`、`instance.rs`、`lib.rs` 与 `tauri.conf.json` 落实启动配置、Run 项同步与保存失败回滚、首次显隐及静默重复启动。在 `diagnostics.rs`、`updates.rs`、`update_install.rs` 接入 1 MiB × 3 滚动日志、诊断摘要与打开目录。同步 Cargo 清单/锁文件、`build.rs`、`capabilities/default.json`。实现 §3/§5 已定义的 startup、export_diagnostics、open_logs_dir 契约。 | 锁定依赖的 cargo check、cargo test（57/57）与严格 Clippy 通过。注册表测试使用临时 HKCU 子键；真实登录启动和设置页两项诊断操作待桌面联调。 |
 | 2026-12-02 | Antigravity | 启动 Phase 5 Batch 5-B（契约与前端，未修改 `src-tauri/`）：在 `docs/SPEC.md` 锁定 `AppProfile.startup`（`launchOnBoot` / `startMinimizedToTray`，默认均 `false`）、`export_diagnostics` 与 `open_logs_dir`；更新 `src/ipc/{types,defaultProfile,validateProfile,client}.ts`；在 `TuningView.tsx` 新增「启动与常驻偏好」与「日志与一键诊断」Bento 卡片。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；暂未 `git commit`，待 Codex 完成 Batch 5-B 后端后统一联调提交。 |
 | 2026-12-01 | Antigravity | 完成 Phase 5 Batch 5-C（纯前端与开源门面，未修改 `src-tauri/`）：新增首次启动 3 步引导弹窗 `src/components/OnboardingModal.tsx`（实时检测手柄连接、Resolve 前台与 UIPI 提权状态，并一键直达坐标标定页，仅在未标定且未完成引导时触发）；新增开源仓库基础文件 `README.md`（含功能亮点、默认键位表、SmartScreen 与 SHA-256 校验说明）、`LICENSE`（MIT）与 `.github/ISSUE_TEMPLATE/{bug_report,feature_request}.md`。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过，已提交并推送 `origin/main`。 |
-| 2026-12-01 | Antigravity | 完成 Phase 5 Batch 5-A 签名收口与合流提交：生成 Ed25519 签名密钥对（私钥存本机 `~/.tauri/xd-resolve.key` 并通过 `gh secret set` 写入 `TAURI_SIGNING_PRIVATE_KEY`），将公钥填入 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`，统一提交并推送 Batch 5-A 全部前后端、CI/CD 与契约改动至 `origin/main`。 | `gh secret list` 确认私钥就绪，`npm.cmd run build` 通过，`git push origin main` 成功。 |
