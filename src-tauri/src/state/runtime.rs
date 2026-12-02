@@ -52,7 +52,7 @@ pub(crate) struct RuntimeState {
     pub cursor_lock_owner: CursorLockOwner,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TelemetryFrame {
     pub raw_lx: f64,
@@ -63,6 +63,8 @@ pub(crate) struct TelemetryFrame {
     pub raw_ry: f64,
     pub raw_lt: f64,
     pub raw_rt: f64,
+    #[serde(default)]
+    pub pressed_buttons: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113,12 +115,18 @@ mod tests {
             raw_ry: 0.6,
             raw_lt: 0.7,
             raw_rt: 0.8,
+            pressed_buttons: vec!["LB".into(), "A".into()],
         };
         assert_eq!(
-            to_value(frame).unwrap(),
+            to_value(&frame).unwrap(),
             json!({"rawLx": 0.1, "rawLy": 0.2, "outDx": 3.0, "outDy": 4.0,
-                "rawRx": 0.5, "rawRy": 0.6, "rawLt": 0.7, "rawRt": 0.8})
+                "rawRx": 0.5, "rawRy": 0.6, "rawLt": 0.7, "rawRt": 0.8,
+                "pressedButtons": ["LB", "A"]})
         );
+        let mut legacy = to_value(frame).unwrap();
+        legacy.as_object_mut().unwrap().remove("pressedButtons");
+        let restored: TelemetryFrame = serde_json::from_value(legacy).unwrap();
+        assert_eq!(to_value(restored).unwrap()["pressedButtons"], json!([]));
         let pick = CoordPickResult {
             target_id: "primary_gamma".into(),
             rel_x: 0.25,

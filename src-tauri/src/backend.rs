@@ -449,7 +449,7 @@ pub(crate) struct Engine {
     next_blocked_alert_ms: u64,
     moving: bool,
     last_state: Option<RuntimeState>,
-    latest_telemetry: TelemetryFrame,
+    latest_telemetry: (ControllerSample, Vector),
     next_telemetry: Option<Instant>,
     telemetry_generation: Arc<AtomicU64>,
 }
@@ -485,7 +485,7 @@ impl Engine {
             was_virtual: false,
             moving: false,
             last_state: None,
-            latest_telemetry: frame(ControllerSample::default(), Vector::ZERO),
+            latest_telemetry: (ControllerSample::default(), Vector::ZERO),
             next_telemetry: None,
             telemetry_generation: Arc::new(AtomicU64::new(0)),
         }
@@ -569,7 +569,7 @@ impl Engine {
                     (now_ms - last_ms).min(12),
                     std::mem::take(&mut pointer_since_poll),
                 );
-                self.latest_telemetry = frame(sample.unwrap_or_default(), motion);
+                self.latest_telemetry = (sample.unwrap_or_default(), motion);
                 last_ms = now_ms;
                 next_poll += POLL_INTERVAL;
                 if next_poll <= now {
@@ -654,7 +654,8 @@ impl Engine {
         let generation = Arc::clone(&self.telemetry_generation);
         let epoch = generation.load(Ordering::SeqCst);
         let app = self.app.clone();
-        let payload = self.latest_telemetry;
+        let (sample, motion) = self.latest_telemetry;
+        let payload = frame(sample, motion, self.edges.pressed_buttons());
         let _ = self.app.run_on_main_thread(move || {
             if generation.load(Ordering::SeqCst) == epoch {
                 let _ = app.emit("telemetry_frame", payload);
@@ -748,6 +749,8 @@ impl Engine {
                 if self.focused_uipi_block() {
                     self.feedback(Feedback::Safety);
                 }
+            } else {
+                self.edges = ControllerEdges::default();
             }
         }
         let Some(sample) = sample else {
@@ -1098,7 +1101,7 @@ fn owner_index(owner: CursorLockOwner) -> Option<usize> {
     OWNERS.iter().position(|&current| current == owner)
 }
 
-fn frame(sample: ControllerSample, motion: Vector) -> TelemetryFrame {
+fn frame(sample: ControllerSample, motion: Vector, pressed_buttons: Vec<String>) -> TelemetryFrame {
     TelemetryFrame {
         raw_lx: sample.left.x,
         raw_ly: sample.left.y,
@@ -1108,6 +1111,7 @@ fn frame(sample: ControllerSample, motion: Vector) -> TelemetryFrame {
         raw_rt: sample.rt,
         out_dx: motion.x,
         out_dy: motion.y,
+        pressed_buttons,
     }
 }
 

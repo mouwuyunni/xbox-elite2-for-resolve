@@ -325,6 +325,7 @@ export interface TelemetryFrame {
   outDx: number; outDy: number;
   rawRx: number; rawRy: number;
   rawLt: number; rawRt: number;
+  pressedButtons?: string[]; // 当前按下的标准大写键名，例如 ["LB", "A"]。无按键或手柄断连时为 []。
 }
 
 export interface CoordPickResult {

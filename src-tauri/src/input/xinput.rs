@@ -91,6 +91,14 @@ pub(crate) struct ControllerEdges {
 }
 
 impl ControllerEdges {
+    pub(crate) fn pressed_buttons(&self) -> Vec<String> {
+        BUTTONS
+            .iter()
+            .filter(|(mask, _)| self.previous & mask != 0)
+            .map(|(_, name)| (*name).to_owned())
+            .collect()
+    }
+
     pub(crate) fn begin(&mut self, sample: ControllerSample) {
         self.previous = button_mask(sample, 0);
         self.ignored = self.previous;
@@ -416,6 +424,46 @@ mod tests {
         assert_eq!(normalize(i16::MIN), -1.0);
         assert_eq!(normalize(i16::MAX), 1.0);
         assert_eq!(normalize(0), 0.0);
+    }
+
+    #[test]
+    fn pressed_buttons_report_held_keys_and_latched_triggers() {
+        let mut edges = ControllerEdges::default();
+        let sample = |buttons, trigger_pressure| ControllerSample {
+            buttons,
+            trigger_pressure,
+            ..ControllerSample::default()
+        };
+        assert!(edges.pressed_buttons().is_empty());
+        let chord = XINPUT_GAMEPAD_LEFT_SHOULDER.0 | XINPUT_GAMEPAD_A.0;
+        edges.begin(sample(chord, [29, 30]));
+        assert_eq!(edges.pressed_buttons(), ["LB", "A", "RT"]);
+        edges.update(sample(BUTTON_MASK, [30, 24])).for_each(drop);
+        assert_eq!(
+            edges.pressed_buttons(),
+            [
+                "DPAD_UP",
+                "DPAD_DOWN",
+                "DPAD_LEFT",
+                "DPAD_RIGHT",
+                "MENU",
+                "VIEW",
+                "LS",
+                "RS",
+                "LB",
+                "RB",
+                "A",
+                "B",
+                "X",
+                "Y",
+                "LT",
+                "RT"
+            ]
+        );
+        edges.update(sample(0, [24, 23])).for_each(drop);
+        assert_eq!(edges.pressed_buttons(), ["LT"]);
+        edges.update(sample(0, [23, 0])).for_each(drop);
+        assert!(edges.pressed_buttons().is_empty());
     }
 
     #[test]
