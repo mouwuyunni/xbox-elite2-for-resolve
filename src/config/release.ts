@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "../ipc";
 
-export const APP_VERSION = "0.2.0";
+export const APP_VERSION = "0.2.1";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -20,6 +20,16 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.2.1",
+    date: "2026-12-02",
+    items: [
+      { kind: "新增", text: "可视化键位映射、多步宏录制与槽位页/工具管理器，支持键盘直接录制组合键、达芬奇常用预设与自定义槽位多布局同步" },
+      { kind: "新增", text: "变频连发轴原语（key_repeat_1d）：支持时间线 X/Y 单轴变速步进穿梭（0.5 ~ 60 Hz），无需坐标标定且不占用鼠标光标" },
+      { kind: "新增", text: "响应曲线自定义控制点：支持在曲线画布上增删并拖拽最多 4 个控制点（Fritsch–Carlson 单调样条），可一键恢复指数公式" },
+      { kind: "修复", text: "修复老配置升级后可能误弹首次引导、自动更新安装中可误关弹窗及重入检查更新等交互边界问题" },
+    ],
+  },
   {
     version: "v0.2.0",
     date: "2026-12-02",
