@@ -6,7 +6,7 @@ import {
 
 export type { UpdateCheckResult, UpdateProgressEvent };
 
-export const APP_VERSION = "0.2.1";
+export const APP_VERSION = "0.2.2";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -24,6 +24,16 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.2.2",
+    date: "2026-12-02",
+    items: [
+      { kind: "修复", text: "加固输入释放重试、物理鼠标/触摸板同帧接管、达芬奇同进程子窗口隔离与边界重抓防护，消除极端时序下的残留按键与过期宏点击" },
+      { kind: "优化", text: "升级损坏配置自动备份（profile.recovery.*.json）与保存失败原子回滚，加固签名更新下载限流校验及退出/UAC 单实例锁安全交接" },
+      { kind: "修复", text: "补齐未保存草稿切页拦截与手柄切布局无损合并，修复变频连发槽位（key_repeat_1d）多布局状态、连续标定跳过及切回拖拽时的零点防呆" },
+      { kind: "优化", text: "支持变频连发轴完整组合键与键盘录制，开放长按修饰层（onHoldLayer）属性编辑与跨模式同步，并在 HUD 实时提示布局切换名称" },
+    ],
+  },
   {
     version: "v0.2.1",
     date: "2026-12-02",

@@ -13,6 +13,11 @@ import type {
 const MAX_MACRO_STEPS = 32;
 const MAX_WAIT_MS = 5000;
 const MAX_CURVE_CONTROL_POINTS = 4;
+const MAX_SPEED_PX_PER_SEC = 10000;
+const MAX_RELEASE_DEBOUNCE_MS = 300;
+const MAX_SNAPBACK_WINDOW_MS = 150;
+const MAX_HANDSHAKE_DELAY_MS = 60;
+const MAX_SENSITIVITY_SCALE = 16;
 
 /**
  * Exact scan-code key names supported by `src-tauri/src/output/win32.rs::virtual_key`.
@@ -186,17 +191,30 @@ function validateCurve(value: unknown, path: string): string | null {
   if (!isFiniteNumber(curve.exponent) || curve.exponent < 1 || curve.exponent > 4) {
     return `${path}.exponent 必须在 1.0 ~ 4.0 之间`;
   }
-  if (!isFiniteNumber(curve.maxSpeedPxPerSec) || curve.maxSpeedPxPerSec <= 0) {
-    return `${path}.maxSpeedPxPerSec 必须大于 0`;
+  if (
+    !isFiniteNumber(curve.maxSpeedPxPerSec) ||
+    curve.maxSpeedPxPerSec <= 0 ||
+    curve.maxSpeedPxPerSec > MAX_SPEED_PX_PER_SEC
+  ) {
+    return `${path}.maxSpeedPxPerSec 必须大于 0 且不超过 ${MAX_SPEED_PX_PER_SEC}`;
   }
-  if (!isNonNegativeSafeInt(curve.releaseDebounceMs)) {
-    return `${path}.releaseDebounceMs 必须为非负整数`;
+  if (
+    !isNonNegativeSafeInt(curve.releaseDebounceMs) ||
+    curve.releaseDebounceMs > MAX_RELEASE_DEBOUNCE_MS
+  ) {
+    return `${path}.releaseDebounceMs 必须为 0 ~ ${MAX_RELEASE_DEBOUNCE_MS}ms 之间的整数`;
   }
-  if (!isNonNegativeSafeInt(curve.snapbackWindowMs)) {
-    return `${path}.snapbackWindowMs 必须为非负整数`;
+  if (
+    !isNonNegativeSafeInt(curve.snapbackWindowMs) ||
+    curve.snapbackWindowMs > MAX_SNAPBACK_WINDOW_MS
+  ) {
+    return `${path}.snapbackWindowMs 必须为 0 ~ ${MAX_SNAPBACK_WINDOW_MS}ms 之间的整数`;
   }
-  if (!isNonNegativeSafeInt(curve.handshakeDelayMs)) {
-    return `${path}.handshakeDelayMs 必须为非负整数`;
+  if (
+    !isNonNegativeSafeInt(curve.handshakeDelayMs) ||
+    curve.handshakeDelayMs > MAX_HANDSHAKE_DELAY_MS
+  ) {
+    return `${path}.handshakeDelayMs 必须为 0 ~ ${MAX_HANDSHAKE_DELAY_MS}ms 之间的整数`;
   }
   if (curve.controlPoints !== undefined) {
     const err = validateControlPoints(curve.controlPoints, `${path}.controlPoints`);
@@ -291,9 +309,11 @@ function validateHoldLayer(
   }
   if (
     layer.sensitivityScale !== undefined &&
-    (!isFiniteNumber(layer.sensitivityScale) || layer.sensitivityScale <= 0)
+    (!isFiniteNumber(layer.sensitivityScale) ||
+      layer.sensitivityScale <= 0 ||
+      layer.sensitivityScale > MAX_SENSITIVITY_SCALE)
   ) {
-    return `${path}.sensitivityScale 必须大于 0`;
+    return `${path}.sensitivityScale 必须大于 0 且不超过 ${MAX_SENSITIVITY_SCALE}`;
   }
   if (layer.lockAxes !== undefined && typeof layer.lockAxes !== "boolean") {
     return `${path}.lockAxes 必须为布尔值`;
@@ -485,9 +505,11 @@ export function validateAppProfile(input: unknown): string | null {
       }
       if (
         slot.sensitivityScale !== undefined &&
-        (!isFiniteNumber(slot.sensitivityScale) || slot.sensitivityScale <= 0)
+        (!isFiniteNumber(slot.sensitivityScale) ||
+          slot.sensitivityScale <= 0 ||
+          slot.sensitivityScale > MAX_SENSITIVITY_SCALE)
       ) {
-        return `${slotPath}.sensitivityScale 必须大于 0`;
+        return `${slotPath}.sensitivityScale 必须大于 0 且不超过 ${MAX_SENSITIVITY_SCALE}`;
       }
     }
   }

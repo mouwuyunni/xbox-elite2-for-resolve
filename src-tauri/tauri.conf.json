@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "XD Resolve",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "identifier": "io.github.mouwuyunni.xbox-elite2-for-resolve",
   "build": {
     "beforeDevCommand": "npm run dev",

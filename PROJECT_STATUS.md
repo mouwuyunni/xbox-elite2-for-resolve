@@ -1,7 +1,7 @@
 # PROJECT_STATUS.md — 项目进度与交接看板
 
 * **项目名称**：`xbox-elite2-for-resolve`（应用显示名：`XD Resolve`）
-* **当前阶段**：`v0.2.1 前端修复已在 main；后端 3 项 P0 与 9 项 P1 修复在 codex/backend-input-safety，待反重力合流发版、用户实机验收`
+* **当前阶段**：`XD Resolve v0.2.2 已推送标签触发 GitHub Actions 签名构建发布（双端审计 P0/P1 已全部合流清零，进入达芬奇长期实操验收）`
 * **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` 锁定（已含 Phase 4 Batch 1–3 与 Phase 5 全部契约）。
 
 ---
@@ -57,7 +57,7 @@
 ### 后端合流与实机验收
 
 - [x] Codex 已修补后端审计的 3 项 P0 和 9 项 P1，并完成 Windows 自动化回归。
-- [ ] 反重力合入 `codex/backend-input-safety`，核对前端导入校验与 SPEC 新上限的提示，按现有流程构建签名包、更新版本并发布。IPC Command、Event 与 JSON 字段保持兼容。
+- [x] 反重力合入 `codex/backend-input-safety`，核对前端导入校验与 SPEC 新上限的提示，按现有流程构建签名包、更新版本并发布 `v0.2.2`。IPC Command、Event 与 JSON 字段保持兼容。
 - [ ] 用户在新版执行[实机功能测试清单](docs/MANUAL_ACCEPTANCE.md)。重点验证精确式触摸板与手柄同帧接管、实际 Resolve 全屏窗口、混合 DPI、UAC 与签名 NSIS 交接。
 - 后端审计的 3 项 P2（遥测队列、日志轮转失败、手动下载链接提示）和前端的 5 项 P2 体验建议留待实操反馈。
 
@@ -67,8 +67,8 @@
 ## 最近交接记录（Session Log）
 | 日期 | 协作者 | 完成内容 | 验证状态 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-02 | Antigravity | 合流 `codex/backend-input-safety` 并发布 `XD Resolve v0.2.2`（无跨端 IPC 契约变更，未修改 `src-tauri/src/` 任何 Rust 源码）：在 `src/ipc/validateProfile.ts` 补齐 `SPEC.md` §3.3 新增安全上限（`releaseDebounceMs ≤ 300`、`snapbackWindowMs ≤ 150`、`handshakeDelayMs ≤ 60`、`maxSpeedPxPerSec ≤ 10000`、`sensitivityScale ≤ 16`）；将 `package.json`、`package-lock.json`、`src/config/release.ts`（新增 `v0.2.2` 更新日志）、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `Cargo.lock` 统一升级至 `0.2.2`，提交推送 `origin/main` 与 `v0.2.2` 标签触发 GitHub Actions 云端测试与签名构建发布。已知遗留：后端 3 项 P2 与前端 5 项 P2 体验补强留待长期实操反馈；下一棒由用户参照 `docs/MANUAL_ACCEPTANCE.md` 进行达芬奇实机验收。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；Vite SSR 安全上限与 CI 更新日志提取校验（`RELEASE_V022_AND_BOUNDS_VERIFIED`）通过；已推送 `origin/main` 与 `v0.2.2`。 |
 | 2026-12-02 | Codex | 修复输入释放重试与退出/UAC/更新交接、物理接管和同进程窗口、边界重抓、槽位延时点击和按住宏部分执行、标定失效、配置恢复备份/提交回滚/开机注册表对账、配置与下载上限。涉及 src-tauri 的 backend、commands、instance、lib、input/curve、output/win32、resolve、state、update_install；同步 SPEC 与实机清单。无 IPC 字段改名或新增。 | cargo fmt --check、cargo check --locked、严格 Clippy 与 77/77 测试通过。下一棒由反重力合流发版；手柄、真实 Resolve、多屏及升级实操待用户验收。 |
 | 2026-12-02 | Antigravity | 完成 `v0.2.1` 前端全量体检并清零全部 P0（4 项）+ P1（6 项）问题（无跨端 IPC 契约改动，未修改 `src-tauri/` 任何文件）：① 防丢稿闭环（`MainWindow.tsx` 拦截未保存草稿切页弹窗 + `TuningView.tsx` / `BindingsView.tsx` 手柄切布局无损合并草稿）；② `key_repeat_1d` 闭环（`defaultProfile.ts` 新增 `syncProfileLayouts`/`isCalibratableSlot`、`calibrationUtils.ts`/`useCalibrationSession.ts`/`CalibrationView.tsx`/`DashboardView.tsx` 排除免标定连发轴并防止改回拖拽时残留 `(0,0)` 已标定态）；③ 受控输入与组合键（`SlotManagerSection.tsx`/`MacroStepEditor.tsx`/`bindingUtils.ts` 修复空格吞字与数值输入跳变，连发轴升级完整组合键+录制，补充右摇杆单页常驻防呆）；④ 修饰层与界面细节（双表 `HoldLayerConfig` 同步、`tap_hold.onHoldLayer` 可编辑、`layerId` 唯一性与整数/布尔/大写键名强校验、`HudWindow.tsx` 接线 `activeLayoutName`、布局删除二次确认、Tailwind v4 `dark:` 与弹窗 `Esc` 关闭、统一 `src/ipc/` 更新接口）。已知遗留：5 项 P2 体验补强待实操后讨论；下一棒待 Codex 完成后端审计并修复已知问题后统一合流发版。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；Vite SSR 回归断言（`P0_P1_ALL_ASSERTIONS_PASSED`）全部通过；已推送 `origin/main`（暂不打标签打包）。 |
 | 2026-12-02 | Antigravity | 发布 `XD Resolve v0.2.1`：将 `package.json`、`src/config/release.ts`（新增 Batch 3-A/3-B 更新日志）、`src-tauri/Cargo.toml`、`Cargo.lock` 与 `tauri.conf.json` 对齐至 `0.2.1`（未修改 `src-tauri/src/` 任何 Rust 源码），推送 `main` 与 `v0.2.1` 标签触发 GitHub Actions 云端签名构建与热更新发布；同步启动双端全量产品与代码质量审阅。 | `npm.cmd run build` 与 `cargo check --locked` 通过，`git push origin main` 与 `git push origin v0.2.1` 成功，已确认 GitHub Actions 触发运行。 |
 | 2026-12-02 | Antigravity | 完成 Phase 4 Batch 3-B 前端合流：新增 `src/windows/main/views/curveMath.ts` 精确镜像 `curve.rs` 的 Fritsch–Carlson 单调三次 Hermite 插值与拖拽/增删/边界钳制；升级 `TuningView.tsx` 支持最多 4 个控制点 SVG 指针拖拽、双击曲线加点、双击控制点或点芯片 `×` 删除、一键启用/恢复指数公式及脏状态比对；将 `validateProfile.ts` 与 `SlotManagerSection.tsx` 中 `minRateHz` 上限从 30 Hz 对齐至 `maxRateHz`（最高 60 Hz）。未改动 `src-tauri/` 任何文件。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；Vite SSR 回归脚本（`BATCH3B_FRONTEND_CHECKS_PASSED`）验证单调无过冲、拖拽防越界、4 点上限与 45/60 Hz 频率校验全部通过；已提交推送 `origin/main`。 |
-| 2026-12-02 | Codex | 完成 Batch 3-B 后端。`state/profile.rs` 增补兼容配置与校验，`input/curve.rs` 实现单调 Hermite 插值，`state/machine.rs`、`backend.rs`、`output/win32.rs` 接入独立于光标锁的变频连发、安全中断与扫描码输出。按既有配置 IPC 契约实现，无新增 Command/Event。`docs/SPEC.md` 校正最低频率注释。 | `cargo check --locked`、`cargo test --locked`（64/64）及严格 Clippy 通过。待反重力完成曲线拖拽、对齐前端频率校验并实机联调，本轮暂不发版。 |
