@@ -363,6 +363,26 @@ export function BindingsView({
       const matched = holdLayers.find((item) => item.layer.layerId === layerId);
       if (!matched) return;
       const existing = matched.layer.overrides[buttonKey];
+      const isNoopLock =
+        existing?.type === "instant" && existing.action.length === 0;
+      if ((!existing || isNoopLock) && matched.hostKey.toUpperCase() === buttonKey) {
+        const hostTrigger = matched.inCursorOnly
+          ? draft.cursorOverrides?.[matched.hostKey]
+          : draft.bindings[matched.hostKey];
+        if (hostTrigger) {
+          setModal({
+            mode: "edit",
+            scope: { kind: matched.inCursorOnly ? "cursor" : "base" },
+            scopeLabel: matched.inCursorOnly
+              ? "虚拟光标覆写（修饰层定义）"
+              : "默认层（修饰层定义）",
+            allowHoldLayer: true,
+            buttonKey: matched.hostKey,
+            trigger: hostTrigger,
+          });
+          return;
+        }
+      }
       setModal({
         mode: existing ? "edit" : "create",
         scope: { kind: "hold_layer", layerId, cursorOnly: false },

@@ -16,6 +16,17 @@ import type {
 export type CoordField = "pos" | "secondaryPos" | "resetPos" | "panelSwitchPos";
 
 export const MACRO_PICK_PREFIX = "macro_pick::";
+export const MACRO_PICK_DISPLAY_LABEL = "宏步骤 · 点击坐标";
+
+let macroCoordPickActive = false;
+
+export function setMacroCoordPickActive(active: boolean): void {
+  macroCoordPickActive = active;
+}
+
+export function isMacroCoordPickActive(): boolean {
+  return macroCoordPickActive;
+}
 
 export function isMacroPickTarget(targetId: string): boolean {
   return targetId.startsWith(MACRO_PICK_PREFIX);

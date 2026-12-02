@@ -13,7 +13,9 @@ import {
 import { SPRING_EXPRESSIVE, SPRING_SNAPPY } from "../../../../styles";
 import { IconClose, IconCrosshair } from "../../../../components/Icons";
 import {
+  MACRO_PICK_DISPLAY_LABEL,
   MACRO_PICK_PREFIX,
+  setMacroCoordPickActive,
   type SlotCoordPreset,
 } from "../../calibrationUtils";
 import {
@@ -95,6 +97,7 @@ export function BindingEditModal({
     const hadLocalPick = activePickRef.current !== null;
     pickSessionRef.current += 1;
     activePickRef.current = null;
+    setMacroCoordPickActive(false);
     setActivePickKey(null);
     setPickError(null);
     if (hadLocalPick || runtimeModeRef.current === "calibrating") {
@@ -117,16 +120,19 @@ export function BindingEditModal({
         onPicked,
         sawCalibrating: runtimeModeRef.current === "calibrating",
       };
+      setMacroCoordPickActive(true);
       setActivePickKey(pickKey);
       try {
-        await ipc.startCoordPick(targetId, "宏步骤 · 点击坐标");
+        await ipc.startCoordPick(targetId, MACRO_PICK_DISPLAY_LABEL);
         if (pickSessionRef.current !== session || !openRef.current) {
+          setMacroCoordPickActive(false);
           void ipc.cancelCoordPick().catch(() => {});
           return;
         }
       } catch (err) {
         if (pickSessionRef.current !== session) return;
         activePickRef.current = null;
+        setMacroCoordPickActive(false);
         setActivePickKey(null);
         setPickError(err instanceof Error ? err.message : String(err));
       }
@@ -150,6 +156,7 @@ export function BindingEditModal({
     const relX = Number(Math.min(1, Math.max(0, result.relX)).toFixed(4));
     const relY = Number(Math.min(1, Math.max(0, result.relY)).toFixed(4));
     activePickRef.current = null;
+    setMacroCoordPickActive(false);
     setActivePickKey(null);
     setPickError(null);
     current.onPicked({ relX, relY });
@@ -163,6 +170,7 @@ export function BindingEditModal({
       current.sawCalibrating = true;
     } else if (current.sawCalibrating) {
       activePickRef.current = null;
+      setMacroCoordPickActive(false);
       setActivePickKey(null);
     }
   }, [runtimeMode]);
@@ -174,6 +182,8 @@ export function BindingEditModal({
         runtimeModeRef.current === "calibrating"
       ) {
         void handleCancelCoordPick();
+      } else {
+        setMacroCoordPickActive(false);
       }
       return;
     }
@@ -193,6 +203,7 @@ export function BindingEditModal({
   // Cancel any in-flight pick on unmount
   useEffect(() => {
     return () => {
+      setMacroCoordPickActive(false);
       if (
         activePickRef.current !== null ||
         runtimeModeRef.current === "calibrating"

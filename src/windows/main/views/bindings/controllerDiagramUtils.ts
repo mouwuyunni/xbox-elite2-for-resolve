@@ -46,11 +46,11 @@ const COMPACT_INTERNAL_LABELS: Record<InternalCommand, string> = {
 export interface ActionSummaryLine {
   tag: string;
   text: string;
-  tone?: "default" | "accent" | "layer" | "locked" | "muted";
+  tone?: "default" | "accent" | "layer" | "locked" | "inherited" | "muted";
 }
 
 export interface CompactTriggerSummary {
-  state: "bound" | "hold_layer" | "locked" | "unbound";
+  state: "bound" | "hold_layer" | "host_hold" | "locked" | "inherited" | "unbound";
   lines: ActionSummaryLine[];
 }
 
@@ -223,11 +223,18 @@ export function summarizeCompactTrigger(
   }
 }
 
+function flattenSummaryLines(lines: ActionSummaryLine[]): string {
+  return lines
+    .map((l) => (l.tag && l.tag !== "瞬时" ? `${l.tag} ${l.text}` : l.text))
+    .join(" / ");
+}
+
 export interface ResolvedLayerContext {
   layerTab: LayerTab;
   label: string;
   triggers: Record<string, TriggerConfig>;
   cursorSubTriggers: Record<string, TriggerConfig>;
+  fallbackTriggers: Record<string, TriggerConfig>;
   holdLayer: DiscoveredHoldLayer | null;
   lockAxes: boolean;
   sensitivityScale?: number;
@@ -244,6 +251,7 @@ export function resolveLayerContext(
       label: "默认层",
       triggers: {},
       cursorSubTriggers: {},
+      fallbackTriggers: {},
       holdLayer: null,
       lockAxes: false,
     };
@@ -255,6 +263,7 @@ export function resolveLayerContext(
       label: "默认层",
       triggers: draft.bindings,
       cursorSubTriggers: {},
+      fallbackTriggers: {},
       holdLayer: null,
       lockAxes: false,
     };
@@ -266,6 +275,7 @@ export function resolveLayerContext(
       label: "虚拟光标覆写",
       triggers: draft.cursorOverrides ?? {},
       cursorSubTriggers: {},
+      fallbackTriggers: draft.bindings,
       holdLayer: null,
       lockAxes: false,
     };
@@ -279,20 +289,124 @@ export function resolveLayerContext(
       label: "默认层",
       triggers: draft.bindings,
       cursorSubTriggers: {},
+      fallbackTriggers: {},
       holdLayer: null,
       lockAxes: false,
     };
   }
+
+  const fallbackTriggers = matched.inCursorOnly
+    ? { ...draft.bindings, ...(draft.cursorOverrides ?? {}) }
+    : draft.bindings;
 
   return {
     layerTab,
     label: matched.layer.layerLabel,
     triggers: matched.layer.overrides,
     cursorSubTriggers: matched.layer.cursorOverrides ?? {},
+    fallbackTriggers,
     holdLayer: matched,
     lockAxes: Boolean(matched.layer.lockAxes),
     sensitivityScale: matched.layer.sensitivityScale,
   };
+}
+
+/**
+ * Resolves a key's effective compact summary for the active diagram layer,
+ * faithfully mirroring `src-tauri/src/state/trigger.rs::binding()` lookup order:
+ * 1) Explicit binding in the current layer (`triggers` + optional `cursorSubTriggers`)
+ * 2) Sustaining host key of the active `HoldLayer` (`维持本层 · 松手退出...`)
+ * 3) Fallback inheritance from `默认层` (`继承`) when not overridden in sublayer/cursor
+ * 4) Unbound (`未绑定（点击添加）`)
+ */
+export function summarizeLayerKeyTrigger(
+  keyName: string,
+  layerCtx: ResolvedLayerContext
+): CompactTriggerSummary {
+  const key = keyName.trim().toUpperCase();
+  if (!key) {
+    return summarizeCompactTrigger(undefined);
+  }
+
+  if (layerCtx.layerTab === "base") {
+    return summarizeCompactTrigger(layerCtx.triggers[key]);
+  }
+
+  // While a HoldLayer is active, its host key is physically held down to sustain the layer;
+  // in `trigger.rs`, a held button cannot re-trigger an override on itself, and releasing it exits the layer.
+  if (
+    layerCtx.holdLayer &&
+    layerCtx.holdLayer.hostKey.toUpperCase() === key
+  ) {
+    const onExit = layerCtx.holdLayer.layer.onExit;
+    const exitText =
+      onExit && onExit.length > 0
+        ? `松手退出（${compactSummarizeSteps(onExit)}）`
+        : `松手退出「${layerCtx.holdLayer.layer.layerLabel}」`;
+    return {
+      state: "host_hold",
+      lines: [{ tag: "维持本层", text: exitText, tone: "layer" }],
+    };
+  }
+
+  const explicit = layerCtx.triggers[key];
+  const cursorSub = layerCtx.cursorSubTriggers[key];
+
+  if (explicit) {
+    const primary = summarizeCompactTrigger(explicit);
+    if (layerCtx.layerTab.startsWith("layer:") && cursorSub) {
+      const cursorSummary = summarizeCompactTrigger(cursorSub);
+      return {
+        state: primary.state,
+        lines: [
+          ...primary.lines,
+          {
+            tag: "光标",
+            text: flattenSummaryLines(cursorSummary.lines),
+            tone: "accent",
+          },
+        ],
+      };
+    }
+    return primary;
+  }
+
+  if (layerCtx.layerTab.startsWith("layer:") && cursorSub) {
+    const cursorSummary = summarizeCompactTrigger(cursorSub);
+    const lines: ActionSummaryLine[] = [
+      {
+        tag: "光标",
+        text: flattenSummaryLines(cursorSummary.lines),
+        tone: "accent",
+      },
+    ];
+    const inherited = layerCtx.fallbackTriggers[key];
+    if (inherited) {
+      lines.push({
+        tag: "继承",
+        text: flattenSummaryLines(summarizeCompactTrigger(inherited).lines),
+        tone: "inherited",
+      });
+    }
+    return { state: "bound", lines };
+  }
+
+  const fallback = layerCtx.fallbackTriggers[key];
+  if (fallback) {
+    const baseSummary = summarizeCompactTrigger(fallback);
+    return {
+      state: "inherited",
+      lines: [
+        {
+          tag: "继承",
+          text: flattenSummaryLines(baseSummary.lines),
+          tone: "inherited",
+        },
+      ],
+    };
+  }
+
+  return summarizeCompactTrigger(undefined);
 }
 
 export function summarizeStickPushRole(
@@ -309,8 +423,10 @@ export function summarizeStickPushRole(
       ? ` · ${Math.round(layerCtx.sensitivityScale * 100)}% 精调`
       : "";
 
-  if (layerCtx.layerTab === "cursor" && stick === "left") {
-    return `悬浮虚拟光标移动${scaleSuffix}`;
+  if (layerCtx.layerTab === "cursor") {
+    return stick === "left"
+      ? `悬浮虚拟光标移动${scaleSuffix}`
+      : "虚拟光标模式下空闲";
   }
 
   const pageNames = (draft?.pages ?? [])
@@ -335,7 +451,7 @@ export function summarizeTriggerAnalogRole(
       ? ` · ${Math.round(layerCtx.sensitivityScale * 100)}% 精调`
       : "";
   if (layerCtx.layerTab === "cursor") {
-    return `亮度环 / 模拟扳机轴${scaleSuffix}`;
+    return "虚拟光标模式下空闲";
   }
   return `当前色轮亮度环拖拽${scaleSuffix}`;
 }

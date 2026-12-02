@@ -17,7 +17,9 @@ import {
   COORD_FIELD_META,
   encodePickTarget,
   formatSlotSensitivityScale,
+  isMacroCoordPickActive,
   isMacroPickTarget,
+  MACRO_PICK_DISPLAY_LABEL,
   normalizeSlotSensitivityEdit,
   updateSlotSensitivityScale,
   type CoordField,
@@ -229,11 +231,19 @@ export function useCalibrationSession({
   }, [state.mode, resetSessionLocal]);
 
   // Allow ESC while main window is focused to cancel calibration cleanly
-  // (Skip macro_pick:: sessions so BindingEditModal handles ESC exclusively without closing.)
+  // (Skip macro_pick:: sessions across both real Tauri and Mock so BindingEditModal handles ESC exclusively without closing.)
   useEffect(() => {
     if (state.mode !== "calibrating") return;
-    if (pendingPick === null && isMacroPickTarget(state.activeSlotId)) return;
+    if (
+      pendingPick === null &&
+      (isMacroCoordPickActive() ||
+        isMacroPickTarget(state.activeSlotId) ||
+        state.activeSlotLabel === MACRO_PICK_DISPLAY_LABEL)
+    ) {
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isMacroCoordPickActive()) return;
       if (event.key === "Escape") {
         event.preventDefault();
         void cancelPick();
@@ -241,7 +251,13 @@ export function useCalibrationSession({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.mode, state.activeSlotId, pendingPick, cancelPick]);
+  }, [
+    state.mode,
+    state.activeSlotId,
+    state.activeSlotLabel,
+    pendingPick,
+    cancelPick,
+  ]);
 
   // Clean up any pending advance timer on unmount
   useEffect(() => () => clearScheduledAdvance(), [clearScheduledAdvance]);

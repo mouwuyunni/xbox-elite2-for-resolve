@@ -552,6 +552,7 @@ export function MacroStepEditor({
                               coordPick.onCancelCoordPick();
                               return;
                             }
+                            setCapturingIndex(null);
                             coordPick.onStartCoordPick(stepPickKey, (pickedPos) => {
                               const latest = stepsRef.current;
                               const currentStep = latest[index];

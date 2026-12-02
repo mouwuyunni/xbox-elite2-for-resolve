@@ -26,7 +26,7 @@ import {
   normalizePressedButtons,
   PADDLE_META,
   resolveLayerContext,
-  summarizeCompactTrigger,
+  summarizeLayerKeyTrigger,
   summarizeStickPushRole,
   summarizeTriggerAnalogRole,
   type ActionSummaryLine,
@@ -99,6 +99,7 @@ function ActionLines({
         const isMuted = line.tone === "muted";
         const isLayer = line.tone === "layer";
         const isLocked = line.tone === "locked";
+        const isInherited = line.tone === "inherited";
         return (
           <div
             key={`${line.tag}-${idx}`}
@@ -109,12 +110,12 @@ function ActionLines({
                 style={{
                   backgroundColor: isLayer
                     ? "var(--m3-tertiary-container)"
-                    : isLocked
+                    : isLocked || isInherited
                       ? "var(--m3-surface-elevated)"
                       : "var(--m3-primary-container)",
                   color: isLayer
                     ? "var(--m3-on-tertiary-container)"
-                    : isLocked
+                    : isLocked || isInherited
                       ? "var(--m3-text-subtle)"
                       : "var(--m3-on-primary-container)",
                 }}
@@ -127,14 +128,24 @@ function ActionLines({
               style={{
                 color: isMuted
                   ? "var(--m3-text-subtle)"
-                  : isLocked
+                  : isLocked || isInherited
                     ? "var(--m3-text-muted)"
                     : "var(--m3-text)",
               }}
               className={`truncate ${
                 compact ? "text-[10.5px]" : "text-[11px]"
-              } ${isMuted ? "italic opacity-75" : "font-medium"}`}
-              title={line.text}
+              } ${
+                isMuted
+                  ? "italic opacity-75"
+                  : isInherited
+                    ? "font-medium opacity-85"
+                    : "font-medium"
+              }`}
+              title={
+                isInherited
+                  ? `继承默认层：${line.text}（点击可单独覆写）`
+                  : line.text
+              }
             >
               {line.text}
             </span>
@@ -362,15 +373,15 @@ export function ControllerDiagramPanel({
     (id === "LS" && lsActive) ||
     (id === "RS" && rsActive);
 
-  // Summaries derived live from `draft`
-  const ltSummary = summarizeCompactTrigger(layerCtx.triggers.LT);
-  const rtSummary = summarizeCompactTrigger(layerCtx.triggers.RT);
-  const lbSummary = summarizeCompactTrigger(layerCtx.triggers.LB);
-  const rbSummary = summarizeCompactTrigger(layerCtx.triggers.RB);
-  const lsSummary = summarizeCompactTrigger(layerCtx.triggers.LS);
-  const rsSummary = summarizeCompactTrigger(layerCtx.triggers.RS);
-  const viewSummary = summarizeCompactTrigger(layerCtx.triggers.VIEW);
-  const menuSummary = summarizeCompactTrigger(layerCtx.triggers.MENU);
+  // Summaries derived live from `draft` (with sublayer host-key & base-layer inheritance awareness)
+  const ltSummary = summarizeLayerKeyTrigger("LT", layerCtx);
+  const rtSummary = summarizeLayerKeyTrigger("RT", layerCtx);
+  const lbSummary = summarizeLayerKeyTrigger("LB", layerCtx);
+  const rbSummary = summarizeLayerKeyTrigger("RB", layerCtx);
+  const lsSummary = summarizeLayerKeyTrigger("LS", layerCtx);
+  const rsSummary = summarizeLayerKeyTrigger("RS", layerCtx);
+  const viewSummary = summarizeLayerKeyTrigger("VIEW", layerCtx);
+  const menuSummary = summarizeLayerKeyTrigger("MENU", layerCtx);
 
   const leftStickPush = summarizeStickPushRole(draft, "left", layerCtx);
   const rightStickPush = summarizeStickPushRole(draft, "right", layerCtx);
@@ -927,9 +938,7 @@ export function ControllerDiagramPanel({
                         {DPAD_META.map((dir) => {
                           const isDown = pressed.has(dir.key);
                           const isHov = hoveredKey === dir.key;
-                          const sum = summarizeCompactTrigger(
-                            layerCtx.triggers[dir.key]
-                          );
+                          const sum = summarizeLayerKeyTrigger(dir.key, layerCtx);
                           return (
                             <motion.button
                               key={dir.key}
@@ -956,9 +965,15 @@ export function ControllerDiagramPanel({
                                 className={`truncate text-[10.5px] ${
                                   sum.state === "unbound" && !isDown
                                     ? "italic opacity-65"
-                                    : "font-medium"
+                                    : sum.state === "inherited" && !isDown
+                                      ? "font-medium opacity-75"
+                                      : "font-medium"
                                 }`}
-                                title={sum.lines.map((l) => l.text).join(" / ")}
+                                title={sum.lines
+                                  .map((l) =>
+                                    l.tag ? `${l.tag}: ${l.text}` : l.text
+                                  )
+                                  .join(" · ")}
                               >
                                 {sum.lines
                                   .map((l) =>
@@ -1269,9 +1284,7 @@ export function ControllerDiagramPanel({
                         {FACE_META.map((btn) => {
                           const isDown = pressed.has(btn.key);
                           const isHov = hoveredKey === btn.key;
-                          const sum = summarizeCompactTrigger(
-                            layerCtx.triggers[btn.key]
-                          );
+                          const sum = summarizeLayerKeyTrigger(btn.key, layerCtx);
                           return (
                             <motion.button
                               key={btn.key}
@@ -1306,7 +1319,9 @@ export function ControllerDiagramPanel({
                                 className={`truncate text-[10.5px] ${
                                   sum.state === "unbound" && !isDown
                                     ? "italic opacity-65"
-                                    : "font-medium"
+                                    : sum.state === "inherited" && !isDown
+                                      ? "font-medium opacity-75"
+                                      : "font-medium"
                                 }`}
                                 title={sum.lines
                                   .map((l) =>
