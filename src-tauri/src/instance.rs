@@ -106,14 +106,19 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn enter() -> Result<Option<Self>, String> {
-        let parent = std::env::args().skip(1).collect::<Vec<_>>();
+        let args: Vec<_> = std::env::args().skip(1).collect();
+        let minimized = args.iter().any(|arg| arg == "--minimized");
+        let parent: Vec<_> = args
+            .into_iter()
+            .filter(|arg| arg != "--minimized")
+            .collect();
         let handoff = match parent.as_slice() {
             [flag, pid] if flag == HANDOFF_ARG => {
                 Some(pid.parse::<u32>().map_err(|_| "无效的交接进程")?)
             }
             _ => None,
         };
-        Self::acquire(MUTEX, ACTIVATE, handoff, || {
+        Self::acquire(MUTEX, ACTIVATE, handoff, !minimized, || {
             // A launcher started from Explorer may transfer its activation allowance.
             let window = unsafe { FindWindowW(None, w!("XD Resolve")) }
                 .or_else(|_| unsafe { FindWindowW(None, w!("Xbox Elite 2 for Resolve")) });
@@ -127,6 +132,7 @@ impl Session {
         mutex_name: PCWSTR,
         show_name: PCWSTR,
         handoff: Option<u32>,
+        show_existing: bool,
         grant_foreground: impl FnOnce(),
     ) -> Result<Option<Self>, String> {
         let activate = Arc::new(Signal::create(show_name).map_err(|e| e.to_string())?);
@@ -157,8 +163,10 @@ impl Session {
                     _ => return Err(Error::from_win32().to_string()),
                 }
             } else {
-                grant_foreground();
-                activate.set().map_err(|e| e.to_string())?;
+                if show_existing {
+                    grant_foreground();
+                    activate.set().map_err(|e| e.to_string())?;
+                }
                 return Ok(None);
             }
         }
@@ -205,10 +213,21 @@ mod tests {
                 PCWSTR(mutex.as_ptr()),
                 PCWSTR(show.as_ptr()),
                 handoff,
+                true,
                 || {},
             )
         };
         let owner = acquire(None).unwrap().unwrap();
+        assert!(Session::acquire(
+            PCWSTR(mutex.as_ptr()),
+            PCWSTR(show.as_ptr()),
+            None,
+            false,
+            || panic!("silent launch requested focus")
+        )
+        .unwrap()
+        .is_none());
+        assert!(!owner.activate.requested());
         assert!(acquire(None).unwrap().is_none());
         assert!(owner.activate.requested());
         assert!(!owner.activate.requested());

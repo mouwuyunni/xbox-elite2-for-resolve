@@ -111,6 +111,26 @@ export const ipc = {
     return invoke<void>("restart_as_admin");
   },
 
+  async exportDiagnostics(): Promise<import("./types").DiagnosticsReport> {
+    if (isMockMode()) {
+      return {
+        generatedAt: new Date().toISOString(),
+        appVersion: "mock",
+        logDir: "%APPDATA%\\io.github.mouwuyunni.xbox-elite2-for-resolve\\logs",
+        summaryText:
+          "[XD Resolve Mock Diagnostics]\nMode: Browser Mock Preview\nOS: Windows\nResolve Focused: false",
+      };
+    }
+    return invoke<import("./types").DiagnosticsReport>("export_diagnostics");
+  },
+
+  async openLogsDir(): Promise<void> {
+    if (isMockMode()) {
+      throw new Error("浏览器预览环境无法打开本地日志目录");
+    }
+    return invoke<void>("open_logs_dir");
+  },
+
   async subscribe<K extends IpcEventName>(
     event: K,
     handler: (payload: IpcEventMap[K]) => void

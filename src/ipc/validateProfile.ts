@@ -421,5 +421,15 @@ export function validateAppProfile(input: unknown): string | null {
     }
   }
 
+  if (profile.startup !== undefined) {
+    if (!isRecord(profile.startup)) return "startup 必须为对象";
+    if (typeof profile.startup.launchOnBoot !== "boolean") {
+      return "startup.launchOnBoot 必须为布尔值";
+    }
+    if (typeof profile.startup.startMinimizedToTray !== "boolean") {
+      return "startup.startMinimizedToTray 必须为布尔值";
+    }
+  }
+
   return null;
 }

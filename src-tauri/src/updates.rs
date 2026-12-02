@@ -197,6 +197,12 @@ pub(crate) async fn check_for_updates(app: tauri::AppHandle) -> UpdateCheckResul
         *pending = signed_candidate(&app, latest_version).await;
         *can_auto_install = pending.is_some();
     }
+    let status = match &result.status {
+        UpdateStatus::Error { message } | UpdateStatus::NoRelease { message } => message.as_str(),
+        UpdateStatus::UpdateAvailable { latest_version, .. }
+        | UpdateStatus::UpToDate { latest_version } => latest_version.as_str(),
+    };
+    crate::diagnostics::record(&app, &format!("检查更新：{status}"));
     result
 }
 

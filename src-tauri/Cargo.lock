@@ -4599,7 +4599,10 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",
+ "time",
  "windows 0.61.3",
+ "windows-registry",
+ "windows-version",
 ]
 
 [[package]]

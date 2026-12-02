@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main", "url": "index.html#main", "title": "XD Resolve",
-        "width": 1080, "height": 720, "center": true, "decorations": false
+        "width": 1080, "height": 720, "center": true, "decorations": false, "visible": false
       },
       {
         "label": "hud", "url": "index.html#hud", "title": "HUD",

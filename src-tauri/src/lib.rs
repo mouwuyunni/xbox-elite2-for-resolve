@@ -1,10 +1,12 @@
 mod backend;
 mod commands;
+mod diagnostics;
 mod external_url;
 mod input;
 mod instance;
 mod output;
 mod resolve;
+mod startup;
 mod state;
 mod update_install;
 mod updates;
@@ -14,7 +16,7 @@ use std::{
     io,
     sync::{Arc, Mutex},
 };
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Listener, Manager, RunEvent, WindowEvent};
 
 use backend::{Backend, BackendSlot};
 use state::profile::ProfileStore;
@@ -47,18 +49,40 @@ pub fn run() {
             updates::check_for_updates,
             update_install::install_update,
             external_url::open_external_url,
+            diagnostics::export_diagnostics,
+            diagnostics::open_logs_dir,
         ])
         .setup(move |app| {
             let backend = (|| -> Result<Backend, Box<dyn std::error::Error>> {
+                let data_dir = app.path().app_data_dir()?;
+                app.manage(diagnostics::Logs::new(data_dir.join("logs"))?);
+                diagnostics::record(
+                    app.handle(),
+                    &format!("启动 XD Resolve {}", app.package_info().version),
+                );
+                let handle = app.handle().clone();
+                app.listen("watchdog_alert", move |event| {
+                    diagnostics::record(&handle, &format!("watchdog {}", event.payload()));
+                });
+                let store = ProfileStore::in_app_data(data_dir);
+                let profile = store.load()?;
+                let hidden = profile.startup.unwrap_or_default().start_minimized_to_tray
+                    || std::env::args_os().skip(1).any(|arg| arg == "--minimized");
                 let overlays = OverlayWindows::configure(app)?;
                 configure_tray(app)?;
-                let store = ProfileStore::in_app_data(app.path().app_data_dir()?);
-                let backend = Backend::start(app.handle().clone(), overlays, store, activate)
-                    .map_err(io::Error::other)?;
+                let backend =
+                    Backend::start(app.handle().clone(), overlays, store, profile, activate)
+                        .map_err(io::Error::other)?;
                 backend.install_panic_hook(app.handle());
+                if !hidden {
+                    windows_ui::show_main(app.handle());
+                }
                 Ok(backend)
             })()
-            .map_err(|error| error.to_string());
+            .map_err(|error| {
+                diagnostics::record(app.handle(), &format!("启动失败：{error}"));
+                error.to_string()
+            });
             let result = backend
                 .as_ref()
                 .map(|_| ())

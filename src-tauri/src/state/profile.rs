@@ -469,9 +469,18 @@ impl Default for HapticsConfig {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct StartupConfig {
+    pub launch_on_boot: bool,
+    pub start_minimized_to_tray: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup: Option<StartupConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub haptics: Option<HapticsConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -818,6 +827,7 @@ pub(crate) fn default_profile() -> AppProfile {
         recenter_drag: Some(RecenterDragConfig::default()),
         haptics: Some(HapticsConfig::default()),
         hud_position: Some(HudPosition::Bottom),
+        startup: Some(StartupConfig::default()),
         version: PROFILE_VERSION,
         active_layout_id: "default".into(),
         left_stick_curve: StickCurveConfig::default(),
@@ -1088,7 +1098,11 @@ mod tests {
     #[test]
     fn existing_profiles_can_omit_the_new_optional_fields() {
         let mut value = serde_json::to_value(default_profile()).unwrap();
-        for field in ["haptics", "hudPosition", "cursorOverrides"] {
+        assert_eq!(
+            value["startup"],
+            serde_json::json!({"launchOnBoot": false, "startMinimizedToTray": false})
+        );
+        for field in ["haptics", "hudPosition", "cursorOverrides", "startup"] {
             value.as_object_mut().unwrap().remove(field);
         }
         value["bindings"]["A"]
@@ -1114,6 +1128,10 @@ mod tests {
             HudPosition::Bottom
         );
         assert!(profile.cursor_overrides.is_empty());
+        assert_eq!(
+            profile.startup.unwrap_or_default(),
+            StartupConfig::default()
+        );
         assert!(profile.pages[0].slots[0].coords.is_calibrated());
     }
 

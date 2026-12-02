@@ -293,6 +293,10 @@ export function createDefaultProfile(): AppProfile {
     },
     haptics: createDefaultHaptics(),
     hudPosition: DEFAULT_HUD_POSITION,
+    startup: {
+      launchOnBoot: false,
+      startMinimizedToTray: false,
+    },
   };
 }
 

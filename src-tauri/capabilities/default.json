@@ -23,6 +23,8 @@
         "allow-check-for-updates",
         "allow-open-external-url",
         "allow-install-update",
+        "allow-open-logs-dir",
+        "allow-export-diagnostics",
         "core:window:allow-start-dragging",
         "core:window:allow-minimize",
         "core:window:allow-close",

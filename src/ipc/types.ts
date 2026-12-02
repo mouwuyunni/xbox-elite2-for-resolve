@@ -121,6 +121,18 @@ export interface RecenterDragConfig {
   edgeMarginPx: number;
 }
 
+export interface StartupConfig {
+  launchOnBoot: boolean;
+  startMinimizedToTray: boolean;
+}
+
+export interface DiagnosticsReport {
+  generatedAt: string;
+  appVersion: string;
+  logDir: string;
+  summaryText: string;
+}
+
 export interface AppProfile {
   version: number;
   activeLayoutId: string;
@@ -135,6 +147,7 @@ export interface AppProfile {
   cursorOverrides?: Record<string, TriggerConfig>;
   haptics?: HapticsConfig;
   hudPosition?: HudPosition;
+  startup?: StartupConfig;
 }
 
 export type RuntimeMode =

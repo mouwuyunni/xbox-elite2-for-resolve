@@ -14,6 +14,8 @@ fn main() {
         "check_for_updates",
         "open_external_url",
         "install_update",
+        "open_logs_dir",
+        "export_diagnostics",
     ]);
     tauri_build::try_build(
         tauri_build::Attributes::new()

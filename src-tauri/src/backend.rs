@@ -56,9 +56,9 @@ impl Backend {
         app: AppHandle,
         overlays: OverlayWindows,
         store: ProfileStore,
+        profile: AppProfile,
         activate: Arc<crate::instance::Signal>,
     ) -> Result<Self, String> {
-        let profile = store.load().map_err(|error| error.to_string())?;
         let machine = Machine::new(profile).map_err(|error| error.to_string())?;
         let store = Arc::new(store);
         let profile_write = Arc::new(Mutex::new(0));
@@ -183,9 +183,10 @@ impl Backend {
             .profile_write
             .lock()
             .map_err(|error| error.to_string())?;
-        self.store
-            .save(&profile)
-            .map_err(|error| error.to_string())?;
+        crate::startup::save_with_registration(profile.startup.unwrap_or_default(), || {
+            self.store.save(&profile)
+        })
+        .map_err(|error| error.to_string())?;
         *epoch = epoch.wrapping_add(1);
         let updated_epoch = *epoch;
         self.call(move |engine| {
@@ -212,6 +213,7 @@ impl Backend {
                 }
                 let (code, message) = reason_message(SafetyReason::Panic);
                 enqueue_alert(&app, code, message, released);
+                crate::diagnostics::record(&app, &format!("panic: {info}"));
             }
             previous(info);
         }));
@@ -600,6 +602,17 @@ impl Engine {
             self.connected = connected;
             let actions = self.machine.set_connected(connected);
             self.dispatch(actions);
+            let app = self.app.clone();
+            let _ = self.app.run_on_main_thread(move || {
+                crate::diagnostics::record(
+                    &app,
+                    if connected {
+                        "手柄已连接"
+                    } else {
+                        "手柄已断开"
+                    },
+                );
+            });
             self.reset_axes();
             if let Some(sample) = sample {
                 self.edges.begin(sample);

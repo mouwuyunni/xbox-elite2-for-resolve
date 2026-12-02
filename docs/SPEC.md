@@ -184,6 +184,11 @@ export interface RecenterDragConfig {
   edgeMarginPx: number;           // 触发边界距离（物理像素），默认 24 (范围 8 ~ 120)
 }
 
+export interface StartupConfig {
+  launchOnBoot: boolean;          // 随 Windows 登录自启（HKCU Run），默认 false
+  startMinimizedToTray: boolean;  // 启动时静默最小化到系统托盘，默认 false
+}
+
 export interface AppProfile {
   version: number;
   activeLayoutId: string;
@@ -198,6 +203,7 @@ export interface AppProfile {
   cursorOverrides?: Record<string, TriggerConfig>; // 光标模式中，层内覆写优先，再查此表与 bindings
   haptics?: HapticsConfig;       // 可选向后兼容字段，省略时按默认柔和盲操震动补齐
   hudPosition?: HudPosition;     // 可选向后兼容字段，默认 "bottom"；"hidden" 时仅在标定模式强制显示
+  startup?: StartupConfig;       // 可选向后兼容字段，默认 { launchOnBoot: false, startMinimizedToTray: false }
 }
 ```
 
@@ -246,6 +252,8 @@ export interface AppProfile {
 | `check_for_updates` | 无 | `UpdateCheckResult` | 异步检查最新公开 Release，当前版本取自应用包 |
 | `open_external_url` | `{ url: string }` | `void` | 校验白名单（仅允许本仓库 `https://github.com/mouwuyunni/xbox-elite2-for-resolve/...`）后调用系统默认浏览器打开外链 |
 | `install_update` | 无 | `void` | 通过 `tauri-plugin-updater` 下载并校验新版 NSIS 安装包，推送 `update_progress` 进度，并在退出安装前安全释放看门狗与单实例锁 |
+| `export_diagnostics` | 无 | `DiagnosticsReport` | 汇总应用版本、系统与多屏 DPI、Resolve/UIPI 与手柄状态、配置摘要及最近滚动日志，返回可直接粘贴至 GitHub Issue 的诊断报告 |
+| `open_logs_dir` | 无 | `void` | 在 Windows 资源管理器中打开 AppData 滚动日志目录 |
 
 ```typescript
 type UpdateCheckResult = { currentVersion: string; releaseUrl: string } & (
@@ -309,6 +317,13 @@ export interface UpdateProgressEvent {
   downloadedBytes: number;
   totalBytes: number | null;
   message?: string;
+}
+
+export interface DiagnosticsReport {
+  generatedAt: string;
+  appVersion: string;
+  logDir: string;
+  summaryText: string;
 }
 ```
 

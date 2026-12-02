@@ -92,6 +92,15 @@ fn report(
     total_bytes: Option<u64>,
     message: Option<&str>,
 ) {
+    if stage != "downloading" || downloaded_bytes == 0 {
+        crate::diagnostics::record(
+            app,
+            &format!(
+                "更新 {stage} {downloaded_bytes} bytes {}",
+                message.unwrap_or_default()
+            ),
+        );
+    }
     let _ = app.emit_to(
         "main",
         "update_progress",
