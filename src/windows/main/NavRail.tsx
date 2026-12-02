@@ -7,13 +7,17 @@ import {
   IconCurve,
   IconDashboard,
   IconGamepad,
-  IconHistory,
   IconMenuCollapse,
   IconRefresh,
-  IconSparkles,
+  IconSettings,
 } from "../../components/Icons";
 
-export type MainViewId = "dashboard" | "calibration" | "tuning" | "bindings";
+export type MainViewId =
+  | "dashboard"
+  | "calibration"
+  | "tuning"
+  | "bindings"
+  | "settings";
 
 interface NavItem {
   id: MainViewId;
@@ -60,8 +64,6 @@ interface NavRailProps {
   onToggleCollapse: () => void;
   onQuickCalibrate: () => void;
   onCheckUpdate: () => void;
-  onOpenChangelog: () => void;
-  onOpenOnboarding: () => void;
 }
 
 export function NavRail({
@@ -75,10 +77,9 @@ export function NavRail({
   onToggleCollapse,
   onQuickCalibrate,
   onCheckUpdate,
-  onOpenChangelog,
-  onOpenOnboarding,
 }: NavRailProps) {
   const hasUpdate = updateResult?.status === "update_available";
+  const isSettingsActive = activeView === "settings";
 
   return (
     <motion.aside
@@ -220,145 +221,155 @@ export function NavRail({
         </nav>
       </div>
 
-      {/* Bottom Version / Check Update / Changelog Card */}
-      <div
-        style={{
-          backgroundColor: "var(--m3-surface-card)",
-          boxShadow: "var(--m3-card-shadow)",
-        }}
-        className={`rounded-[24px] transition-colors ${
-          collapsed ? "flex flex-col items-center gap-2 p-2" : "p-3.5"
-        }`}
-      >
-        {collapsed ? (
-          <>
-            <button
-              type="button"
-              disabled={checkingUpdate}
-              onClick={onCheckUpdate}
-              title={
-                hasUpdate && updateResult
-                  ? `发现新版本 ${updateResult.latestVersion}`
-                  : "检查 GitHub 更新"
-              }
-              style={{
-                backgroundColor: hasUpdate
-                  ? "var(--m3-primary)"
-                  : "var(--m3-surface-recessed)",
-                color: hasUpdate ? "var(--m3-on-primary)" : "var(--m3-text)",
-              }}
-              className="m3-morph-pill relative flex h-9 w-9 items-center justify-center"
-            >
-              <IconRefresh
-                className={`h-4 w-4 ${checkingUpdate ? "animate-spin" : ""}`}
-              />
-              {hasUpdate && (
-                <span
-                  style={{ boxShadow: "0 0 0 2px var(--m3-surface-card)" }}
-                  className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[#F59E0B]"
+      {/* Bottom Settings, Check Update & Version Footer */}
+      <div className="flex flex-col gap-2">
+        <div
+          style={{
+            backgroundColor: "var(--m3-surface-card)",
+            boxShadow: "var(--m3-card-shadow)",
+          }}
+          className={`rounded-[24px] transition-colors ${
+            collapsed
+              ? "flex flex-col items-center gap-1.5 p-2"
+              : "flex flex-col gap-1.5 p-2.5"
+          }`}
+        >
+          {collapsed ? (
+            <>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => onSelect("settings")}
+                title="设置 (Settings)"
+                style={{
+                  backgroundColor: isSettingsActive
+                    ? "var(--m3-secondary-container)"
+                    : "var(--m3-surface-recessed)",
+                  color: isSettingsActive
+                    ? "var(--m3-on-secondary-container)"
+                    : "var(--m3-text-muted)",
+                }}
+                className="m3-morph-pill flex h-9 w-9 items-center justify-center"
+              >
+                <IconSettings className="h-4 w-4" />
+              </motion.button>
+              <motion.button
+                type="button"
+                disabled={checkingUpdate}
+                whileTap={{ scale: 0.92 }}
+                transition={SPRING_SNAPPY}
+                onClick={onCheckUpdate}
+                title={
+                  hasUpdate && updateResult
+                    ? `发现新版本 ${updateResult.latestVersion}`
+                    : "检查 GitHub 更新"
+                }
+                style={{
+                  backgroundColor: hasUpdate
+                    ? "var(--m3-primary)"
+                    : "var(--m3-surface-recessed)",
+                  color: hasUpdate ? "var(--m3-on-primary)" : "var(--m3-text)",
+                }}
+                className="m3-morph-pill relative flex h-9 w-9 items-center justify-center disabled:opacity-60"
+              >
+                <IconRefresh
+                  className={`h-4 w-4 ${checkingUpdate ? "animate-spin" : ""}`}
                 />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenChangelog}
-              title={`更新日志 (v${APP_VERSION})`}
-              style={{ color: "var(--m3-text-subtle)" }}
-              className="m3-morph-pill flex h-7 w-7 items-center justify-center hover:opacity-80"
-            >
-              <IconHistory className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={onOpenOnboarding}
-              title="上手与背键引导"
-              style={{ color: "var(--m3-text-subtle)" }}
-              className="m3-morph-pill flex h-7 w-7 items-center justify-center hover:opacity-80"
-            >
-              <IconSparkles className="h-3.5 w-3.5" />
-            </button>
-          </>
-        ) : (
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span
-                  style={{ color: "var(--m3-text)" }}
-                  className="font-mono text-[12px] font-bold"
-                >
-                  v{APP_VERSION}
+                {hasUpdate && (
+                  <span
+                    style={{ boxShadow: "0 0 0 2px var(--m3-surface-card)" }}
+                    className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[#F59E0B]"
+                  />
+                )}
+              </motion.button>
+            </>
+          ) : (
+            <>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => onSelect("settings")}
+                style={
+                  isSettingsActive
+                    ? {
+                        backgroundColor: "var(--m3-secondary-container)",
+                        color: "var(--m3-on-secondary-container)",
+                      }
+                    : {
+                        backgroundColor: "var(--m3-surface-recessed)",
+                        color: "var(--m3-text)",
+                      }
+                }
+                className="m3-morph-pill flex w-full items-center gap-2 px-3.5 py-2 text-[12px] font-bold transition-colors hover:opacity-90"
+              >
+                <IconSettings className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">设置</span>
+              </motion.button>
+
+              <motion.button
+                type="button"
+                disabled={checkingUpdate}
+                whileTap={{ scale: 0.96 }}
+                transition={SPRING_SNAPPY}
+                onClick={onCheckUpdate}
+                style={
+                  hasUpdate
+                    ? {
+                        backgroundColor: "var(--m3-primary)",
+                        color: "var(--m3-on-primary)",
+                      }
+                    : {
+                        backgroundColor: "var(--m3-primary-container)",
+                        color: "var(--m3-on-primary-container)",
+                      }
+                }
+                className="m3-morph-pill flex w-full items-center justify-between gap-1.5 px-3.5 py-2 text-[12px] font-bold disabled:opacity-60"
+              >
+                <span className="inline-flex min-w-0 items-center gap-2">
+                  <IconRefresh
+                    className={`h-3.5 w-3.5 shrink-0 ${checkingUpdate ? "animate-spin" : ""}`}
+                  />
+                  <span className="truncate">
+                    {checkingUpdate
+                      ? "正在检查..."
+                      : hasUpdate
+                        ? "查看新版本"
+                        : "检查更新"}
+                  </span>
                 </span>
                 {hasUpdate && updateResult && (
                   <span
                     style={{
-                      backgroundColor: "var(--m3-primary)",
+                      backgroundColor: "rgba(255,255,255,0.22)",
                       color: "var(--m3-on-primary)",
                     }}
-                    className="rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-semibold"
+                    className="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-semibold"
                   >
                     {updateResult.latestVersion}
                   </span>
                 )}
-              </div>
-              <button
-                type="button"
-                onClick={onOpenChangelog}
-                style={{ color: "var(--m3-text-muted)" }}
-                className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-75"
-              >
-                <IconHistory className="h-3 w-3" />
-                <span>更新日志</span>
-              </button>
-            </div>
+              </motion.button>
+            </>
+          )}
+        </div>
 
-            <motion.button
-              type="button"
-              disabled={checkingUpdate}
-              whileTap={{ scale: 0.96 }}
-              transition={SPRING_SNAPPY}
-              onClick={onCheckUpdate}
-              style={
-                hasUpdate
-                  ? {
-                      backgroundColor: "var(--m3-primary)",
-                      color: "var(--m3-on-primary)",
-                    }
-                  : {
-                      backgroundColor: "var(--m3-primary-container)",
-                      color: "var(--m3-on-primary-container)",
-                    }
-              }
-              className="m3-morph-pill flex w-full items-center justify-center gap-1.5 py-2 text-[12px] font-bold disabled:opacity-60"
-            >
-              <IconRefresh
-                className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`}
-              />
-              <span>
-                {checkingUpdate
-                  ? "正在检查..."
-                  : hasUpdate
-                    ? "查看新版本"
-                    : "检查更新"}
-              </span>
-            </motion.button>
-
-            <button
-              type="button"
-              onClick={onOpenOnboarding}
-              style={{
-                backgroundColor: "var(--m3-surface-recessed)",
-                color: "var(--m3-text-muted)",
-              }}
-              className="m3-morph-pill flex w-full items-center justify-center gap-1.5 py-1.5 text-[11.5px] font-semibold transition-opacity hover:opacity-85"
-            >
-              <IconSparkles
-                style={{ color: "var(--m3-primary)" }}
-                className="h-3.5 w-3.5"
-              />
-              <span>上手与背键引导</span>
-            </button>
-          </div>
-        )}
+        {/* Bottom-left version indicator at 80% opacity */}
+        <div
+          className={`flex items-center ${
+            collapsed ? "justify-center" : "justify-start px-2"
+          }`}
+        >
+          <span
+            style={{ color: "var(--m3-text)", opacity: 0.8 }}
+            className={`font-mono font-bold ${
+              collapsed ? "text-[10px]" : "text-[11.5px]"
+            }`}
+          >
+            v{APP_VERSION}
+          </span>
+        </div>
       </div>
     </motion.aside>
   );

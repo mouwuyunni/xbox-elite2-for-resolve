@@ -9,7 +9,7 @@ import {
 import { motion } from "framer-motion";
 import {
   cloneProfile,
-  ipc,
+  hudPositionsEqual,
   resolveHaptics,
   resolveHudPosition,
   resolveRecenterDrag,
@@ -19,16 +19,10 @@ import {
   type HapticsConfig,
   type HudPosition,
   type RecenterDragConfig,
-  type StartupConfig,
   type StickCurveConfig,
 } from "../../../ipc";
 import { BENTO_CARD_VARIANTS, SPRING_SNAPPY } from "../../../styles";
-import {
-  IconCheck,
-  IconCopy,
-  IconExternalLink,
-  IconRotateCcw,
-} from "../../../components/Icons";
+import { IconCheck, IconRotateCcw } from "../../../components/Icons";
 import {
   clampDraggedPoint,
   controlPointsEqual,
@@ -38,6 +32,7 @@ import {
   removeControlPoint,
   seedControlPointsFromExponent,
 } from "./curveMath";
+import { HudDockControl } from "./HudDockControl";
 
 import type { ViewDirtyReport } from "./BindingsView";
 
@@ -164,26 +159,6 @@ function recenterEqual(a: RecenterDragConfig, b: RecenterDragConfig): boolean {
   return a.enabled === b.enabled && a.edgeMarginPx === b.edgeMarginPx;
 }
 
-function resolveStartup(profile: AppProfile | null | undefined): StartupConfig {
-  return {
-    launchOnBoot: profile?.startup?.launchOnBoot ?? false,
-    startMinimizedToTray: profile?.startup?.startMinimizedToTray ?? false,
-  };
-}
-
-function startupEqual(a: StartupConfig, b: StartupConfig): boolean {
-  return (
-    a.launchOnBoot === b.launchOnBoot &&
-    a.startMinimizedToTray === b.startMinimizedToTray
-  );
-}
-
-const HUD_POSITION_OPTIONS: Array<{ id: HudPosition; label: string; desc: string }> = [
-  { id: "bottom", label: "底部居中", desc: "贴合 Resolve 显示器底部居中" },
-  { id: "top", label: "顶部居中", desc: "贴合 Resolve 显示器顶部居中" },
-  { id: "hidden", label: "仅标定时显示", desc: "日常调色隐藏 HUD，标定自动弹出" },
-];
-
 function tuningFieldsEqual(a: AppProfile, b: AppProfile): boolean {
   return (
     curvesEqual(a.leftStickCurve, b.leftStickCurve) &&
@@ -191,9 +166,8 @@ function tuningFieldsEqual(a: AppProfile, b: AppProfile): boolean {
     curvesEqual(a.triggerCurve, b.triggerCurve) &&
     curvesEqual(a.cursorCurve, b.cursorCurve) &&
     hapticsEqual(resolveHaptics(a), resolveHaptics(b)) &&
-    resolveHudPosition(a) === resolveHudPosition(b) &&
-    recenterEqual(resolveRecenterDrag(a), resolveRecenterDrag(b)) &&
-    startupEqual(resolveStartup(a), resolveStartup(b))
+    hudPositionsEqual(resolveHudPosition(a), resolveHudPosition(b)) &&
+    recenterEqual(resolveRecenterDrag(a), resolveRecenterDrag(b))
   );
 }
 
@@ -211,11 +185,6 @@ export function TuningView({
   const [confirmReset, setConfirmReset] = useState(false);
   const [draggingPointIdx, setDraggingPointIdx] = useState<number | null>(null);
   const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
-  const [diagBusy, setDiagBusy] = useState(false);
-  const [diagFeedback, setDiagFeedback] = useState<{
-    tone: "ok" | "error";
-    text: string;
-  } | null>(null);
   const curveSvgRef = useRef<SVGSVGElement | null>(null);
   const prevProfileRef = useRef<AppProfile | null>(profile);
   const isDirtyRef = useRef(false);
@@ -246,12 +215,12 @@ export function TuningView({
           haptics: currentDraft.haptics
             ? structuredClone(currentDraft.haptics)
             : undefined,
-          hudPosition: currentDraft.hudPosition,
+          hudPosition:
+            currentDraft.hudPosition !== undefined
+              ? structuredClone(currentDraft.hudPosition)
+              : undefined,
           recenterDrag: currentDraft.recenterDrag
             ? structuredClone(currentDraft.recenterDrag)
-            : undefined,
-          startup: currentDraft.startup
-            ? structuredClone(currentDraft.startup)
             : undefined,
         };
       }
@@ -271,7 +240,6 @@ export function TuningView({
   const haptics = useMemo(() => resolveHaptics(draft), [draft]);
   const hudPosition = useMemo(() => resolveHudPosition(draft), [draft]);
   const recenterDrag = useMemo(() => resolveRecenterDrag(draft), [draft]);
-  const startup = useMemo(() => resolveStartup(draft), [draft]);
   const activeTab = CURVE_TABS.find((t) => t.key === selectedKey) ?? CURVE_TABS[0];
 
   const isDirty = useMemo(() => {
@@ -482,54 +450,6 @@ export function TuningView({
         },
       };
     });
-  };
-
-  const updateStartup = (patch: Partial<StartupConfig>) => {
-    setDraft((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        startup: {
-          ...resolveStartup(prev),
-          ...patch,
-        },
-      };
-    });
-  };
-
-  const handleCopyDiagnostics = async () => {
-    setDiagBusy(true);
-    setDiagFeedback(null);
-    try {
-      const report = await ipc.exportDiagnostics();
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("当前环境不支持剪贴板 API，请改用「打开日志目录」手动收集");
-      }
-      await navigator.clipboard.writeText(report.summaryText);
-      setDiagFeedback({
-        tone: "ok",
-        text: `已复制诊断报告（${report.appVersion}），可直接粘贴至 GitHub Issue`,
-      });
-    } catch (err) {
-      setDiagFeedback({
-        tone: "error",
-        text: `导出诊断失败：${err instanceof Error ? err.message : String(err)}`,
-      });
-    } finally {
-      setDiagBusy(false);
-    }
-  };
-
-  const handleOpenLogsDir = async () => {
-    setDiagFeedback(null);
-    try {
-      await ipc.openLogsDir();
-    } catch (err) {
-      setDiagFeedback({
-        tone: "error",
-        text: `无法打开日志目录：${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
   };
 
   const handleSave = useCallback(async (): Promise<boolean> => {
@@ -1275,64 +1195,8 @@ export function TuningView({
           </div>
         </div>
 
-        {/* Right: Multi-Monitor HUD Dock Position */}
-        <div className="col-span-12 flex flex-col justify-between gap-3.5 lg:col-span-5">
-          <div>
-            <h3 className="text-[15.5px] font-bold">HUD 停靠位置（多屏自动跟随）</h3>
-            <p
-              style={{ color: "var(--m3-text-subtle)" }}
-              className="mt-0.5 text-[11.5px]"
-            >
-              自动跟随 Resolve 所在显示器工作区居中停靠，标定模式始终强制显示
-            </p>
-          </div>
-
-          {/* Mini Monitor Preview */}
-          <div className="relative flex h-[86px] w-full items-center justify-center rounded-[20px] bg-[#15171C] px-4">
-            <span className="text-[10.5px] font-medium text-[#6F7684]">
-              DaVinci Resolve 显示器视口
-            </span>
-            {hudPosition !== "hidden" ? (
-              <motion.div
-                layout
-                transition={SPRING_SNAPPY}
-                className={`absolute left-1/2 flex h-5 w-[132px] -translate-x-1/2 items-center justify-center rounded-full bg-[#2563EB]/90 text-[9.5px] font-semibold text-white shadow-[0_4px_14px_rgba(37,99,235,0.45)] ${
-                  hudPosition === "top" ? "top-2.5" : "bottom-2.5"
-                }`}
-              >
-                HUD 悬浮胶囊
-              </motion.div>
-            ) : (
-              <span className="absolute bottom-2.5 rounded-full bg-[#282A2E] px-2.5 py-0.5 text-[9.5px] text-[#A1A7B3]">
-                日常隐藏 · 标定时自动弹出
-              </span>
-            )}
-          </div>
-
-          <div className="grid grid-cols-3 gap-1">
-            {HUD_POSITION_OPTIONS.map((opt) => {
-              const active = hudPosition === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  data-active={active ? "true" : "false"}
-                  title={opt.desc}
-                  onClick={() => updateHudPosition(opt.id)}
-                  style={{
-                    backgroundColor: active
-                      ? "var(--m3-primary)"
-                      : "var(--m3-surface-recessed)",
-                    color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
-                  }}
-                  className="m3-seg-btn py-2 text-[11.5px] font-semibold"
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        {/* Right: Multi-Monitor HUD Free-Docking Control */}
+        <HudDockControl value={hudPosition} onChange={updateHudPosition} />
 
         {/* Full-width divider row: Screen-Edge Re-center Drag */}
         <div
@@ -1416,170 +1280,6 @@ export function TuningView({
               {recenterDrag.enabled ? "已开启" : "已关闭"}
             </button>
           </div>
-        </div>
-      </motion.section>
-
-      {/* Bottom Row: Startup Preferences & Diagnostics */}
-      <motion.section
-        custom={3}
-        variants={BENTO_CARD_VARIANTS}
-        initial="initial"
-        animate="animate"
-        className="m3-bento col-span-12 flex flex-col justify-between gap-4 p-6 lg:col-span-6"
-      >
-        <div>
-          <h3 className="text-[15px] font-bold">启动与常驻偏好</h3>
-          <p
-            style={{ color: "var(--m3-text-subtle)" }}
-            className="mt-0.5 text-[11.5px]"
-          >
-            默认均关闭；修改后点击上方「应用并保存」生效
-          </p>
-        </div>
-
-        <div className="flex flex-col gap-2.5">
-          <div
-            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-            className="flex items-center justify-between gap-3 rounded-[18px] px-4 py-3"
-          >
-            <div>
-              <div className="text-[12.5px] font-semibold">随 Windows 启动</div>
-              <div
-                style={{ color: "var(--m3-text-subtle)" }}
-                className="text-[11px]"
-              >
-                登录系统时自动在后台拉起 XD Resolve
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                updateStartup({ launchOnBoot: !startup.launchOnBoot })
-              }
-              style={
-                startup.launchOnBoot
-                  ? {
-                      backgroundColor: "var(--m3-primary)",
-                      color: "var(--m3-on-primary)",
-                    }
-                  : {
-                      backgroundColor: "var(--m3-surface-card)",
-                      color: "var(--m3-text-muted)",
-                    }
-              }
-              className="m3-morph-pill shrink-0 px-3.5 py-1.5 text-[11.5px] font-semibold"
-            >
-              {startup.launchOnBoot ? "已开启" : "已关闭"}
-            </button>
-          </div>
-
-          <div
-            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-            className="flex items-center justify-between gap-3 rounded-[18px] px-4 py-3"
-          >
-            <div>
-              <div className="text-[12.5px] font-semibold">启动时最小化到托盘</div>
-              <div
-                style={{ color: "var(--m3-text-subtle)" }}
-                className="text-[11px]"
-              >
-                启动后静默驻留系统托盘，不自动弹出主配置台
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                updateStartup({
-                  startMinimizedToTray: !startup.startMinimizedToTray,
-                })
-              }
-              style={
-                startup.startMinimizedToTray
-                  ? {
-                      backgroundColor: "var(--m3-primary)",
-                      color: "var(--m3-on-primary)",
-                    }
-                  : {
-                      backgroundColor: "var(--m3-surface-card)",
-                      color: "var(--m3-text-muted)",
-                    }
-              }
-              className="m3-morph-pill shrink-0 px-3.5 py-1.5 text-[11.5px] font-semibold"
-            >
-              {startup.startMinimizedToTray ? "已开启" : "已关闭"}
-            </button>
-          </div>
-        </div>
-      </motion.section>
-
-      <motion.section
-        custom={4}
-        variants={BENTO_CARD_VARIANTS}
-        initial="initial"
-        animate="animate"
-        className="m3-bento col-span-12 flex flex-col justify-between gap-4 p-6 lg:col-span-6"
-      >
-        <div>
-          <h3 className="text-[15px] font-bold">日志与一键诊断</h3>
-          <p
-            style={{ color: "var(--m3-text-subtle)" }}
-            className="mt-0.5 text-[11.5px]"
-          >
-            遇到问题提 GitHub Issue 时，可一键复制脱敏环境报告与最近滚动日志
-          </p>
-        </div>
-
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <motion.button
-              type="button"
-              disabled={diagBusy}
-              whileTap={{ scale: 0.96 }}
-              transition={SPRING_SNAPPY}
-              onClick={() => void handleCopyDiagnostics()}
-              style={{
-                backgroundColor: "var(--m3-primary-container)",
-                color: "var(--m3-on-primary-container)",
-              }}
-              className="m3-morph-pill inline-flex items-center gap-1.5 px-4 py-2 text-[12px] font-semibold disabled:opacity-55"
-            >
-              <IconCopy className="h-3.5 w-3.5" />
-              <span>{diagBusy ? "正在收集..." : "一键复制诊断报告"}</span>
-            </motion.button>
-
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              transition={SPRING_SNAPPY}
-              onClick={() => void handleOpenLogsDir()}
-              style={{
-                backgroundColor: "var(--m3-surface-recessed)",
-                color: "var(--m3-text)",
-              }}
-              className="m3-morph-pill inline-flex items-center gap-1.5 px-4 py-2 text-[12px] font-semibold"
-            >
-              <IconExternalLink className="h-3.5 w-3.5" />
-              <span>打开日志目录</span>
-            </motion.button>
-          </div>
-
-          {diagFeedback && (
-            <div
-              style={{
-                backgroundColor:
-                  diagFeedback.tone === "ok"
-                    ? "var(--m3-ok-bg)"
-                    : "var(--m3-warn-bg)",
-                color:
-                  diagFeedback.tone === "ok"
-                    ? "var(--m3-ok-text)"
-                    : "var(--m3-warn-text)",
-              }}
-              className="rounded-[14px] px-3.5 py-2 text-[11.5px] font-medium"
-            >
-              {diagFeedback.text}
-            </div>
-          )}
         </div>
       </motion.section>
     </div>

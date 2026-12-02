@@ -2,6 +2,7 @@ import type {
   AnchorKind,
   AnchorSlot,
   AppProfile,
+  CustomHudPosition,
   HapticsConfig,
   HoldLayerConfig,
   HudPosition,
@@ -11,6 +12,7 @@ import type {
   RecenterDragConfig,
   SlotCoords,
   SlotPage,
+  StartupConfig,
   StickBinding,
   StickCurveConfig,
   TriggerConfig,
@@ -18,7 +20,62 @@ import type {
 
 const DEFAULT_HOLD_MS = 220;
 
-export const DEFAULT_HUD_POSITION: HudPosition = "bottom";
+export const DEFAULT_HUD_POSITION: HudPosition = "top";
+
+export function isCustomHudPosition(
+  pos: HudPosition | null | undefined
+): pos is CustomHudPosition {
+  return (
+    typeof pos === "object" &&
+    pos !== null &&
+    typeof pos.xPermille === "number" &&
+    typeof pos.yPermille === "number"
+  );
+}
+
+export function clampHudPermille(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1000, Math.max(0, Math.round(value)));
+}
+
+export function normalizeHudPosition(pos: HudPosition | undefined): HudPosition {
+  if (!pos) return DEFAULT_HUD_POSITION;
+  if (pos === "top" || pos === "bottom" || pos === "hidden") return pos;
+  if (isCustomHudPosition(pos)) {
+    return {
+      xPermille: clampHudPermille(pos.xPermille),
+      yPermille: clampHudPermille(pos.yPermille),
+    };
+  }
+  return DEFAULT_HUD_POSITION;
+}
+
+export function hudPositionsEqual(a: HudPosition, b: HudPosition): boolean {
+  if (a === b) return true;
+  if (isCustomHudPosition(a) && isCustomHudPosition(b)) {
+    return a.xPermille === b.xPermille && a.yPermille === b.yPermille;
+  }
+  return false;
+}
+
+export function createDefaultStartup(): StartupConfig {
+  return {
+    launchOnBoot: false,
+    startMinimizedToTray: false,
+  };
+}
+
+export function resolveStartup(
+  profile: AppProfile | null | undefined
+): StartupConfig {
+  const defaults = createDefaultStartup();
+  if (!profile?.startup) return defaults;
+  return {
+    launchOnBoot: profile.startup.launchOnBoot ?? defaults.launchOnBoot,
+    startMinimizedToTray:
+      profile.startup.startMinimizedToTray ?? defaults.startMinimizedToTray,
+  };
+}
 
 export function createDefaultHaptics(): HapticsConfig {
   return {
@@ -50,7 +107,7 @@ export function resolveHaptics(profile: AppProfile | null | undefined): HapticsC
 }
 
 export function resolveHudPosition(profile: AppProfile | null | undefined): HudPosition {
-  return profile?.hudPosition ?? DEFAULT_HUD_POSITION;
+  return normalizeHudPosition(profile?.hudPosition);
 }
 
 export function resolveRecenterDrag(

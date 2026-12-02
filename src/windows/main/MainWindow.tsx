@@ -44,6 +44,7 @@ import { DashboardView } from "./views/DashboardView";
 import { CalibrationView } from "./views/CalibrationView";
 import { TuningView } from "./views/TuningView";
 import { BindingsView, type ViewDirtyReport } from "./views/BindingsView";
+import { SettingsView } from "./views/SettingsView";
 
 const THEME_STORAGE_KEY = "xd-resolve-theme";
 
@@ -190,7 +191,9 @@ export function MainWindow() {
       if (
         state.mode === "calibrating" ||
         calibration.pendingPick !== null ||
-        calibration.guidedQueueRemaining > 0
+        calibration.guidedQueueRemaining > 0 ||
+        calibration.isGuidedSession ||
+        calibration.isGuidedPaused
       ) {
         void cancelPick(
           silent ? { silent: true } : { reason: "切换页面已自动退出坐标拾取" }
@@ -201,6 +204,8 @@ export function MainWindow() {
       state.mode,
       calibration.pendingPick,
       calibration.guidedQueueRemaining,
+      calibration.isGuidedSession,
+      calibration.isGuidedPaused,
       cancelPick,
     ]
   );
@@ -261,26 +266,21 @@ export function MainWindow() {
     if (lastSyncedLayoutIdRef.current === runtimeLayoutId) return;
 
     lastSyncedLayoutIdRef.current = runtimeLayoutId;
-    if (state.mode === "calibrating") {
-      void cancelPick();
-    }
+    ensureCalibrationExited(true);
     void reload();
   }, [
     state.activeLayoutId,
-    state.mode,
     profileActiveLayoutId,
     saving,
     reload,
-    cancelPick,
+    ensureCalibrationExited,
   ]);
 
   const handleSwitchLayout = useCallback(
     (layoutId: string) => {
       const current = profileRef.current;
       if (!current || current.activeLayoutId === layoutId) return;
-      if (state.mode === "calibrating") {
-        void calibration.cancelPick();
-      }
+      ensureCalibrationExited(true);
       const switched = switchActiveLayout(current, layoutId);
       if (!switched) return;
       void handleSaveProfile(
@@ -289,7 +289,7 @@ export function MainWindow() {
         "该布局对应的锚点坐标已生效"
       );
     },
-    [calibration, handleSaveProfile, state.mode]
+    [ensureCalibrationExited, handleSaveProfile]
   );
 
   const handleCreateLayout = useCallback(
@@ -576,14 +576,6 @@ export function MainWindow() {
             ensureCalibrationExited(true);
             void handleCheckUpdate(true);
           }}
-          onOpenChangelog={() => {
-            ensureCalibrationExited(true);
-            setUpdateModalOpen(true);
-          }}
-          onOpenOnboarding={() => {
-            ensureCalibrationExited(true);
-            setOnboardingOpen(true);
-          }}
         />
 
         <main
@@ -737,13 +729,21 @@ export function MainWindow() {
                     profile={profile}
                     pendingPick={calibration.pendingPick}
                     guidedQueueRemaining={calibration.guidedQueueRemaining}
+                    isGuidedSession={calibration.isGuidedSession}
+                    isGuidedPaused={calibration.isGuidedPaused}
+                    guidedTotal={calibration.guidedTotal}
+                    guidedCompleted={calibration.guidedCompleted}
+                    nextGuidedItem={calibration.nextGuidedItem}
                     saving={saving}
                     onStartPick={calibration.startSinglePick}
                     onStartGuidedPage={calibration.startGuidedPage}
+                    onPauseGuided={() => void calibration.pauseGuided()}
+                    onResumeGuided={calibration.resumeGuided}
                     onCancelPick={() => void calibration.cancelPick()}
                     onClearCoord={calibration.clearCoord}
                     onApplyPanelSwitchToPage={calibration.applyPanelSwitch}
                     onChangeSlotScale={calibration.changeSlotScale}
+                    onReorderSlot={calibration.reorderSlot}
                     onSwitchLayout={handleSwitchLayout}
                     onCreateLayout={handleCreateLayout}
                     onRenameLayout={handleRenameLayout}
@@ -767,6 +767,23 @@ export function MainWindow() {
                     saving={saving}
                     onSaveProfile={(next, title) => handleSaveProfile(next, title)}
                     onDirtyStateChange={setViewDirty}
+                  />
+                )}
+                {activeView === "settings" && (
+                  <SettingsView
+                    profile={profile}
+                    saving={saving}
+                    checkingUpdate={checkingUpdate}
+                    updateResult={updateResult}
+                    onSaveProfile={handleSaveProfile}
+                    onCheckUpdate={() => {
+                      ensureCalibrationExited(true);
+                      void handleCheckUpdate(true);
+                    }}
+                    onOpenOnboarding={() => {
+                      ensureCalibrationExited(true);
+                      setOnboardingOpen(true);
+                    }}
                   />
                 )}
               </motion.div>

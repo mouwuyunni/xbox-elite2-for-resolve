@@ -536,13 +536,45 @@ export function validateAppProfile(input: unknown): string | null {
     if (typeof h.onSafetyAlert !== "boolean") return "haptics.onSafetyAlert 必须为布尔值";
   }
 
-  if (
-    profile.hudPosition !== undefined &&
-    profile.hudPosition !== "bottom" &&
-    profile.hudPosition !== "top" &&
-    profile.hudPosition !== "hidden"
-  ) {
-    return `hudPosition 必须为 "bottom" | "top" | "hidden"`;
+  if (profile.panelSamples !== undefined) {
+    if (!Array.isArray(profile.panelSamples)) return "panelSamples 必须为数组";
+    for (let i = 0; i < profile.panelSamples.length; i++) {
+      const sample = profile.panelSamples[i];
+      const sPath = `panelSamples[${i}]`;
+      if (!isRecord(sample)) return `${sPath} 必须为对象`;
+      if (typeof sample.layoutId !== "string" || sample.layoutId.trim().length === 0) {
+        return `${sPath}.layoutId 不能为空`;
+      }
+      const posErr = validateRelativePoint(sample.pos, `${sPath}.pos`);
+      if (posErr) return posErr;
+      if (
+        !Array.isArray(sample.rgb) ||
+        sample.rgb.length !== 3 ||
+        !sample.rgb.every((c) => isNonNegativeSafeInt(c) && c <= 255)
+      ) {
+        return `${sPath}.rgb 必须为 3 个 0 ~ 255 的整数`;
+      }
+    }
+  }
+
+  if (profile.hudPosition !== undefined) {
+    const hp = profile.hudPosition;
+    const isPreset = hp === "bottom" || hp === "top" || hp === "hidden";
+    if (!isPreset) {
+      if (!isRecord(hp)) {
+        return `hudPosition 必须为 "bottom" | "top" | "hidden" 或 { xPermille, yPermille }`;
+      }
+      const x = (hp as { xPermille?: unknown }).xPermille;
+      const y = (hp as { yPermille?: unknown }).yPermille;
+      if (
+        !isNonNegativeSafeInt(x) ||
+        x > 1000 ||
+        !isNonNegativeSafeInt(y) ||
+        y > 1000
+      ) {
+        return "hudPosition.xPermille 与 yPermille 必须为 0 ~ 1000 之间的整数";
+      }
+    }
   }
 
   if (profile.recenterDrag !== undefined) {

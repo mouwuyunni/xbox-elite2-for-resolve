@@ -17,6 +17,9 @@ export type CoordField = "pos" | "secondaryPos" | "resetPos" | "panelSwitchPos";
 
 export const MACRO_PICK_PREFIX = "macro_pick::";
 export const MACRO_PICK_DISPLAY_LABEL = "宏步骤 · 点击坐标";
+export const PICK_TOKEN_PREFIX = "pick::";
+export const PANEL_SWITCH_ACTIVE_HINT =
+  "请先在达芬奇中切到该面板使其处于高亮激活态，再点击图标完成拾取";
 
 let macroCoordPickActive = false;
 
@@ -115,29 +118,45 @@ export const COORD_FIELD_META: Record<
   panelSwitchPos: {
     label: "面板切页点",
     short: "切页图标",
-    hint: "操作前幂等点击切换面板（如 HDR 图标）",
+    hint: `${PANEL_SWITCH_ACTIVE_HINT}（后端将采样高亮色校验面板激活状态）`,
   },
 };
 
-export function encodePickTarget(slotId: string, field: CoordField): string {
+export function encodePickTarget(
+  slotId: string,
+  field: CoordField,
+  pickToken?: string
+): string {
+  if (pickToken) {
+    return `${PICK_TOKEN_PREFIX}${pickToken}::${slotId}::${field}`;
+  }
   return `${slotId}::${field}`;
 }
 
 /**
- * Decodes `<slotId>::<knownField>` from the trailing `::` so slot IDs containing `::`
- * (e.g. `wheel::gain`) are preserved intact. Rejects unknown field suffixes (`null`),
- * while preserving legacy delimiter-free `<slotId>` targets as main anchor `pos`.
+ * Decodes `[pick::<token>::]<slotId>::<knownField>` from the trailing `::` so slot IDs
+ * containing `::` (e.g. `wheel::gain`) are preserved intact and `::panelSwitchPos` remains
+ * the trailing suffix required by the backend's active-color sampler.
+ * Rejects unknown field suffixes (`null`), while preserving legacy delimiter-free `<slotId>`
+ * targets as main anchor `pos`.
  */
 export function decodePickTarget(
   targetId: string
 ): { slotId: string; field: CoordField } | null {
-  const sep = targetId.lastIndexOf("::");
+  let normalized = targetId;
+  if (normalized.startsWith(PICK_TOKEN_PREFIX)) {
+    const rest = normalized.slice(PICK_TOKEN_PREFIX.length);
+    const tokenSep = rest.indexOf("::");
+    if (tokenSep <= 0) return null;
+    normalized = rest.slice(tokenSep + 2);
+  }
+  const sep = normalized.lastIndexOf("::");
   if (sep === -1) {
-    const trimmed = targetId.trim();
+    const trimmed = normalized.trim();
     return trimmed.length > 0 ? { slotId: trimmed, field: "pos" } : null;
   }
-  const slotId = targetId.slice(0, sep);
-  const rawField = targetId.slice(sep + 2) as CoordField;
+  const slotId = normalized.slice(0, sep);
+  const rawField = normalized.slice(sep + 2) as CoordField;
   if (slotId.trim().length === 0 || !KNOWN_COORD_FIELDS.has(rawField)) {
     return null;
   }
@@ -457,4 +476,32 @@ export function updateSlotSensitivityScale(
     break;
   }
   return nextProfile;
+}
+
+export function reorderAnchorSlot(
+  profile: AppProfile,
+  pageId: string,
+  fromIndex: number,
+  toIndex: number
+): { nextProfile: AppProfile; pageName: string; movedLabel: string } | null {
+  const nextProfile = cloneProfile(profile);
+  const page = nextProfile.pages.find((item) => item.id === pageId);
+  if (!page) return null;
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= page.slots.length ||
+    toIndex >= page.slots.length ||
+    fromIndex === toIndex
+  ) {
+    return null;
+  }
+  const [moved] = page.slots.splice(fromIndex, 1);
+  if (!moved) return null;
+  page.slots.splice(toIndex, 0, moved);
+  return {
+    nextProfile,
+    pageName: page.name,
+    movedLabel: moved.label,
+  };
 }

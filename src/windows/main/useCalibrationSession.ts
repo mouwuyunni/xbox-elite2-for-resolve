@@ -21,10 +21,17 @@ import {
   isMacroPickTarget,
   MACRO_PICK_DISPLAY_LABEL,
   normalizeSlotSensitivityEdit,
+  PANEL_SWITCH_ACTIVE_HINT,
+  reorderAnchorSlot,
   updateSlotSensitivityScale,
   type CoordField,
   type PendingCoordPick,
 } from "./calibrationUtils";
+
+export interface GuidedPickItem {
+  slot: AnchorSlot;
+  field: CoordField;
+}
 
 interface UseCalibrationSessionOptions {
   state: RuntimeState;
@@ -37,10 +44,24 @@ interface UseCalibrationSessionOptions {
   pushToast: (tone: ToastTone, title: string, detail?: string) => void;
 }
 
+const EXTERNAL_EXIT_GRACE_MS = 120;
+
+function resolveLatestSlot(
+  profile: AppProfile | null,
+  fallback: AnchorSlot
+): AnchorSlot {
+  if (!profile) return fallback;
+  for (const page of profile.pages) {
+    const found = page.slots.find((item) => item.id === fallback.id);
+    if (found) return found;
+  }
+  return fallback;
+}
+
 /**
  * Self-contained calibration session coordinator.
- * Assigns a monotonic sessionId per run and tracks timer handles explicitly so ESC,
- * cancellation, or starting a new session can never race with an in-flight guided step.
+ * Assigns a monotonic sessionId and unique per-pick token in `targetId` so stale,
+ * cancelled, paused, or superseded `coord_picked` events can never write to old targets.
  */
 export function useCalibrationSession({
   state,
@@ -50,14 +71,29 @@ export function useCalibrationSession({
 }: UseCalibrationSessionOptions) {
   const [pendingPick, setPendingPick] = useState<PendingCoordPick | null>(null);
   const [guidedQueueRemaining, setGuidedQueueRemaining] = useState(0);
+  const [isGuidedSession, setIsGuidedSession] = useState(false);
+  const [isGuidedPaused, setIsGuidedPaused] = useState(false);
+  const [guidedTotal, setGuidedTotal] = useState(0);
+  const [guidedCompleted, setGuidedCompleted] = useState(0);
+  const [nextGuidedItem, setNextGuidedItem] = useState<GuidedPickItem | null>(
+    null
+  );
 
   const profileRef = useRef<AppProfile | null>(profile);
   profileRef.current = profile;
 
   const sessionIdRef = useRef(0);
-  const queueRef = useRef<Array<{ slot: AnchorSlot; field: CoordField }>>([]);
+  const pickTokenSeqRef = useRef(0);
+  const activePickTargetRef = useRef<string | null>(null);
+  const activePickSessionRef = useRef<number | null>(null);
+  const currentItemRef = useRef<GuidedPickItem | null>(null);
+  const queueRef = useRef<GuidedPickItem[]>([]);
   const nextTimerRef = useRef<number | null>(null);
+  const externalExitTimerRef = useRef<number | null>(null);
   const advancingRef = useRef(false);
+  const sawCalibratingRef = useRef(false);
+  const isGuidedSessionRef = useRef(false);
+  const isGuidedPausedRef = useRef(false);
 
   const clearScheduledAdvance = useCallback(() => {
     if (nextTimerRef.current !== null) {
@@ -66,33 +102,64 @@ export function useCalibrationSession({
     }
   }, []);
 
+  const clearExternalExitTimer = useCallback(() => {
+    if (externalExitTimerRef.current !== null) {
+      window.clearTimeout(externalExitTimerRef.current);
+      externalExitTimerRef.current = null;
+    }
+  }, []);
+
   const resetSessionLocal = useCallback(() => {
     sessionIdRef.current += 1;
     clearScheduledAdvance();
+    clearExternalExitTimer();
+    activePickTargetRef.current = null;
+    activePickSessionRef.current = null;
+    currentItemRef.current = null;
     advancingRef.current = false;
+    sawCalibratingRef.current = false;
+    isGuidedSessionRef.current = false;
+    isGuidedPausedRef.current = false;
     queueRef.current = [];
     setGuidedQueueRemaining(0);
+    setIsGuidedSession(false);
+    setIsGuidedPaused(false);
+    setGuidedTotal(0);
+    setGuidedCompleted(0);
+    setNextGuidedItem(null);
     setPendingPick(null);
-  }, [clearScheduledAdvance]);
+  }, [clearScheduledAdvance, clearExternalExitTimer]);
 
   const startStep = useCallback(
     async (slot: AnchorSlot, field: CoordField, sessionId: number) => {
       if (sessionIdRef.current !== sessionId) return;
-      const targetId = encodePickTarget(slot.id, field);
+      const latestSlot = resolveLatestSlot(profileRef.current, slot);
+      const pickToken = `${sessionId}_${++pickTokenSeqRef.current}`;
+      const targetId = encodePickTarget(latestSlot.id, field, pickToken);
       const fieldMeta = COORD_FIELD_META[field];
-      const displayLabel = `${slot.label} · ${fieldMeta.short}`;
+      const displayLabel = `${latestSlot.label} · ${fieldMeta.short}`;
+
+      clearExternalExitTimer();
+      activePickTargetRef.current = targetId;
+      activePickSessionRef.current = sessionId;
+      currentItemRef.current = { slot: latestSlot, field };
+      sawCalibratingRef.current = false;
 
       try {
         await ipc.startCoordPick(targetId, displayLabel);
         if (sessionIdRef.current !== sessionId) {
-          // Session was cancelled or superseded while startCoordPick was awaiting.
+          // Session was cancelled, paused, or superseded while startCoordPick was awaiting.
+          if (activePickTargetRef.current === targetId) {
+            activePickTargetRef.current = null;
+            activePickSessionRef.current = null;
+          }
           void ipc.cancelCoordPick().catch(() => {});
           return;
         }
         setPendingPick({
           targetId,
-          slotId: slot.id,
-          slotLabel: slot.label,
+          slotId: latestSlot.id,
+          slotLabel: latestSlot.label,
           field,
           displayLabel,
         });
@@ -107,20 +174,21 @@ export function useCalibrationSession({
         }
       }
     },
-    [pushToast, resetSessionLocal]
+    [clearExternalExitTimer, pushToast, resetSessionLocal]
   );
 
   const startSinglePick = useCallback(
     (slot: AnchorSlot, field: CoordField) => {
       if (!isCalibratableSlot(slot)) return;
-      clearScheduledAdvance();
+      resetSessionLocal();
       const sessionId = ++sessionIdRef.current;
       advancingRef.current = true;
-      queueRef.current = [];
-      setGuidedQueueRemaining(0);
       void startStep(slot, field, sessionId);
+      if (field === "panelSwitchPos") {
+        pushToast("info", "拾取切页图标（激活态采样）", PANEL_SWITCH_ACTIVE_HINT);
+      }
     },
-    [clearScheduledAdvance, startStep]
+    [pushToast, resetSessionLocal, startStep]
   );
 
   const startGuidedPage = useCallback(
@@ -135,25 +203,86 @@ export function useCalibrationSession({
         return;
       }
 
-      clearScheduledAdvance();
+      resetSessionLocal();
       const sessionId = ++sessionIdRef.current;
       const uncalibrated = calibratable.filter((slot) => slot.calibrated === false);
       const targets = uncalibrated.length > 0 ? uncalibrated : calibratable;
       const [first, ...rest] = targets;
 
       advancingRef.current = true;
+      isGuidedSessionRef.current = true;
+      isGuidedPausedRef.current = false;
       queueRef.current = rest.map((slot) => ({ slot, field: "pos" }));
+      setIsGuidedSession(true);
+      setIsGuidedPaused(false);
+      setGuidedTotal(targets.length);
+      setGuidedCompleted(0);
       setGuidedQueueRemaining(rest.length);
+      setNextGuidedItem(null);
       void startStep(first, "pos", sessionId);
 
       pushToast(
         "info",
         `已开启「${page.name}」连续标定`,
-        `共 ${targets.length} 个主锚点，请依次在 Resolve 中点击`
+        `共 ${targets.length} 个主锚点，如需翻页可随时点击「暂停拾取」`
       );
     },
-    [clearScheduledAdvance, startStep, pushToast]
+    [pushToast, resetSessionLocal, startStep]
   );
+
+  const pauseGuided = useCallback(async () => {
+    if (!isGuidedSessionRef.current || isGuidedPausedRef.current) return;
+    sessionIdRef.current += 1;
+    clearScheduledAdvance();
+    clearExternalExitTimer();
+    activePickTargetRef.current = null;
+    activePickSessionRef.current = null;
+    advancingRef.current = false;
+    sawCalibratingRef.current = false;
+
+    if (currentItemRef.current) {
+      queueRef.current.unshift(currentItemRef.current);
+      currentItemRef.current = null;
+    }
+
+    isGuidedPausedRef.current = true;
+    setIsGuidedPaused(true);
+    setPendingPick(null);
+    setGuidedQueueRemaining(queueRef.current.length);
+    setNextGuidedItem(queueRef.current[0] ?? null);
+
+    try {
+      await ipc.cancelCoordPick();
+    } catch {
+      // Ignore if backend already left calibrating
+    }
+    pushToast(
+      "info",
+      "已暂停连续标定（可自由翻页）",
+      "在 DaVinci Resolve 翻页或切换面板后，点击「继续拾取」恢复"
+    );
+  }, [clearExternalExitTimer, clearScheduledAdvance, pushToast]);
+
+  const resumeGuided = useCallback(() => {
+    if (!isGuidedSessionRef.current || !isGuidedPausedRef.current) return;
+    const nextItem = queueRef.current.shift();
+    if (!nextItem) {
+      resetSessionLocal();
+      return;
+    }
+    const refreshed: GuidedPickItem = {
+      slot: resolveLatestSlot(profileRef.current, nextItem.slot),
+      field: nextItem.field,
+    };
+
+    const sessionId = ++sessionIdRef.current;
+    isGuidedPausedRef.current = false;
+    advancingRef.current = true;
+    setIsGuidedPaused(false);
+    setGuidedQueueRemaining(queueRef.current.length);
+    setNextGuidedItem(null);
+    void startStep(refreshed.slot, refreshed.field, sessionId);
+  }, [resetSessionLocal, startStep]);
 
   const cancelPick = useCallback(
     async (options?: { silent?: boolean; reason?: string }) => {
@@ -176,12 +305,34 @@ export function useCalibrationSession({
       if (isMacroPickTarget(result.targetId)) {
         return;
       }
+
+      // Strict session + targetId ownership verification:
+      // Reject any late/stale event after cancel, pause, or starting a new pick.
+      const expectedTargetId = activePickTargetRef.current;
       const activeSession = sessionIdRef.current;
+      if (
+        !expectedTargetId ||
+        result.targetId !== expectedTargetId ||
+        activePickSessionRef.current !== activeSession
+      ) {
+        return;
+      }
+
+      // Consume this pick immediately so duplicate deliveries cannot apply twice.
+      clearExternalExitTimer();
+      activePickTargetRef.current = null;
+      activePickSessionRef.current = null;
+      currentItemRef.current = null;
+
       const current = profileRef.current;
-      if (!current) return;
+      if (!current) {
+        resetSessionLocal();
+        return;
+      }
 
       const applied = applyPickedCoordinate(current, result);
       if (!applied) {
+        resetSessionLocal();
         pushToast("warn", "收到无效或未知标定目标", result.targetId);
         return;
       }
@@ -189,6 +340,10 @@ export function useCalibrationSession({
       const fieldLabel = COORD_FIELD_META[applied.field].label;
       const coordText = `(${(result.relX * 100).toFixed(1)}%, ${(result.relY * 100).toFixed(1)}%) · ${result.clientWidth}×${result.clientHeight}`;
 
+      const wasGuided = isGuidedSessionRef.current;
+      if (wasGuided) {
+        setGuidedCompleted((prev) => prev + 1);
+      }
       if (queueRef.current.length > 0) {
         advancingRef.current = true;
       }
@@ -214,28 +369,71 @@ export function useCalibrationSession({
           }, 180);
         } else {
           advancingRef.current = false;
+          sawCalibratingRef.current = false;
+          isGuidedSessionRef.current = false;
+          isGuidedPausedRef.current = false;
+          setIsGuidedSession(false);
+          setIsGuidedPaused(false);
+          setGuidedTotal(0);
+          setGuidedCompleted(0);
+          setNextGuidedItem(null);
           setPendingPick(null);
         }
       });
     },
-    [clearScheduledAdvance, pushToast, resetSessionLocal, saveProfile, startStep]
+    [
+      clearExternalExitTimer,
+      clearScheduledAdvance,
+      pushToast,
+      resetSessionLocal,
+      saveProfile,
+      startStep,
+    ]
   );
 
   useCoordPicked(handleCoordPicked);
 
-  // Sync if backend exits calibrating externally (e.g. ESC while Resolve is focused)
+  // Sync if backend exits calibrating externally (e.g. ESC while Resolve is focused).
+  // Uses a brief grace window so a legitimate `coord_picked` queued right behind `state_changed`
+  // is never dropped, while explicit cancel/pause always invalidates synchronously.
   useEffect(() => {
-    if (state.mode !== "calibrating" && !advancingRef.current) {
-      resetSessionLocal();
+    if (state.mode === "calibrating") {
+      if (activePickTargetRef.current !== null) {
+        sawCalibratingRef.current = true;
+      }
+      clearExternalExitTimer();
+      return;
     }
-  }, [state.mode, resetSessionLocal]);
+
+    if (
+      sawCalibratingRef.current &&
+      !advancingRef.current &&
+      !isGuidedPausedRef.current &&
+      activePickTargetRef.current !== null
+    ) {
+      const sessionAtExit = sessionIdRef.current;
+      clearExternalExitTimer();
+      externalExitTimerRef.current = window.setTimeout(() => {
+        externalExitTimerRef.current = null;
+        if (
+          sessionIdRef.current === sessionAtExit &&
+          !advancingRef.current &&
+          !isGuidedPausedRef.current &&
+          activePickTargetRef.current !== null
+        ) {
+          resetSessionLocal();
+        }
+      }, EXTERNAL_EXIT_GRACE_MS);
+    }
+  }, [state.mode, clearExternalExitTimer, resetSessionLocal]);
 
   // Allow ESC while main window is focused to cancel calibration cleanly
   // (Skip macro_pick:: sessions across both real Tauri and Mock so BindingEditModal handles ESC exclusively without closing.)
   useEffect(() => {
-    if (state.mode !== "calibrating") return;
+    if (state.mode !== "calibrating" && !isGuidedPaused) return;
     if (
       pendingPick === null &&
+      !isGuidedPaused &&
       (isMacroCoordPickActive() ||
         isMacroPickTarget(state.activeSlotId) ||
         state.activeSlotLabel === MACRO_PICK_DISPLAY_LABEL)
@@ -256,11 +454,18 @@ export function useCalibrationSession({
     state.activeSlotId,
     state.activeSlotLabel,
     pendingPick,
+    isGuidedPaused,
     cancelPick,
   ]);
 
-  // Clean up any pending advance timer on unmount
-  useEffect(() => () => clearScheduledAdvance(), [clearScheduledAdvance]);
+  // Clean up any pending timers on unmount
+  useEffect(
+    () => () => {
+      clearScheduledAdvance();
+      clearExternalExitTimer();
+    },
+    [clearScheduledAdvance, clearExternalExitTimer]
+  );
 
   const clearCoord = useCallback(
     (slot: AnchorSlot, field: CoordField) => {
@@ -305,14 +510,37 @@ export function useCalibrationSession({
     [saveProfile]
   );
 
+  const reorderSlot = useCallback(
+    (pageId: string, fromIndex: number, toIndex: number) => {
+      const current = profileRef.current;
+      if (!current) return;
+      const reordered = reorderAnchorSlot(current, pageId, fromIndex, toIndex);
+      if (!reordered) return;
+      void saveProfile(
+        reordered.nextProfile,
+        `已调整「${reordered.pageName}」槽位顺序`,
+        `已移动「${reordered.movedLabel}」`
+      );
+    },
+    [saveProfile]
+  );
+
   return {
     pendingPick,
     guidedQueueRemaining,
+    isGuidedSession,
+    isGuidedPaused,
+    guidedTotal,
+    guidedCompleted,
+    nextGuidedItem,
     startSinglePick,
     startGuidedPage,
+    pauseGuided,
+    resumeGuided,
     cancelPick,
     clearCoord,
     applyPanelSwitch,
     changeSlotScale,
+    reorderSlot,
   };
 }

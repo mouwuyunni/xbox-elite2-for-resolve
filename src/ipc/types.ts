@@ -107,7 +107,18 @@ export interface StickCurveConfig {
   controlPoints?: CurveControlPoint[];
 }
 
-export type HudPosition = "bottom" | "top" | "hidden";
+export interface CustomHudPosition {
+  xPermille: number;
+  yPermille: number;
+}
+
+export type HudPosition = "bottom" | "top" | "hidden" | CustomHudPosition;
+
+export interface PanelSample {
+  layoutId: string;
+  pos: RelativePoint;
+  rgb: [number, number, number];
+}
 
 export interface HapticsConfig {
   enabled: boolean;
@@ -200,6 +211,7 @@ export interface AppProfile {
   bindings: Record<string, TriggerConfig>;
   cursorOverrides?: Record<string, TriggerConfig>;
   haptics?: HapticsConfig;
+  panelSamples?: PanelSample[];
   hudPosition?: HudPosition;
   startup?: StartupConfig;
 }

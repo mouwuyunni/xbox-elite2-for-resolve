@@ -79,6 +79,7 @@ export function BindingEditModal({
 
   const savedHoldLayerRef = useRef<HoldLayerConfig | undefined>(undefined);
   const activePickRef = useRef<ActiveMacroPick | null>(null);
+  const externalExitTimerRef = useRef<number | null>(null);
   const pickSeqRef = useRef(0);
   const pickSessionRef = useRef(0);
   const openRef = useRef(open);
@@ -88,6 +89,13 @@ export function BindingEditModal({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
+  const clearExternalExitTimer = useCallback(() => {
+    if (externalExitTimerRef.current !== null) {
+      window.clearTimeout(externalExitTimerRef.current);
+      externalExitTimerRef.current = null;
+    }
+  }, []);
+
   const isWaitingResolvePick =
     runtimeMode === "calibrating" || activePickKey !== null;
   const isWaitingResolvePickRef = useRef(isWaitingResolvePick);
@@ -95,6 +103,7 @@ export function BindingEditModal({
 
   const handleCancelCoordPick = useCallback(async () => {
     const hadLocalPick = activePickRef.current !== null;
+    clearExternalExitTimer();
     pickSessionRef.current += 1;
     activePickRef.current = null;
     setMacroCoordPickActive(false);
@@ -107,10 +116,11 @@ export function BindingEditModal({
         // Ignore if backend already exited calibrating
       }
     }
-  }, []);
+  }, [clearExternalExitTimer]);
 
   const handleStartCoordPick = useCallback(
     async (pickKey: string, onPicked: (pos: RelativePoint) => void) => {
+      clearExternalExitTimer();
       const session = ++pickSessionRef.current;
       const targetId = `${MACRO_PICK_PREFIX}${Date.now().toString(36)}_${++pickSeqRef.current}`;
       setPickError(null);
@@ -137,7 +147,7 @@ export function BindingEditModal({
         setPickError(err instanceof Error ? err.message : String(err));
       }
     },
-    []
+    [clearExternalExitTimer]
   );
 
   const handleRequestClose = useCallback(() => {
@@ -153,6 +163,7 @@ export function BindingEditModal({
   useCoordPicked((result) => {
     const current = activePickRef.current;
     if (!current || result.targetId !== current.targetId) return;
+    clearExternalExitTimer();
     const relX = Number(Math.min(1, Math.max(0, result.relX)).toFixed(4));
     const relY = Number(Math.min(1, Math.max(0, result.relY)).toFixed(4));
     activePickRef.current = null;
@@ -167,13 +178,21 @@ export function BindingEditModal({
     const current = activePickRef.current;
     if (!current) return;
     if (runtimeMode === "calibrating") {
+      clearExternalExitTimer();
       current.sawCalibrating = true;
     } else if (current.sawCalibrating) {
-      activePickRef.current = null;
-      setMacroCoordPickActive(false);
-      setActivePickKey(null);
+      const expectedTargetId = current.targetId;
+      clearExternalExitTimer();
+      externalExitTimerRef.current = window.setTimeout(() => {
+        externalExitTimerRef.current = null;
+        if (activePickRef.current?.targetId === expectedTargetId) {
+          activePickRef.current = null;
+          setMacroCoordPickActive(false);
+          setActivePickKey(null);
+        }
+      }, 120);
     }
-  }, [runtimeMode]);
+  }, [runtimeMode, clearExternalExitTimer]);
 
   useEffect(() => {
     if (!open) {
@@ -203,6 +222,7 @@ export function BindingEditModal({
   // Cancel any in-flight pick on unmount
   useEffect(() => {
     return () => {
+      clearExternalExitTimer();
       setMacroCoordPickActive(false);
       if (
         activePickRef.current !== null ||
@@ -213,7 +233,7 @@ export function BindingEditModal({
         void ipc.cancelCoordPick().catch(() => {});
       }
     };
-  }, []);
+  }, [clearExternalExitTimer]);
 
   useEffect(() => {
     if (!open) return;

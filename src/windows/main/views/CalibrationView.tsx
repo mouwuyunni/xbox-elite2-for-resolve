@@ -16,18 +16,25 @@ import {
   SPRING_SNAPPY,
 } from "../../../styles";
 import {
+  IconChevronLeft,
+  IconChevronRight,
   IconClose,
   IconCopy,
   IconCrosshair,
   IconEdit,
+  IconGripVertical,
+  IconPause,
+  IconPlay,
   IconSparkles,
 } from "../../../components/Icons";
 import {
   COORD_FIELD_META,
   countLayoutCalibratedSlots,
+  PANEL_SWITCH_ACTIVE_HINT,
   type CoordField,
   type PendingCoordPick,
 } from "../calibrationUtils";
+import type { GuidedPickItem } from "../useCalibrationSession";
 import { SlotSensitivityControl } from "../SlotSensitivityControl";
 
 interface CalibrationViewProps {
@@ -35,13 +42,21 @@ interface CalibrationViewProps {
   profile: AppProfile | null;
   pendingPick: PendingCoordPick | null;
   guidedQueueRemaining: number;
+  isGuidedSession: boolean;
+  isGuidedPaused: boolean;
+  guidedTotal: number;
+  guidedCompleted: number;
+  nextGuidedItem: GuidedPickItem | null;
   saving: boolean;
   onStartPick: (slot: AnchorSlot, field: CoordField) => void;
   onStartGuidedPage: (pageId: string) => void;
+  onPauseGuided: () => void;
+  onResumeGuided: () => void;
   onCancelPick: () => void;
   onClearCoord: (slot: AnchorSlot, field: CoordField) => void;
   onApplyPanelSwitchToPage: (pageId: string, point: RelativePoint) => void;
   onChangeSlotScale: (slot: AnchorSlot, scale: number | undefined) => void;
+  onReorderSlot: (pageId: string, fromIndex: number, toIndex: number) => void;
   onSwitchLayout: (layoutId: string) => void;
   onCreateLayout: (name: string, copyCurrent: boolean) => void;
   onRenameLayout: (layoutId: string, newName: string) => void;
@@ -65,13 +80,21 @@ export function CalibrationView({
   profile,
   pendingPick,
   guidedQueueRemaining,
+  isGuidedSession,
+  isGuidedPaused,
+  guidedTotal,
+  guidedCompleted,
+  nextGuidedItem,
   saving,
   onStartPick,
   onStartGuidedPage,
+  onPauseGuided,
+  onResumeGuided,
   onCancelPick,
   onClearCoord,
   onApplyPanelSwitchToPage,
   onChangeSlotScale,
+  onReorderSlot,
   onSwitchLayout,
   onCreateLayout,
   onRenameLayout,
@@ -85,8 +108,16 @@ export function CalibrationView({
   const [renamingLayoutId, setRenamingLayoutId] = useState<string | null>(null);
   const [renameLayoutValue, setRenameLayoutValue] = useState("");
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<{
+    pageId: string;
+    fromIndex: number;
+  } | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
   const isCalibrating = state.mode === "calibrating";
+  const reorderDisabled = saving || isCalibrating || isGuidedPaused;
+  const isPickingPanelSwitch =
+    isCalibrating && pendingPick?.field === "panelSwitchPos";
   const mock = isMockMode();
   const layouts = useMemo(() => resolveLayouts(profile), [profile]);
   const activeLayoutId = profile?.activeLayoutId ?? "default";
@@ -529,9 +560,9 @@ export function CalibrationView({
           </AnimatePresence>
         </div>
 
-        {/* Active calibrating guidance bar */}
+        {/* Active calibrating / paused guided banner */}
         <AnimatePresence>
-          {isCalibrating && (
+          {(isCalibrating || isGuidedPaused) && (
             <motion.div
               initial={{ opacity: 0, height: 0, y: -6 }}
               animate={{ opacity: 1, height: "auto", y: 0 }}
@@ -539,80 +570,205 @@ export function CalibrationView({
               transition={SPRING_EXPRESSIVE}
               className="overflow-hidden"
             >
-              <div
-                style={{
-                  backgroundColor: "var(--m3-primary-container)",
-                  color: "var(--m3-on-primary-container)",
-                }}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-4 py-3.5"
-              >
-                <div className="flex items-center gap-3">
-                  <motion.span
-                    animate={{ scale: [1, 1.16, 1], opacity: [1, 0.6, 1] }}
-                    transition={{ duration: 1.2, repeat: Infinity, ease: "easeInOut" }}
-                    style={{
-                      backgroundColor: "var(--m3-primary)",
-                      color: "var(--m3-on-primary)",
-                    }}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-                  >
-                    <IconCrosshair className="h-4 w-4" />
-                  </motion.span>
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold">
-                      <span>
-                        正在拾取：
-                        {pendingPick?.displayLabel ?? (state.activeSlotLabel || "目标点")}
-                      </span>
-                      {guidedQueueRemaining > 0 && (
-                        <span
-                          style={{
-                            backgroundColor: "var(--m3-primary)",
-                            color: "var(--m3-on-primary)",
-                          }}
-                          className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
-                        >
-                          连续引导 · 剩余 {guidedQueueRemaining} 项
+              {isGuidedPaused ? (
+                <div
+                  style={{
+                    backgroundColor: "var(--m3-warn-banner-bg)",
+                    color: "var(--m3-warn-text)",
+                  }}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-4 py-3.5"
+                >
+                  <div className="flex items-center gap-3">
+                    <span
+                      style={{
+                        backgroundColor: "var(--m3-warn-bg)",
+                        color: "var(--m3-warn-text)",
+                      }}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+                    >
+                      <IconPause className="h-4 w-4" />
+                    </span>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold">
+                        <span>
+                          连续引导已暂停 · 下一项：
+                          {nextGuidedItem
+                            ? `${nextGuidedItem.slot.label} · ${COORD_FIELD_META[nextGuidedItem.field].short}`
+                            : "待继续"}
                         </span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 text-[11.5px] opacity-80">
-                      请切回 DaVinci Resolve 窗口，物理鼠标左键点击目标点完成拾取（按 ESC 取消）
+                        {guidedTotal > 0 && (
+                          <span
+                            style={{
+                              backgroundColor: "var(--m3-warn-bg)",
+                              color: "var(--m3-warn-text)",
+                            }}
+                            className="rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold"
+                          >
+                            进度 {guidedCompleted} / {guidedTotal}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        style={{ color: "var(--m3-warn-banner-sub)" }}
+                        className="mt-0.5 text-[11.5px]"
+                      >
+                        当前已暂停拾取，可自由点击 DaVinci Resolve 翻页或切换面板（不会误记录坐标），就绪后点击「继续拾取」
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="flex items-center gap-2">
-                  {mock && (
+                  <div className="flex items-center gap-2">
                     <motion.button
                       type="button"
                       whileTap={{ scale: 0.95 }}
                       transition={SPRING_SNAPPY}
-                      onClick={() => mockBackend.simulateCoordPick()}
+                      onClick={onResumeGuided}
                       style={{
                         backgroundColor: "var(--m3-primary)",
                         color: "var(--m3-on-primary)",
                       }}
+                      className="m3-morph-pill inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[11.5px] font-semibold"
+                    >
+                      <IconPlay className="h-3.5 w-3.5" />
+                      <span>继续拾取</span>
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.95 }}
+                      transition={SPRING_SNAPPY}
+                      onClick={onCancelPick}
+                      style={{
+                        backgroundColor: "var(--m3-surface-card)",
+                        color: "var(--m3-text)",
+                      }}
                       className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold"
                     >
-                      Mock 模拟点击拾取
+                      结束引导
                     </motion.button>
-                  )}
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.95 }}
-                    transition={SPRING_SNAPPY}
-                    onClick={onCancelPick}
-                    style={{
-                      backgroundColor: "var(--m3-surface-card)",
-                      color: "var(--m3-text)",
-                    }}
-                    className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold"
-                  >
-                    取消拾取
-                  </motion.button>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div
+                  style={{
+                    backgroundColor: "var(--m3-primary-container)",
+                    color: "var(--m3-on-primary-container)",
+                  }}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-4 py-3.5"
+                >
+                  <div className="flex items-center gap-3">
+                    <motion.span
+                      animate={{ scale: [1, 1.16, 1], opacity: [1, 0.6, 1] }}
+                      transition={{
+                        duration: 1.2,
+                        repeat: Infinity,
+                        ease: "easeInOut",
+                      }}
+                      style={{
+                        backgroundColor: "var(--m3-primary)",
+                        color: "var(--m3-on-primary)",
+                      }}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+                    >
+                      <IconCrosshair className="h-4 w-4" />
+                    </motion.span>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold">
+                        <span>
+                          正在拾取：
+                          {pendingPick?.displayLabel ??
+                            (state.activeSlotLabel || "目标点")}
+                        </span>
+                        {isGuidedSession && guidedTotal > 0 ? (
+                          <span
+                            style={{
+                              backgroundColor: "var(--m3-primary)",
+                              color: "var(--m3-on-primary)",
+                            }}
+                            className="rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold"
+                          >
+                            连续引导 {Math.min(guidedTotal, guidedCompleted + 1)} /{" "}
+                            {guidedTotal}
+                          </span>
+                        ) : (
+                          guidedQueueRemaining > 0 && (
+                            <span
+                              style={{
+                                backgroundColor: "var(--m3-primary)",
+                                color: "var(--m3-on-primary)",
+                              }}
+                              className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                            >
+                              连续引导 · 剩余 {guidedQueueRemaining} 项
+                            </span>
+                          )
+                        )}
+                      </div>
+                      {isPickingPanelSwitch ? (
+                        <div
+                          style={{
+                            backgroundColor: "var(--m3-warn-banner-bg)",
+                            color: "var(--m3-warn-text)",
+                          }}
+                          className="mt-1 inline-flex items-center rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold"
+                        >
+                          提示：{PANEL_SWITCH_ACTIVE_HINT}
+                        </div>
+                      ) : (
+                        <div className="mt-0.5 text-[11.5px] opacity-80">
+                          请切回 DaVinci Resolve 窗口，物理鼠标左键点击目标点完成拾取（按 ESC 取消）
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {mock && (
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.95 }}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => mockBackend.simulateCoordPick()}
+                        style={{
+                          backgroundColor: "var(--m3-primary)",
+                          color: "var(--m3-on-primary)",
+                        }}
+                        className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold"
+                      >
+                        Mock 模拟点击拾取
+                      </motion.button>
+                    )}
+                    {isGuidedSession && (
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.95 }}
+                        transition={SPRING_SNAPPY}
+                        onClick={onPauseGuided}
+                        style={{
+                          backgroundColor: "var(--m3-tertiary-container)",
+                          color: "var(--m3-on-tertiary-container)",
+                        }}
+                        className="m3-morph-pill inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[11.5px] font-semibold"
+                      >
+                        <IconPause className="h-3.5 w-3.5" />
+                        <span>暂停拾取（翻页用）</span>
+                      </motion.button>
+                    )}
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.95 }}
+                      transition={SPRING_SNAPPY}
+                      onClick={onCancelPick}
+                      style={{
+                        backgroundColor: "var(--m3-surface-card)",
+                        color: "var(--m3-text)",
+                      }}
+                      className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold"
+                    >
+                      取消拾取
+                    </motion.button>
+                  </div>
+                </div>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
@@ -659,88 +815,255 @@ export function CalibrationView({
                 </div>
 
                 {calibratableSlots.length > 0 && (
-                  <motion.button
-                    type="button"
-                    disabled={saving || isCalibrating}
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.96 }}
-                    transition={SPRING_SNAPPY}
-                    onClick={() => onStartGuidedPage(page.id)}
-                    style={{
-                      backgroundColor: "var(--m3-primary-container)",
-                      color: "var(--m3-on-primary-container)",
-                    }}
-                    className="m3-morph-pill flex items-center gap-1.5 px-4 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
-                  >
-                    <IconSparkles className="h-3.5 w-3.5" />
-                    <span>
-                      {uncalibratedCount > 0
-                        ? `连续标定本页未标定主锚点 (${uncalibratedCount})`
-                        : "重新连续标定本页主锚点"}
-                    </span>
-                  </motion.button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {page.slots.length > 1 && (
+                      <span
+                        style={{ color: "var(--m3-text-subtle)" }}
+                        className="text-[11px]"
+                      >
+                        拖拽卡片或点击 ‹ › 自由排序
+                      </span>
+                    )}
+                    <motion.button
+                      type="button"
+                      disabled={saving || isCalibrating || isGuidedPaused}
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.96 }}
+                      transition={SPRING_SNAPPY}
+                      onClick={() => onStartGuidedPage(page.id)}
+                      style={{
+                        backgroundColor: "var(--m3-primary-container)",
+                        color: "var(--m3-on-primary-container)",
+                      }}
+                      className="m3-morph-pill flex items-center gap-1.5 px-4 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
+                    >
+                      <IconSparkles className="h-3.5 w-3.5" />
+                      <span>
+                        {uncalibratedCount > 0
+                          ? `连续标定本页未标定主锚点 (${uncalibratedCount})`
+                          : "重新连续标定本页主锚点"}
+                      </span>
+                    </motion.button>
+                  </div>
                 )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {page.slots.map((slot) => {
+                {page.slots.map((slot, slotIdx) => {
                   const isRepeatSlot = !isCalibratableSlot(slot);
                   const calibrated = isRepeatSlot || slot.calibrated !== false;
                   const isSlotPicking =
                     isCalibrating && pendingPick?.slotId === slot.id;
                   const isActiveRuntime = state.activeSlotId === slot.id;
+                  const isDraggingThis =
+                    dragState?.pageId === page.id &&
+                    dragState.fromIndex === slotIdx;
+                  const isDropTarget =
+                    dragState?.pageId === page.id &&
+                    dragState.fromIndex !== slotIdx &&
+                    dragOverIndex === slotIdx;
 
                   return (
                     <div
                       key={slot.id}
+                      draggable={!reorderDisabled && page.slots.length > 1}
+                      onDragStart={(e) => {
+                        if (reorderDisabled || page.slots.length <= 1) {
+                          e.preventDefault();
+                          return;
+                        }
+                        const target = e.target as HTMLElement | null;
+                        if (target?.closest("input, select, textarea")) {
+                          e.preventDefault();
+                          return;
+                        }
+                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", slot.id);
+                        setDragState({ pageId: page.id, fromIndex: slotIdx });
+                        setDragOverIndex(slotIdx);
+                      }}
+                      onDragOver={(e) => {
+                        if (!dragState || dragState.pageId !== page.id) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        if (dragOverIndex !== slotIdx) {
+                          setDragOverIndex(slotIdx);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        if (!dragState || dragState.pageId !== page.id) return;
+                        e.preventDefault();
+                        const fromIndex = dragState.fromIndex;
+                        setDragState(null);
+                        setDragOverIndex(null);
+                        if (fromIndex !== slotIdx) {
+                          onReorderSlot(page.id, fromIndex, slotIdx);
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDragState(null);
+                        setDragOverIndex(null);
+                      }}
                       style={{
                         backgroundColor: isSlotPicking
                           ? "var(--m3-primary-container)"
                           : isActiveRuntime
                             ? "var(--m3-surface-elevated)"
                             : "var(--m3-surface-recessed)",
+                        boxShadow: isDropTarget
+                          ? "inset 0 0 0 2px var(--m3-primary)"
+                          : undefined,
+                        opacity: isDraggingThis ? 0.45 : 1,
                       }}
-                      className="flex flex-col justify-between gap-3 rounded-[22px] p-4 transition-colors"
+                      className="flex flex-col justify-between gap-3 rounded-[22px] p-4 transition-all"
                     >
                       {/* Slot Header */}
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-[14px] font-semibold">
-                            {slot.label}
-                          </div>
-                          <div
-                            style={{ color: "var(--m3-text-subtle)" }}
-                            className="mt-0.5 font-mono text-[10.5px]"
-                          >
-                            {slot.id} ·{" "}
-                            {slot.kind === "drag_2d"
-                              ? "2D 拖拽"
-                              : slot.kind === "drag_1d"
-                                ? "1D 水平"
-                                : "1D 变频连发"}
+                        <div className="flex min-w-0 items-start gap-1.5">
+                          {page.slots.length > 1 && (
+                            <span
+                              title={
+                                reorderDisabled
+                                  ? "标定期间暂不可拖动排序"
+                                  : "拖拽卡片调整槽位顺序"
+                              }
+                              style={{ color: "var(--m3-text-subtle)" }}
+                              className={`mt-0.5 flex h-5 w-4 shrink-0 items-center justify-center opacity-55 transition-opacity hover:opacity-100 ${
+                                reorderDisabled
+                                  ? "cursor-default opacity-30"
+                                  : "cursor-grab active:cursor-grabbing"
+                              }`}
+                            >
+                              <IconGripVertical className="h-3.5 w-3.5" />
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                style={{
+                                  backgroundColor: "var(--m3-surface-card)",
+                                  color: "var(--m3-text-subtle)",
+                                }}
+                                className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[9.5px] font-bold"
+                              >
+                                {slotIdx + 1}
+                              </span>
+                              <span className="truncate text-[14px] font-semibold">
+                                {slot.label}
+                              </span>
+                            </div>
+                            <div
+                              style={{ color: "var(--m3-text-subtle)" }}
+                              className="mt-0.5 font-mono text-[10.5px]"
+                            >
+                              {slot.id} ·{" "}
+                              {slot.kind === "drag_2d"
+                                ? "2D 拖拽"
+                                : slot.kind === "drag_1d"
+                                  ? "1D 水平"
+                                  : "1D 变频连发"}
+                            </div>
                           </div>
                         </div>
-                        <span
-                          style={
-                            isRepeatSlot
-                              ? {
-                                  backgroundColor: "var(--m3-primary-container)",
-                                  color: "var(--m3-on-primary-container)",
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {page.slots.length > 1 && (
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={reorderDisabled || slotIdx === 0}
+                                title="向前移动一位"
+                                onClick={() =>
+                                  onReorderSlot(page.id, slotIdx, slotIdx - 1)
                                 }
-                              : calibrated
-                                ? {
-                                    backgroundColor: "var(--m3-ok-bg)",
-                                    color: "var(--m3-ok-text)",
-                                  }
-                                : {
-                                    backgroundColor: "var(--m3-surface-card)",
-                                    color: "var(--m3-text-muted)",
-                                  }
-                          }
-                          className="shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
-                        >
-                          {isRepeatSlot ? "免标定" : calibrated ? "已标定" : "待标定"}
-                        </span>
+                                style={{
+                                  backgroundColor: "var(--m3-surface-card)",
+                                  color: "var(--m3-text-muted)",
+                                }}
+                                className="flex h-5 w-5 items-center justify-center rounded-full transition-opacity hover:opacity-100 disabled:opacity-30"
+                              >
+                                <IconChevronLeft className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  reorderDisabled ||
+                                  slotIdx === page.slots.length - 1
+                                }
+                                title="向后移动一位"
+                                onClick={() =>
+                                  onReorderSlot(page.id, slotIdx, slotIdx + 1)
+                                }
+                                style={{
+                                  backgroundColor: "var(--m3-surface-card)",
+                                  color: "var(--m3-text-muted)",
+                                }}
+                                className="flex h-5 w-5 items-center justify-center rounded-full transition-opacity hover:opacity-100 disabled:opacity-30"
+                              >
+                                <IconChevronRight className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
+
+                          {isRepeatSlot ? (
+                            <span
+                              style={{
+                                backgroundColor: "var(--m3-primary-container)",
+                                color: "var(--m3-on-primary-container)",
+                              }}
+                              className="shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
+                            >
+                              免标定
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={saving || isSlotPicking}
+                              title={
+                                calibrated
+                                  ? `点击单独重标「${slot.label}」主锚点`
+                                  : `点击标定「${slot.label}」主锚点`
+                              }
+                              onClick={() => onStartPick(slot, "pos")}
+                              style={
+                                isSlotPicking
+                                  ? {
+                                      backgroundColor: "var(--m3-primary)",
+                                      color: "var(--m3-on-primary)",
+                                    }
+                                  : calibrated
+                                    ? {
+                                        backgroundColor: "var(--m3-ok-bg)",
+                                        color: "var(--m3-ok-text)",
+                                      }
+                                    : {
+                                        backgroundColor: "var(--m3-surface-card)",
+                                        color: "var(--m3-text-muted)",
+                                      }
+                              }
+                              className="group/badge relative inline-flex h-[22px] min-w-[64px] shrink-0 items-center justify-center overflow-hidden rounded-full px-2.5 text-[10.5px] font-semibold transition-all disabled:opacity-75"
+                            >
+                              {isSlotPicking ? (
+                                <span>拾取中...</span>
+                              ) : (
+                                <>
+                                  <span className="transition-opacity duration-150 group-hover/badge:opacity-0 group-focus-visible/badge:opacity-0">
+                                    {calibrated ? "已标定" : "待标定"}
+                                  </span>
+                                  <span
+                                    style={{
+                                      backgroundColor: "var(--m3-primary)",
+                                      color: "var(--m3-on-primary)",
+                                    }}
+                                    className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/badge:opacity-100 group-focus-visible/badge:opacity-100"
+                                  >
+                                    {calibrated ? "修改标定" : "立即标定"}
+                                  </span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* 4 interactive coordinate pick tiles OR repeat summary */}
