@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { RuntimeState } from "../ipc";
 import { SPRING_EXPRESSIVE, SPRING_SNAPPY } from "../styles";
@@ -48,6 +48,12 @@ export function OnboardingModal({
   onDismiss,
 }: OnboardingModalProps) {
   const [step, setStep] = useState(0);
+
+  useEffect(() => {
+    if (open) {
+      setStep(0);
+    }
+  }, [open]);
 
   return (
     <AnimatePresence>

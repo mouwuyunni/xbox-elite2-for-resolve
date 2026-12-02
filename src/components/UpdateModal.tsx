@@ -130,12 +130,16 @@ export function UpdateModal({
 
               <button
                 type="button"
-                onClick={onClose}
+                disabled={installing}
+                title={installing ? "正在安装更新，请勿关闭" : "关闭"}
+                onClick={() => {
+                  if (!installing) onClose();
+                }}
                 style={{
                   backgroundColor: "var(--m3-surface-recessed)",
                   color: "var(--m3-text-muted)",
                 }}
-                className="m3-morph-pill flex h-8 w-8 items-center justify-center hover:opacity-85"
+                className="m3-morph-pill flex h-8 w-8 items-center justify-center hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <IconClose className="h-4 w-4" />
               </button>

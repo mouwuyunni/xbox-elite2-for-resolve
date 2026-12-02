@@ -473,7 +473,12 @@ export function CalibrationView({
                             style={{ color: "var(--m3-text-subtle)" }}
                             className="mt-0.5 font-mono text-[10.5px]"
                           >
-                            {slot.id} · {slot.kind === "drag_2d" ? "2D 拖拽" : "1D 水平"}
+                            {slot.id} ·{" "}
+                            {slot.kind === "drag_2d"
+                              ? "2D 拖拽"
+                              : slot.kind === "drag_1d"
+                                ? "1D 水平"
+                                : "1D 变频连发（无需标定）"}
                           </div>
                         </div>
                         <span

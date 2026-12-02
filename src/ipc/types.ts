@@ -7,7 +7,15 @@ export interface RelativePoint {
   relY: number;
 }
 
-export type AnchorKind = "drag_2d" | "drag_1d";
+export type AnchorKind = "drag_2d" | "drag_1d" | "key_repeat_1d";
+
+export interface KeyRepeatConfig {
+  negativeKeys: string[];
+  positiveKeys: string[];
+  minRateHz: number;
+  maxRateHz: number;
+  axis?: "x" | "y";
+}
 
 export interface AnchorSlot {
   id: string;
@@ -20,6 +28,7 @@ export interface AnchorSlot {
   resetPos?: RelativePoint;
   panelSwitchPos?: RelativePoint;
   sensitivityScale?: number;
+  repeatConfig?: KeyRepeatConfig;
 }
 
 export type StickBinding = "left" | "right";
@@ -83,6 +92,11 @@ export type TriggerConfig =
     }
   | HoldLayerConfig;
 
+export interface CurveControlPoint {
+  x: number;
+  y: number;
+}
+
 export interface StickCurveConfig {
   deadzone: number;
   exponent: number;
@@ -90,6 +104,7 @@ export interface StickCurveConfig {
   releaseDebounceMs: number;
   snapbackWindowMs: number;
   handshakeDelayMs: number;
+  controlPoints?: CurveControlPoint[];
 }
 
 export type HudPosition = "bottom" | "top" | "hidden";

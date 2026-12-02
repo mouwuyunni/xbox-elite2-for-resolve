@@ -41,6 +41,7 @@ jobs:
         run: cargo test --locked
 
       - name: Extract release notes from src/config/release.ts
+        id: notes
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -69,7 +70,8 @@ jobs:
               "- **推荐**：下载 `*-setup.exe`（NSIS 标准安装包），安装后支持软件内「检查更新 → 一键下载并自动覆盖安装」。",
               "- 若首次运行遇到 Windows Defender SmartScreen 提示，可点击「更多信息 → 仍要运行」；所有安装包均由本仓库 GitHub Actions 公开源码自动构建，可在下方对照 `SHA256SUMS.txt` 校验完整性。",
             ].join("\n"));
-            fs.writeFileSync("release-body.md", sections.join("\n\n") + "\n", "utf8");
+            const body = sections.join("\n\n");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `body<<EOF_RELEASE_NOTES\n${body}\nEOF_RELEASE_NOTES\n`, "utf8");
           '
 
       - name: Build NSIS installer and publish GitHub Release
@@ -81,7 +83,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "XD Resolve ${{ github.ref_name }}"
-          releaseBodyPath: release-body.md
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

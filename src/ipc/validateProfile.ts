@@ -1,7 +1,9 @@
 import type {
   AppProfile,
+  CurveControlPoint,
   HoldLayerConfig,
   InternalCommand,
+  KeyRepeatConfig,
   MacroStep,
   RelativePoint,
   StickCurveConfig,
@@ -10,6 +12,31 @@ import type {
 
 const MAX_MACRO_STEPS = 32;
 const MAX_WAIT_MS = 5000;
+const MAX_CURVE_CONTROL_POINTS = 4;
+
+/**
+ * Exact scan-code key names supported by `src-tauri/src/output/win32.rs::virtual_key`.
+ */
+const NAMED_SCANCODE_KEYS = new Set([
+  "CTRL", "CONTROL", "LCTRL", "RCTRL",
+  "ALT", "LALT", "RALT", "ALTGR",
+  "SHIFT", "LSHIFT", "RSHIFT",
+  "WIN", "SUPER", "LWIN", "RWIN",
+  "SPACE", "ENTER", "RETURN", "ESC", "ESCAPE", "TAB", "BACKSPACE",
+  "DELETE", "DEL", "INSERT", "INS", "HOME", "END",
+  "UP", "ARROWUP", "DOWN", "ARROWDOWN", "LEFT", "ARROWLEFT", "RIGHT", "ARROWRIGHT",
+  "PAGEUP", "PGUP", "PAGEDOWN", "PGDN",
+  "-", "MINUS", "=", "EQUAL", ",", ".", "/", ";", "'", "[", "]", "\\", "`",
+]);
+
+export function isSupportedScanCodeKey(name: string): boolean {
+  const upper = name.trim().toUpperCase();
+  if (!upper) return false;
+  if (NAMED_SCANCODE_KEYS.has(upper)) return true;
+  if (upper.length === 1 && /^[A-Z0-9]$/.test(upper)) return true;
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(upper)) return true;
+  return false;
+}
 
 export const VALID_XINPUT_KEYS = new Set([
   "LB",
@@ -67,6 +94,67 @@ function validateRelativePoint(value: unknown, path: string): string | null {
   return null;
 }
 
+function validateControlPoints(
+  points: unknown,
+  path: string
+): string | null {
+  if (!Array.isArray(points)) return `${path} 必须为数组`;
+  if (points.length > MAX_CURVE_CONTROL_POINTS) {
+    return `${path} 控制点数量不能超过 ${MAX_CURVE_CONTROL_POINTS} 个`;
+  }
+  let prevX = 0;
+  let prevY = 0;
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i] as Partial<CurveControlPoint>;
+    const ptPath = `${path}[${i}]`;
+    if (!isRecord(pt)) return `${ptPath} 必须为控制点对象`;
+    if (!isFiniteNumber(pt.x) || pt.x < 0.02 || pt.x > 0.98) {
+      return `${ptPath}.x 必须在 0.02 ~ 0.98 之间`;
+    }
+    if (i > 0 && pt.x - prevX < 0.02 - 1e-9) {
+      return `${ptPath}.x 必须严格递增且与前一点间距不小于 0.02`;
+    }
+    if (!isFiniteNumber(pt.y) || pt.y < 0 || pt.y > 1) {
+      return `${ptPath}.y 必须在 0.0 ~ 1.0 之间`;
+    }
+    if (i > 0 && pt.y < prevY - 1e-9) {
+      return `${ptPath}.y 必须单调非降`;
+    }
+    prevX = pt.x;
+    prevY = pt.y;
+  }
+  return null;
+}
+
+function validateRepeatConfig(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `${path} 必须为变频连发配置对象`;
+  const rc = value as Partial<KeyRepeatConfig>;
+  for (const field of ["negativeKeys", "positiveKeys"] as const) {
+    const keys = rc[field];
+    if (
+      !Array.isArray(keys) ||
+      keys.length === 0 ||
+      !keys.every((k) => typeof k === "string" && isSupportedScanCodeKey(k))
+    ) {
+      return `${path}.${field} 必须为非空且受支持的扫描码键名数组`;
+    }
+  }
+  if (!isFiniteNumber(rc.minRateHz) || rc.minRateHz < 0.5 || rc.minRateHz > 30) {
+    return `${path}.minRateHz 必须在 0.5 ~ 30.0 Hz 之间`;
+  }
+  if (
+    !isFiniteNumber(rc.maxRateHz) ||
+    rc.maxRateHz < rc.minRateHz ||
+    rc.maxRateHz > 60
+  ) {
+    return `${path}.maxRateHz 必须在 minRateHz ~ 60.0 Hz 之间`;
+  }
+  if (rc.axis !== undefined && rc.axis !== "x" && rc.axis !== "y") {
+    return `${path}.axis 必须为 "x" 或 "y"`;
+  }
+  return null;
+}
+
 function validateCurve(value: unknown, path: string): string | null {
   if (!isRecord(value)) return `${path} 缺失或格式无效`;
   const curve = value as Partial<StickCurveConfig>;
@@ -88,6 +176,10 @@ function validateCurve(value: unknown, path: string): string | null {
   if (!isFiniteNumber(curve.handshakeDelayMs) || curve.handshakeDelayMs < 0) {
     return `${path}.handshakeDelayMs 不能为负数`;
   }
+  if (curve.controlPoints !== undefined) {
+    const err = validateControlPoints(curve.controlPoints, `${path}.controlPoints`);
+    if (err) return err;
+  }
   return null;
 }
 
@@ -108,9 +200,9 @@ function validateMacroSteps(steps: unknown, path: string): string | null {
         if (
           !Array.isArray(keys) ||
           keys.length === 0 ||
-          !keys.every((k) => typeof k === "string" && k.trim().length > 0)
+          !keys.every((k) => typeof k === "string" && isSupportedScanCodeKey(k))
         ) {
-          return `${stepPath}.keys 必须为非空按键名数组`;
+          return `${stepPath}.keys 必须为非空且受支持的扫描码键名数组`;
         }
         break;
       }
@@ -301,8 +393,25 @@ export function validateAppProfile(input: unknown): string | null {
       }
       if (slotIds.has(slot.id)) return `${slotPath}.id "${slot.id}" 重复`;
       slotIds.add(slot.id);
-      if (slot.kind !== "drag_2d" && slot.kind !== "drag_1d") {
-        return `${slotPath}.kind 必须为 "drag_2d" 或 "drag_1d"`;
+      if (
+        slot.kind !== "drag_2d" &&
+        slot.kind !== "drag_1d" &&
+        slot.kind !== "key_repeat_1d"
+      ) {
+        return `${slotPath}.kind 必须为 "drag_2d"、"drag_1d" 或 "key_repeat_1d"`;
+      }
+      if (slot.kind === "key_repeat_1d") {
+        const repeatErr = validateRepeatConfig(
+          slot.repeatConfig,
+          `${slotPath}.repeatConfig`
+        );
+        if (repeatErr) return repeatErr;
+      } else if (slot.repeatConfig !== undefined) {
+        const repeatErr = validateRepeatConfig(
+          slot.repeatConfig,
+          `${slotPath}.repeatConfig`
+        );
+        if (repeatErr) return repeatErr;
       }
       if (slot.button !== "left" && slot.button !== "middle") {
         return `${slotPath}.button 必须为 "left" 或 "middle"`;

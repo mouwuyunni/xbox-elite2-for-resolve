@@ -1,171 +1,126 @@
-import { useMemo, useState } from "react";
-import { motion } from "framer-motion";
-import type {
-  AppProfile,
-  HoldLayerConfig,
-  InternalCommand,
-  MacroStep,
-  TriggerConfig,
+import { useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  cloneProfile,
+  validateAppProfile,
+  type AppProfile,
+  type TriggerConfig,
 } from "../../../ipc";
-import { BENTO_CARD_VARIANTS } from "../../../styles";
-import { IconSearch } from "../../../components/Icons";
+import {
+  BENTO_CARD_VARIANTS,
+  SPRING_EXPRESSIVE,
+  SPRING_SNAPPY,
+} from "../../../styles";
+import {
+  IconCheck,
+  IconRotateCcw,
+  IconSearch,
+} from "../../../components/Icons";
+import {
+  collectHoldLayers,
+  createDefaultTrigger,
+  deleteLayerBinding,
+  PADDLE_HINTS,
+  setLayerBinding,
+  summarizeSteps,
+  summarizeTrigger,
+  XINPUT_BUTTON_CATALOG,
+  type LayerScope,
+} from "./bindings/bindingUtils";
+import { BindingEditModal } from "./bindings/BindingEditModal";
+import { SlotManagerSection } from "./bindings/SlotManagerSection";
 
 interface BindingsViewProps {
   profile: AppProfile | null;
+  saving: boolean;
+  onSaveProfile: (next: AppProfile, successTitle?: string) => Promise<boolean>;
 }
 
-type LayerTab = "base" | "ls_precision" | "fullscreen_inspect" | "cursor";
+type EditorSection = "bindings" | "slots";
+type LayerTab = "base" | "cursor" | `layer:${string}`;
 
-const LAYER_TABS: Array<{ id: LayerTab; label: string }> = [
-  { id: "base", label: "默认层" },
-  { id: "ls_precision", label: "LS 精调层" },
-  { id: "fullscreen_inspect", label: "全屏检视层" },
-  { id: "cursor", label: "虚拟光标覆写" },
-];
-
-const PADDLE_HINTS: Record<string, string> = {
-  LB: "上排左背键",
-  RB: "上排右背键",
-  LS: "下排左背键",
-  RS: "下排右背键",
-};
-
-const INTERNAL_LABELS: Record<InternalCommand, string> = {
-  toggle_cursor_mode: "切换虚拟光标 / 调色锚点",
-  prev_left_slot: "上一左摇杆槽位",
-  next_left_slot: "下一左摇杆槽位",
-  prev_right_slot: "上一右摇杆槽位",
-  next_right_slot: "下一右摇杆槽位",
-  prev_slot_page: "上一槽位页",
-  next_slot_page: "下一槽位页",
-  reset_active_slot: "重置当前激活槽位",
-  toggle_suspend: "全局挂起 / 恢复",
-  open_main_window: "呼出主配置台",
-  mouse_left_hold: "鼠标左键按住",
-  mouse_middle_click: "鼠标中键点击",
-  prev_layout: "切换上一界面布局",
-  next_layout: "切换下一界面布局",
-};
-
-function summarizeSteps(steps: MacroStep[]): string {
-  if (steps.length === 0) return "锁定 / 无动作";
-  const parts = steps
-    .filter((step) => step.type !== "wait")
-    .map((step) => {
-      switch (step.type) {
-        case "keyChord":
-          return step.keys.join("+");
-        case "internal":
-          return INTERNAL_LABELS[step.command] ?? step.command;
-        case "clickPoint":
-          return `点击 (${Math.round(step.pos.relX * 100)}%, ${Math.round(step.pos.relY * 100)}%)`;
-        case "scroll":
-          return step.delta > 0 ? `滚轮上 +${step.delta}` : `滚轮下 ${step.delta}`;
-        default:
-          return "";
-      }
-    });
-  if (parts.length > 2 && parts.every((p) => p === parts[0])) {
-    return `${parts[0]} × ${parts.length}`;
-  }
-  return parts.join(" → ");
+interface ModalState {
+  mode: "create" | "edit";
+  scope: LayerScope;
+  scopeLabel: string;
+  allowHoldLayer: boolean;
+  buttonKey: string;
+  trigger: TriggerConfig;
 }
 
-function summarizeTrigger(trigger: TriggerConfig): {
-  badge: string;
-  summary: string;
-} {
-  switch (trigger.type) {
-    case "instant":
-      return {
-        badge: "瞬时触发",
-        summary: summarizeSteps(trigger.action),
-      };
-    case "tap_hold": {
-      const tap =
-        trigger.onTap.length > 0 ? `短按 ${summarizeSteps(trigger.onTap)}` : "";
-      const hold = trigger.onHoldLayer
-        ? `长按进入「${trigger.onHoldLayer.layerLabel}」`
-        : trigger.onHold.length > 0
-          ? `长按 ${summarizeSteps(trigger.onHold)}`
-          : "";
-      return {
-        badge: `短/长按 ${trigger.holdMs}ms`,
-        summary: [tap, hold].filter(Boolean).join(" · ") || "无动作",
-      };
-    }
-    case "momentary_toggle":
-      return {
-        badge: "按住闪切",
-        summary: `按住 ${summarizeSteps(trigger.onPress)}，松手还原`,
-      };
-    case "hold_layer":
-      return {
-        badge: "按住修饰层",
-        summary: `${trigger.layerLabel}${
-          trigger.sensitivityScale
-            ? ` · 灵敏度 ${Math.round(trigger.sensitivityScale * 100)}%`
-            : ""
-        }`,
-      };
-  }
-}
-
-function findHoldLayer(
-  profile: AppProfile | null,
-  layerId: string
-): HoldLayerConfig | null {
-  if (!profile) return null;
-  for (const trigger of Object.values(profile.bindings)) {
-    if (trigger.type === "hold_layer" && trigger.layerId === layerId) {
-      return trigger;
-    }
-    if (
-      trigger.type === "tap_hold" &&
-      trigger.onHoldLayer?.layerId === layerId
-    ) {
-      return trigger.onHoldLayer;
-    }
-  }
-  return null;
-}
-
-export function BindingsView({ profile }: BindingsViewProps) {
+export function BindingsView({
+  profile,
+  saving,
+  onSaveProfile,
+}: BindingsViewProps) {
+  const [section, setSection] = useState<EditorSection>("bindings");
   const [activeLayer, setActiveLayer] = useState<LayerTab>("base");
   const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState<AppProfile | null>(null);
+  const [modal, setModal] = useState<ModalState | null>(null);
 
-  const activeLayerMeta =
-    activeLayer === "ls_precision" || activeLayer === "fullscreen_inspect"
-      ? findHoldLayer(profile, activeLayer)
-      : null;
+  useEffect(() => {
+    setDraft(profile ? cloneProfile(profile) : null);
+  }, [profile]);
 
-  const rawEntries: Array<{ keyName: string; trigger: TriggerConfig; cursorOnly?: boolean }> =
-    useMemo(() => {
-      if (!profile) return [];
-      if (activeLayer === "base") {
-        return Object.entries(profile.bindings).map(([keyName, trigger]) => ({
+  const holdLayers = useMemo(() => collectHoldLayers(draft), [draft]);
+
+  // If the selected hold_layer tab was deleted, fall back to base layer
+  useEffect(() => {
+    if (!activeLayer.startsWith("layer:")) return;
+    const id = activeLayer.slice("layer:".length);
+    if (!holdLayers.some((item) => item.layer.layerId === id)) {
+      setActiveLayer("base");
+    }
+  }, [activeLayer, holdLayers]);
+
+  const isDirty = useMemo(() => {
+    if (!profile || !draft) return false;
+    return JSON.stringify(profile) !== JSON.stringify(draft);
+  }, [profile, draft]);
+
+  const validationError = useMemo(() => {
+    if (!draft || !isDirty) return null;
+    return validateAppProfile(draft);
+  }, [draft, isDirty]);
+
+  const activeHoldLayer = useMemo(() => {
+    if (!activeLayer.startsWith("layer:")) return null;
+    const id = activeLayer.slice("layer:".length);
+    return holdLayers.find((item) => item.layer.layerId === id) ?? null;
+  }, [activeLayer, holdLayers]);
+
+  const rawEntries: Array<{
+    keyName: string;
+    trigger: TriggerConfig;
+    cursorOnly: boolean;
+  }> = useMemo(() => {
+    if (!draft) return [];
+    if (activeLayer === "base") {
+      return Object.entries(draft.bindings).map(([keyName, trigger]) => ({
+        keyName,
+        trigger,
+        cursorOnly: false,
+      }));
+    }
+    if (activeLayer === "cursor") {
+      return Object.entries(draft.cursorOverrides ?? {}).map(
+        ([keyName, trigger]) => ({
           keyName,
           trigger,
-        }));
-      }
-      if (activeLayer === "cursor") {
-        return Object.entries(profile.cursorOverrides ?? {}).map(
-          ([keyName, trigger]) => ({
-            keyName,
-            trigger,
-            cursorOnly: true,
-          })
-        );
-      }
-      if (!activeLayerMeta) return [];
-      const baseList = Object.entries(activeLayerMeta.overrides).map(
-        ([keyName, trigger]) => ({ keyName, trigger })
+          cursorOnly: true,
+        })
       );
-      const cursorList = Object.entries(activeLayerMeta.cursorOverrides ?? {}).map(
-        ([keyName, trigger]) => ({ keyName, trigger, cursorOnly: true })
-      );
-      return [...baseList, ...cursorList];
-    }, [profile, activeLayer, activeLayerMeta]);
+    }
+    if (!activeHoldLayer) return [];
+    const baseList = Object.entries(activeHoldLayer.layer.overrides).map(
+      ([keyName, trigger]) => ({ keyName, trigger, cursorOnly: false })
+    );
+    const cursorList = Object.entries(
+      activeHoldLayer.layer.cursorOverrides ?? {}
+    ).map(([keyName, trigger]) => ({ keyName, trigger, cursorOnly: true }));
+    return [...baseList, ...cursorList];
+  }, [draft, activeLayer, activeHoldLayer]);
 
   const filteredEntries = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
@@ -182,8 +137,147 @@ export function BindingsView({ profile }: BindingsViewProps) {
     });
   }, [rawEntries, query]);
 
+  const openCreateModal = (cursorOnly = false) => {
+    if (!draft) return;
+    let scope: LayerScope;
+    let scopeLabel: string;
+    let existingKeys: Set<string>;
+
+    if (activeLayer === "base") {
+      scope = { kind: "base" };
+      scopeLabel = "默认层";
+      existingKeys = new Set(Object.keys(draft.bindings));
+    } else if (activeLayer === "cursor") {
+      scope = { kind: "cursor" };
+      scopeLabel = "虚拟光标覆写";
+      existingKeys = new Set(Object.keys(draft.cursorOverrides ?? {}));
+    } else if (activeHoldLayer) {
+      scope = {
+        kind: "hold_layer",
+        layerId: activeHoldLayer.layer.layerId,
+        cursorOnly,
+      };
+      scopeLabel = cursorOnly
+        ? `${activeHoldLayer.layer.layerLabel} · 光标模式`
+        : activeHoldLayer.layer.layerLabel;
+      existingKeys = new Set(
+        Object.keys(
+          cursorOnly
+            ? activeHoldLayer.layer.cursorOverrides ?? {}
+            : activeHoldLayer.layer.overrides
+        )
+      );
+    } else {
+      return;
+    }
+
+    const available = XINPUT_BUTTON_CATALOG.map((b) => b.id).filter(
+      (id) => !existingKeys.has(id)
+    );
+    if (available.length === 0) return;
+
+    setModal({
+      mode: "create",
+      scope,
+      scopeLabel,
+      allowHoldLayer: activeLayer === "base",
+      buttonKey: available[0],
+      trigger: createDefaultTrigger("instant"),
+    });
+  };
+
+  const openEditModal = (entry: {
+    keyName: string;
+    trigger: TriggerConfig;
+    cursorOnly: boolean;
+  }) => {
+    if (!draft) return;
+    let scope: LayerScope;
+    let scopeLabel: string;
+    if (activeLayer === "base") {
+      scope = { kind: "base" };
+      scopeLabel = "默认层";
+    } else if (activeLayer === "cursor") {
+      scope = { kind: "cursor" };
+      scopeLabel = "虚拟光标覆写";
+    } else if (activeHoldLayer) {
+      scope = {
+        kind: "hold_layer",
+        layerId: activeHoldLayer.layer.layerId,
+        cursorOnly: entry.cursorOnly,
+      };
+      scopeLabel = entry.cursorOnly
+        ? `${activeHoldLayer.layer.layerLabel} · 光标模式`
+        : activeHoldLayer.layer.layerLabel;
+    } else {
+      return;
+    }
+
+    setModal({
+      mode: "edit",
+      scope,
+      scopeLabel,
+      allowHoldLayer: activeLayer === "base",
+      buttonKey: entry.keyName,
+      trigger: entry.trigger,
+    });
+  };
+
+  const modalAvailableButtons = useMemo(() => {
+    if (!draft || !modal) return [];
+    if (modal.mode === "edit") return [modal.buttonKey];
+    const scope = modal.scope;
+    let used: Set<string>;
+    if (scope.kind === "base") {
+      used = new Set(Object.keys(draft.bindings));
+    } else if (scope.kind === "cursor") {
+      used = new Set(Object.keys(draft.cursorOverrides ?? {}));
+    } else {
+      const layer = holdLayers.find(
+        (h) => h.layer.layerId === scope.layerId
+      )?.layer;
+      used = new Set(
+        Object.keys(
+          scope.cursorOnly
+            ? layer?.cursorOverrides ?? {}
+            : layer?.overrides ?? {}
+        )
+      );
+    }
+    return XINPUT_BUTTON_CATALOG.map((b) => b.id).filter((id) => !used.has(id));
+  }, [draft, modal, holdLayers]);
+
+  const canAddInCurrentLayer = useMemo(() => {
+    if (!draft) return false;
+    if (activeLayer === "base") {
+      return Object.keys(draft.bindings).length < XINPUT_BUTTON_CATALOG.length;
+    }
+    if (activeLayer === "cursor") {
+      return (
+        Object.keys(draft.cursorOverrides ?? {}).length <
+        XINPUT_BUTTON_CATALOG.length
+      );
+    }
+    if (!activeHoldLayer) return false;
+    return (
+      Object.keys(activeHoldLayer.layer.overrides).length <
+      XINPUT_BUTTON_CATALOG.length
+    );
+  }, [draft, activeLayer, activeHoldLayer]);
+
+  const handleSave = async () => {
+    if (!draft || validationError) return;
+    await onSaveProfile(draft, "键位映射与槽位配置已保存并热更新");
+  };
+
+  const handleRevert = () => {
+    if (!profile) return;
+    setDraft(cloneProfile(profile));
+  };
+
   return (
     <div className="flex flex-col gap-4">
+      {/* Top Header & Section Switcher */}
       <motion.section
         custom={0}
         variants={BENTO_CARD_VARIANTS}
@@ -195,7 +289,7 @@ export function BindingsView({ profile }: BindingsViewProps) {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-[17px] font-bold tracking-tight">
-                精英二代背键与分层映射总览
+                键位映射、多步宏与槽位编辑器
               </h2>
               <span
                 style={{
@@ -211,203 +305,437 @@ export function BindingsView({ profile }: BindingsViewProps) {
               style={{ color: "var(--m3-text-subtle)" }}
               className="mt-1 text-[12px]"
             >
-              硬件扫描码分步发送，规避中文输入法拦截；支持瞬时宏、短/长按与按住修饰层
+              点击任意按键卡片即可可视化改键、录制组合键或编排多步宏；也可自定义槽位页与调色工具
             </p>
           </div>
 
-          {/* Search box */}
-          <div
-            style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-            className="flex items-center gap-2 rounded-full px-3.5 py-2"
-          >
-            <IconSearch
-              style={{ color: "var(--m3-text-subtle)" }}
-              className="h-3.5 w-3.5"
-            />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索键位或快捷键..."
-              style={{ color: "var(--m3-text)" }}
-              className="w-[160px] bg-transparent text-[12px] outline-none placeholder:opacity-60"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1">
-            {LAYER_TABS.map((tab) => {
-              const active = tab.id === activeLayer;
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: "bindings", label: "按键与宏映射" },
+                { id: "slots", label: "槽位页与工具管理" },
+              ] as const
+            ).map((tab) => {
+              const active = section === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   data-active={active ? "true" : "false"}
-                  onClick={() => setActiveLayer(tab.id)}
+                  onClick={() => setSection(tab.id)}
                   style={{
                     backgroundColor: active
                       ? "var(--m3-primary)"
                       : "var(--m3-surface-recessed)",
-                    color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
+                    color: active
+                      ? "var(--m3-on-primary)"
+                      : "var(--m3-text-muted)",
                   }}
-                  className="m3-seg-btn px-3.5 py-1.5 text-[11.5px] font-semibold"
+                  className="m3-seg-btn px-4 py-1.5 text-[12px] font-semibold"
                 >
                   {tab.label}
                 </button>
               );
             })}
           </div>
-
-          <span
-            style={{ color: "var(--m3-text-subtle)" }}
-            className="text-[11.5px] font-medium"
-          >
-            共 {filteredEntries.length} 项绑定
-          </span>
         </div>
+
+        {/* Unsaved changes bar */}
+        <AnimatePresence>
+          {isDirty && (
+            <motion.div
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={SPRING_EXPRESSIVE}
+              style={{
+                backgroundColor: validationError
+                  ? "var(--m3-danger-banner-bg)"
+                  : "var(--m3-primary-container)",
+                color: validationError
+                  ? "var(--m3-danger-text)"
+                  : "var(--m3-on-primary-container)",
+              }}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] px-4 py-3"
+            >
+              <div className="text-[12px] font-semibold">
+                {validationError
+                  ? `配置校验未通过：${validationError}`
+                  : "检测到未保存的键位或槽位改动，点击右侧按钮立即热更新引擎"}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleRevert}
+                  style={{
+                    backgroundColor: "var(--m3-surface-card)",
+                    color: "var(--m3-text)",
+                  }}
+                  className="m3-morph-pill inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[11.5px] font-semibold disabled:opacity-55"
+                >
+                  <IconRotateCcw className="h-3.5 w-3.5" />
+                  <span>放弃修改</span>
+                </button>
+                <motion.button
+                  type="button"
+                  disabled={saving || Boolean(validationError)}
+                  whileTap={{ scale: 0.96 }}
+                  transition={SPRING_SNAPPY}
+                  onClick={() => void handleSave()}
+                  style={{
+                    backgroundColor: "var(--m3-primary)",
+                    color: "var(--m3-on-primary)",
+                  }}
+                  className="m3-morph-pill inline-flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-semibold disabled:opacity-45"
+                >
+                  <IconCheck className="h-3.5 w-3.5" />
+                  <span>{saving ? "保存中..." : "保存并热更新"}</span>
+                </motion.button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Bindings layer toolbar */}
+        {section === "bindings" && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-active={activeLayer === "base" ? "true" : "false"}
+                onClick={() => setActiveLayer("base")}
+                style={{
+                  backgroundColor:
+                    activeLayer === "base"
+                      ? "var(--m3-primary)"
+                      : "var(--m3-surface-recessed)",
+                  color:
+                    activeLayer === "base"
+                      ? "var(--m3-on-primary)"
+                      : "var(--m3-text-muted)",
+                }}
+                className="m3-seg-btn px-3.5 py-1.5 text-[11.5px] font-semibold"
+              >
+                默认层
+              </button>
+
+              {holdLayers.map(({ layer, hostKey }) => {
+                const tabId: LayerTab = `layer:${layer.layerId}`;
+                const active = activeLayer === tabId;
+                return (
+                  <button
+                    key={tabId}
+                    type="button"
+                    data-active={active ? "true" : "false"}
+                    onClick={() => setActiveLayer(tabId)}
+                    style={{
+                      backgroundColor: active
+                        ? "var(--m3-primary)"
+                        : "var(--m3-surface-recessed)",
+                      color: active
+                        ? "var(--m3-on-primary)"
+                        : "var(--m3-text-muted)",
+                    }}
+                    className="m3-seg-btn px-3.5 py-1.5 text-[11.5px] font-semibold"
+                  >
+                    {layer.layerLabel} ({hostKey})
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                data-active={activeLayer === "cursor" ? "true" : "false"}
+                onClick={() => setActiveLayer("cursor")}
+                style={{
+                  backgroundColor:
+                    activeLayer === "cursor"
+                      ? "var(--m3-primary)"
+                      : "var(--m3-surface-recessed)",
+                  color:
+                    activeLayer === "cursor"
+                      ? "var(--m3-on-primary)"
+                      : "var(--m3-text-muted)",
+                }}
+                className="m3-seg-btn px-3.5 py-1.5 text-[11.5px] font-semibold"
+              >
+                虚拟光标覆写
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                style={{ backgroundColor: "var(--m3-surface-recessed)" }}
+                className="flex items-center gap-2 rounded-full px-3.5 py-1.5"
+              >
+                <IconSearch
+                  style={{ color: "var(--m3-text-subtle)" }}
+                  className="h-3.5 w-3.5"
+                />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="搜索键位或快捷键..."
+                  style={{ color: "var(--m3-text)" }}
+                  className="w-[140px] bg-transparent text-[12px] outline-none placeholder:opacity-60"
+                />
+              </div>
+
+              <motion.button
+                type="button"
+                disabled={!canAddInCurrentLayer}
+                whileTap={{ scale: 0.96 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => openCreateModal(false)}
+                style={{
+                  backgroundColor: "var(--m3-primary-container)",
+                  color: "var(--m3-on-primary-container)",
+                }}
+                className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
+              >
+                + 新增按键绑定
+              </motion.button>
+
+              {activeHoldLayer && (
+                <button
+                  type="button"
+                  onClick={() => openCreateModal(true)}
+                  style={{
+                    backgroundColor: "var(--m3-cyan-bg)",
+                    color: "var(--m3-cyan-text)",
+                  }}
+                  className="m3-morph-pill px-3 py-1.5 text-[11.5px] font-semibold"
+                >
+                  + 光标覆写
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </motion.section>
 
-      {activeLayerMeta && (
-        <motion.div
-          custom={1}
-          variants={BENTO_CARD_VARIANTS}
-          initial="initial"
-          animate="animate"
-          style={{
-            backgroundColor: "var(--m3-surface-card)",
-            boxShadow: "var(--m3-card-shadow)",
-            color: "var(--m3-text-muted)",
-          }}
-          className="flex flex-wrap items-center gap-3 rounded-[22px] px-5 py-3 text-[12px]"
-        >
-          <span
-            style={{
-              backgroundColor: "var(--m3-primary-container)",
-              color: "var(--m3-on-primary-container)",
-            }}
-            className="rounded-full px-2.5 py-0.5 font-semibold"
-          >
-            {activeLayerMeta.layerLabel}
-          </span>
-          {activeLayerMeta.sensitivityScale !== undefined && (
-            <span>
-              摇杆灵敏度系数：
-              <strong
-                style={{ color: "var(--m3-text)" }}
-                className="font-mono"
-              >
-                {Math.round(activeLayerMeta.sensitivityScale * 100)}%
-              </strong>
-            </span>
+      {/* Section 1: Bindings & Macros */}
+      {section === "bindings" && (
+        <>
+          {activeHoldLayer && (
+            <motion.div
+              custom={1}
+              variants={BENTO_CARD_VARIANTS}
+              initial="initial"
+              animate="animate"
+              style={{
+                backgroundColor: "var(--m3-surface-card)",
+                boxShadow: "var(--m3-card-shadow)",
+                color: "var(--m3-text-muted)",
+              }}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-5 py-3 text-[12px]"
+            >
+              <div className="flex flex-wrap items-center gap-3">
+                <span
+                  style={{
+                    backgroundColor: "var(--m3-primary-container)",
+                    color: "var(--m3-on-primary-container)",
+                  }}
+                  className="rounded-full px-2.5 py-0.5 font-semibold"
+                >
+                  {activeHoldLayer.layer.layerLabel}
+                </span>
+                <span>
+                  激活按键：
+                  <strong style={{ color: "var(--m3-text)" }} className="font-mono">
+                    {activeHoldLayer.hostKey}
+                    {activeHoldLayer.viaTapHold ? "（长按）" : "（按住）"}
+                  </strong>
+                </span>
+                {activeHoldLayer.layer.sensitivityScale !== undefined && (
+                  <span>
+                    摇杆灵敏度：
+                    <strong style={{ color: "var(--m3-text)" }} className="font-mono">
+                      {Math.round(activeHoldLayer.layer.sensitivityScale * 100)}%
+                    </strong>
+                  </span>
+                )}
+                {activeHoldLayer.layer.lockAxes && (
+                  <span>
+                    轴锁定：
+                    <strong style={{ color: "var(--m3-text)" }}>开启（防误触）</strong>
+                  </span>
+                )}
+                {activeHoldLayer.layer.onEnter &&
+                  activeHoldLayer.layer.onEnter.length > 0 && (
+                    <span>
+                      入层：
+                      <strong style={{ color: "var(--m3-text)" }} className="font-mono">
+                        {summarizeSteps(activeHoldLayer.layer.onEnter)}
+                      </strong>
+                    </span>
+                  )}
+                {activeHoldLayer.layer.onExit &&
+                  activeHoldLayer.layer.onExit.length > 0 && (
+                    <span>
+                      出层：
+                      <strong style={{ color: "var(--m3-text)" }} className="font-mono">
+                        {summarizeSteps(activeHoldLayer.layer.onExit)}
+                      </strong>
+                    </span>
+                  )}
+              </div>
+
+              {!activeHoldLayer.viaTapHold && draft && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const hostTrigger = draft.bindings[activeHoldLayer.hostKey];
+                    if (!hostTrigger) return;
+                    setModal({
+                      mode: "edit",
+                      scope: { kind: "base" },
+                      scopeLabel: "默认层 · 修饰层属性",
+                      allowHoldLayer: true,
+                      buttonKey: activeHoldLayer.hostKey,
+                      trigger: hostTrigger,
+                    });
+                  }}
+                  style={{
+                    backgroundColor: "var(--m3-surface-recessed)",
+                    color: "var(--m3-text)",
+                  }}
+                  className="m3-morph-pill px-3 py-1 text-[11px] font-semibold"
+                >
+                  编辑修饰层属性
+                </button>
+              )}
+            </motion.div>
           )}
-          {activeLayerMeta.lockAxes && (
-            <span>
-              轴锁定：
-              <strong style={{ color: "var(--m3-text)" }}>开启（防误触）</strong>
-            </span>
+
+          {filteredEntries.length === 0 ? (
+            <div
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="m3-bento p-8 text-center text-[13px]"
+            >
+              {query.trim()
+                ? `未找到匹配「${query}」的键位配置`
+                : "当前分层暂无绑定，点击右上角「+ 新增按键绑定」添加"}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {filteredEntries.map((entry, idx) => {
+                const info = summarizeTrigger(entry.trigger);
+                const paddleHint = PADDLE_HINTS[entry.keyName];
+                return (
+                  <motion.div
+                    key={`${activeLayer}-${entry.keyName}-${entry.cursorOnly ? "cursor" : "std"}`}
+                    custom={idx % 6}
+                    variants={BENTO_CARD_VARIANTS}
+                    initial="initial"
+                    animate="animate"
+                    onClick={() => openEditModal(entry)}
+                    style={{
+                      backgroundColor: "var(--m3-surface-card)",
+                      boxShadow: "var(--m3-card-shadow)",
+                    }}
+                    className="group flex cursor-pointer flex-col justify-between gap-2.5 rounded-[22px] p-4 transition-transform duration-150 hover:-translate-y-0.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          style={{
+                            backgroundColor: "var(--m3-primary-container)",
+                            color: "var(--m3-on-primary-container)",
+                          }}
+                          className="rounded-[12px] px-2.5 py-1 font-mono text-[12px] font-bold"
+                        >
+                          {entry.keyName}
+                        </span>
+                        {paddleHint && (
+                          <span
+                            style={{
+                              backgroundColor: "var(--m3-tertiary-container)",
+                              color: "var(--m3-on-tertiary-container)",
+                            }}
+                            className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                          >
+                            {paddleHint}
+                          </span>
+                        )}
+                        {entry.cursorOnly && (
+                          <span
+                            style={{
+                              backgroundColor: "var(--m3-cyan-bg)",
+                              color: "var(--m3-cyan-text)",
+                            }}
+                            className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                          >
+                            光标模式
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        style={{
+                          backgroundColor: "var(--m3-surface-recessed)",
+                          color: "var(--m3-text-muted)",
+                        }}
+                        className="rounded-full px-2.5 py-0.5 text-[10.5px] font-medium"
+                      >
+                        {info.badge}
+                      </span>
+                    </div>
+
+                    <div className="text-[12.5px] leading-relaxed font-medium">
+                      {info.summary}
+                    </div>
+
+                    <div
+                      style={{ color: "var(--m3-primary)" }}
+                      className="text-[11px] font-semibold opacity-70 transition-opacity group-hover:opacity-100"
+                    >
+                      点击编辑动作与宏步骤 →
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </div>
           )}
-          {activeLayerMeta.onEnter && activeLayerMeta.onEnter.length > 0 && (
-            <span>
-              入层动作：
-              <strong
-                style={{ color: "var(--m3-text)" }}
-                className="font-mono"
-              >
-                {summarizeSteps(activeLayerMeta.onEnter)}
-              </strong>
-            </span>
-          )}
-          {activeLayerMeta.onExit && activeLayerMeta.onExit.length > 0 && (
-            <span>
-              出层还原：
-              <strong
-                style={{ color: "var(--m3-text)" }}
-                className="font-mono"
-              >
-                {summarizeSteps(activeLayerMeta.onExit)}
-              </strong>
-            </span>
-          )}
-        </motion.div>
+        </>
       )}
 
-      {filteredEntries.length === 0 ? (
-        <div
-          style={{ color: "var(--m3-text-subtle)" }}
-          className="m3-bento p-8 text-center text-[13px]"
-        >
-          未找到匹配「{query}」的键位配置
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {filteredEntries.map((entry, idx) => {
-            const info = summarizeTrigger(entry.trigger);
-            const paddleHint = PADDLE_HINTS[entry.keyName];
-            return (
-              <motion.div
-                key={`${activeLayer}-${entry.keyName}-${entry.cursorOnly ? "cursor" : "std"}`}
-                custom={idx % 6}
-                variants={BENTO_CARD_VARIANTS}
-                initial="initial"
-                animate="animate"
-                style={{
-                  backgroundColor: "var(--m3-surface-card)",
-                  boxShadow: "var(--m3-card-shadow)",
-                }}
-                className="flex flex-col justify-between gap-2.5 rounded-[22px] p-4 transition-transform duration-150 hover:-translate-y-0.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      style={{
-                        backgroundColor: "var(--m3-primary-container)",
-                        color: "var(--m3-on-primary-container)",
-                      }}
-                      className="rounded-[12px] px-2.5 py-1 font-mono text-[12px] font-bold"
-                    >
-                      {entry.keyName}
-                    </span>
-                    {paddleHint && (
-                      <span
-                        style={{
-                          backgroundColor: "var(--m3-tertiary-container)",
-                          color: "var(--m3-on-tertiary-container)",
-                        }}
-                        className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                      >
-                        {paddleHint}
-                      </span>
-                    )}
-                    {entry.cursorOnly && (
-                      <span
-                        style={{
-                          backgroundColor: "var(--m3-cyan-bg)",
-                          color: "var(--m3-cyan-text)",
-                        }}
-                        className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                      >
-                        光标模式
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    style={{
-                      backgroundColor: "var(--m3-surface-recessed)",
-                      color: "var(--m3-text-muted)",
-                    }}
-                    className="rounded-full px-2.5 py-0.5 text-[10.5px] font-medium"
-                  >
-                    {info.badge}
-                  </span>
-                </div>
-                <div className="text-[12.5px] leading-relaxed font-medium">
-                  {info.summary}
-                </div>
-              </motion.div>
+      {/* Section 2: Slot Pages & Anchor Tools */}
+      {section === "slots" && draft && (
+        <SlotManagerSection profile={draft} onChangeProfile={setDraft} />
+      )}
+
+      {/* Binding Edit Modal */}
+      {modal && draft && (
+        <BindingEditModal
+          open
+          mode={modal.mode}
+          scopeLabel={modal.scopeLabel}
+          allowHoldLayer={modal.allowHoldLayer}
+          availableButtons={modalAvailableButtons}
+          initialKey={modal.buttonKey}
+          initialTrigger={modal.trigger}
+          onApply={(key, nextTrigger) => {
+            setDraft((prev) =>
+              prev ? setLayerBinding(prev, modal.scope, key, nextTrigger) : prev
             );
-          })}
-        </div>
+            setModal(null);
+          }}
+          onDelete={
+            modal.mode === "edit"
+              ? () => {
+                  setDraft((prev) =>
+                    prev
+                      ? deleteLayerBinding(prev, modal.scope, modal.buttonKey)
+                      : prev
+                  );
+                  setModal(null);
+                }
+              : undefined
+          }
+          onClose={() => setModal(null)}
+        />
       )}
     </div>
   );

@@ -267,7 +267,7 @@ export function MainWindow() {
       // Ignore storage read errors
     }
     const hasAnyCalibrated = profile.pages.some((page) =>
-      page.slots.some((slot) => slot.calibrated)
+      page.slots.some((slot) => slot.calibrated !== false)
     );
     if (!hasAnyCalibrated) {
       setOnboardingOpen(true);
@@ -312,6 +312,12 @@ export function MainWindow() {
 
   const handleCheckUpdate = useCallback(
     async (openDialogAfter = true) => {
+      if (checkingUpdate || installingUpdate) {
+        if (openDialogAfter) {
+          setUpdateModalOpen(true);
+        }
+        return;
+      }
       setCheckingUpdate(true);
       setUpdateProgress(null);
       if (openDialogAfter) {
@@ -339,7 +345,7 @@ export function MainWindow() {
         pushToast("error", "检查更新失败", res.message);
       }
     },
-    [pushToast]
+    [checkingUpdate, installingUpdate, pushToast]
   );
 
   const handleOpenExternalUrl = useCallback(
@@ -654,7 +660,13 @@ export function MainWindow() {
                     onResetDefault={handleResetDefault}
                   />
                 )}
-                {activeView === "bindings" && <BindingsView profile={profile} />}
+                {activeView === "bindings" && (
+                  <BindingsView
+                    profile={profile}
+                    saving={saving}
+                    onSaveProfile={(next, title) => handleSaveProfile(next, title)}
+                  />
+                )}
               </motion.div>
             </AnimatePresence>
           </div>
@@ -675,7 +687,9 @@ export function MainWindow() {
         installing={installingUpdate}
         installProgress={updateProgress}
         result={updateResult}
-        onClose={() => setUpdateModalOpen(false)}
+        onClose={() => {
+          if (!installingUpdate) setUpdateModalOpen(false);
+        }}
         onCheckNow={() => void handleCheckUpdate(false)}
         onOpenUrl={(url) => void handleOpenExternalUrl(url)}
         onInstallUpdate={() => void handleInstallUpdate()}

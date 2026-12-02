@@ -297,6 +297,9 @@ export function TuningView({
     setDiagFeedback(null);
     try {
       const report = await ipc.exportDiagnostics();
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("当前环境不支持剪贴板 API，请改用「打开日志目录」手动收集");
+      }
       await navigator.clipboard.writeText(report.summaryText);
       setDiagFeedback({
         tone: "ok",

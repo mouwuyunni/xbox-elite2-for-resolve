@@ -66,17 +66,26 @@ export interface RelativePoint {
   relY: number; // 0.0 ~ 1.0，相对 Resolve.exe 客户区高度
 }
 
+export interface KeyRepeatConfig {
+  negativeKeys: string[];         // 轴负向（默认向左）重复发送的扫描码键组合，如 ["Left"]
+  positiveKeys: string[];         // 轴正向（默认向右）重复发送的扫描码键组合，如 ["Right"]
+  minRateHz: number;              // 刚过死区时的最低连发频率（次/秒），默认 2.0 (0.5 ~ 30.0)
+  maxRateHz: number;              // 满偏时的最高连发频率（次/秒），默认 24.0 (minRateHz ~ 60.0)
+  axis?: "x" | "y";               // 采样轴方向，默认 "x"（水平）；可选 "y"（上下步进）
+}
+
 export interface AnchorSlot {
-  id: string;                     // 如 "primary_gamma" / "topbar_temp"
-  label: string;                  // HUD 显示名称，如 "Gamma 中灰" / "色温 Temp"
-  kind: "drag_2d" | "drag_1d";    // 2D 色轮/位置拖拽，或 1D 纯水平滑块拖拽
-  button: MouseButton;            // 默认 "left"；检视器平移等场景可用 "middle"
-  pos: RelativePoint;             // 拖拽起手中心点
-  calibrated?: boolean;           // 默认 true。内置未标定槽位为 false，拾取 pos 后设为 true
+  id: string;                     // 如 "primary_gamma" / "topbar_temp" / "edit_shuttle"
+  label: string;                  // HUD 显示名称，如 "Gamma 中灰" / "色温 Temp" / "时间线穿梭"
+  kind: "drag_2d" | "drag_1d" | "key_repeat_1d"; // 2D 拖拽、1D 水平拖拽、或 1D 变频键盘连发轴
+  button: MouseButton;            // 默认 "left"；检视器平移等场景可用 "middle"（key_repeat_1d 忽略）
+  pos: RelativePoint;             // 拖拽起手中心点（key_repeat_1d 无需标定，可填 0,0）
+  calibrated?: boolean;           // 默认 true。内置未标定拖拽槽位为 false，拾取 pos 后设为 true；key_repeat_1d 无需坐标标定
   secondaryPos?: RelativePoint;   // 可选联动轴（如一级色轮下方的亮度环坐标）
   resetPos?: RelativePoint;       // 可选局部复位小图标坐标（单独清零该色轮）
   panelSwitchPos?: RelativePoint; // 可选面板图标坐标（激活前幂等点击切页，如 HDR 图标）
   sensitivityScale?: number;      // 单槽位灵敏度微调系数，默认 1.0
+  repeatConfig?: KeyRepeatConfig; // 可选向后兼容字段；kind === "key_repeat_1d" 时必填
 }
 
 export interface SlotPage {
@@ -146,6 +155,11 @@ export interface HoldLayerConfig {
 ### 3.3 响应曲线与全局参数
 
 ```typescript
+export interface CurveControlPoint {
+  x: number;                  // 死区后归一化输入幅值，严格递增，范围 0.02 ~ 0.98（相邻间距 >= 0.02）
+  y: number;                  // 归一化输出比例，单调非降，范围 0.0 ~ 1.0
+}
+
 export interface StickCurveConfig {
   deadzone: number;           // 默认 0.12 (0.0 ~ 0.4)
   exponent: number;           // 指数非线性度，默认 2.4 (1.0 ~ 4.0)
@@ -153,6 +167,7 @@ export interface StickCurveConfig {
   releaseDebounceMs: number;  // 回中延时松开左键，默认 80ms
   snapbackWindowMs: number;   // 回弹过冲屏蔽窗，默认 45ms
   handshakeDelayMs: number;   // SetCursorPos 后等待按下延迟，默认 12ms
+  controlPoints?: CurveControlPoint[]; // 可选向后兼容字段（0~4 个内部控制点）；省略或空数组时沿用 exponent 指数公式
 }
 
 export type HudPosition = "bottom" | "top" | "hidden";
@@ -210,6 +225,10 @@ export interface AppProfile {
 > **多布局兼容与同步规则**：槽位定义与按键映射在所有布局间共享，仅锚点坐标按 `layouts[].coords[slotId]` 隔离。当 `layouts` 存在且命中 `activeLayoutId` 时，引擎以当前布局的坐标表为准；切换布局或保存标定坐标时同步写回 `pages[].slots[]` 以兼容旧版数据。旧版无 `layouts` 的 `profile.json` 加载时自动将现有 `pages[].slots[]` 迁入 `activeLayoutId` 布局，标定结果零丢失。
 >
 > **屏幕边缘分段重抓（Re-center Drag）护栏**：开启 `recenterDrag.enabled` 时，若拖拽中物理光标距 Resolve 客户区或所在显示器工作区边界小于 `edgeMarginPx`，后端在同一 `CursorLock` 所有者与同一目标窗口内按「`MOUSEUP` → 跳回锚点 → 等待 `handshakeDelayMs` → 命中校验并 `MOUSEDOWN`」续拖；任一子阶段均服从看门狗/失焦/物理鼠标接管立即中断。
+>
+> **变频连发轴原语（`key_repeat_1d`）规则**：当激活槽位 `kind === "key_repeat_1d"` 时，后端不移动或占用鼠标光标（无需坐标标定），仅沿 `repeatConfig.axis`（默认 `"x"`）读取经死区、Snapback 与响应曲线归一化的单轴输出 `u ∈ [0, 1]`，按 `rateHz = (minRateHz + (maxRateHz - minRateHz) * u) * scale` 累积相位并重复通过硬件扫描码发送 `negativeKeys` / `positiveKeys`；首次越过死区时立即触发 1 次（零延迟步进），方向翻转、回中、`lockAxes`、失焦或挂起时立即清空相位并停止连发。校验约束：`negativeKeys`/`positiveKeys` 为非空合法扫描码键名数组，`0.5 <= minRateHz <= maxRateHz <= 60.0`。
+>
+> **自定义曲线控制点（`controlPoints`）规则**：当 `controlPoints` 非空（最多 4 个控制点，隐含首尾端点 `(0, 0)` 与 `(1, 1)`）时，前后端统一采用 **Fritsch-Carlson 单调三次 Hermite 插值** 计算死区后归一化输出比例 `y(u) ∈ [0, 1]`（保证平滑无过冲且单调非降）；当 `controlPoints` 省略或为空数组时，完全沿用原有 `u^exponent` 指数曲线公式，保证历史配置零回归。
 
 ---
 
