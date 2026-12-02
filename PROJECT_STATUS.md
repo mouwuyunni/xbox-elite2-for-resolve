@@ -1,7 +1,7 @@
 # PROJECT_STATUS.md — 项目进度与交接看板
 
 * **项目名称**：`xbox-elite2-for-resolve`（应用显示名：`XD Resolve`）
-* **当前阶段**：`Phase 5 前端审阅整改 + Phase 4 Batch 3-A（可视化键位/宏/槽位编辑器）已完成，Batch 3-B 后端已完成，待反重力完成曲线编辑器并联调`
+* **当前阶段**：`Phase 4 Batch 3-A/3-B 前后端与 Phase 5 全部开发完成，待达芬奇实机验收后统一发版`
 * **架构状态**：需求原语、触发器模型、M3 Expressive 视觉规约与 IPC 契约已在 `docs/SPEC.md` 锁定（已含 Phase 5 全部契约及 Phase 4 Batch 3-B `key_repeat_1d` / `controlPoints` 扩展）。
 
 ---
@@ -44,10 +44,10 @@
 - [x] Batch 2（v0.1.3）：多布局坐标预设与 v1 无损迁移、手柄快捷切布局同步配置台、屏幕边缘分段重抓（Re-center Drag）
 - [x] Batch 3-A（前端完成）：可视化键位映射、多步宏（键盘录制 / 达芬奇常用预设 / 32 步与扫描码强校验）与槽位页/工具管理器（多布局坐标同步）
 - [x] Batch 3-B 后端：支持无需标定的 `key_repeat_1d` 变频扫描码组合键与 `controlPoints` 单调自定义曲线，兼容既有配置。
-- [ ] Batch 3-B 前端与联调：曲线控制点可视化拖拽、频率校验对齐、手柄与 Resolve 实机验收后统一发版。
+- [x] Batch 3-B 前端：`curveMath.ts` 镜像后端 Fritsch–Carlson 单调三次 Hermite 插值，`TuningView.tsx` 支持最多 4 个控制点 SVG 拖拽/双击增删与恢复指数公式，`validateProfile.ts` 与 `SlotManagerSection.tsx` 对齐 `minRateHz` 上限至 `60 Hz`。
 
-### Phase 5：开源产品化与自动更新体系（已完成，已发 `v0.2.0`）
-- [x] Batch 5-A：受白名单保护的 `open_external_url`、Ed25519 签名 NSIS 自动更新（`install_update` + `update_progress`）与 GitHub Actions 自动构建发布 CI
+### Phase 5：开源产品化与自动更新体系（已完成，已发 `v0.2.0` 云端签名版）
+- [x] Batch 5-A：受白名单保护的 `open_external_url`、Ed25519 签名 NSIS 自动更新（`install_update` + `update_progress`）与 GitHub Actions 自动构建发布 CI（Run `46787110649` 已成功发布 `v0.2.0`）
 - [x] Batch 5-B：「随 Windows 启动」「启动时最小化到托盘」偏好 + 1 MiB × 3 滚动日志与一键导出脱敏诊断报告 / 打开日志目录
 - [x] Batch 5-C：首次启动 3 步引导（`OnboardingModal`）+ 开源门面（`README.md`、`LICENSE`、Issue 模板），已完成前端代码审阅并修复 4 处细节隐患
 
@@ -55,18 +55,18 @@
 
 ## 下一步交接入口（可直接复制给对应 AI）
 
-### 给反重力的 Phase 4 Batch 3-B 前端交接
-1. 在曲线设置页实现最多 4 个内部控制点的增删与拖拽。预览采用 SPEC §3.3 的 Fritsch–Carlson 插值，空数组或省略字段时显示原指数曲线。
-2. 对齐前端 `validateRepeatConfig` 与编辑器中 `minRateHz` 的上限。有效范围为 `0.5 <= minRateHz <= maxRateHz <= 60`，前端当前限制最低频率不超过 30 Hz。
-3. 联调旧配置导入、曲线保存回读、手柄正反向单步与持续连发、LS 精调和失焦停发。实机验收后再统一发版。
+### Batch 3-A / 3-B 实机联调与发版准备清单
+1. **自定义曲线控制点实测**：在「手感与曲线」页启用自定义控制点（最多 4 点），拖拽调整并保存热更新，确认重新打开配置台后控制点完好回读；核对实时摇杆矢量光点贴合自定义样条曲线；点击「恢复指数公式」后退回原指数曲线。
+2. **变频连发轴 `key_repeat_1d` 实测**：在「键位与槽位编辑器 → 槽位页与工具管理」新增一个 `1D 变频连发` 槽位（如 `Left`/`Right`，`2~24 Hz` 或最高 `60 Hz`），在达芬奇剪辑/调色时间线验证正反向首帧单步响应、推满高速穿梭、`LS` 30% 慢速精调，以及松杆、反向与切出 Resolve 时立刻停发。
+3. **统一发版（如 `v0.2.1` 或 `v0.3.0`）**：实机验收通过后，同步对齐 `package.json`、`src/config/release.ts`（补充 Batch 3-A/3-B 更新日志）、`src-tauri/Cargo.toml`、`Cargo.lock` 与 `tauri.conf.json` 版本号并推送标签，即可由 GitHub Actions 自动构建签名 NSIS 并向 `v0.2.0` 用户推送一键热更新！
 
 ---
 
 ## 最近交接记录（Session Log）
 | 日期 | 协作者 | 完成内容 | 验证状态 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-02 | Antigravity | 完成 Phase 4 Batch 3-B 前端合流：新增 `src/windows/main/views/curveMath.ts` 精确镜像 `curve.rs` 的 Fritsch–Carlson 单调三次 Hermite 插值与拖拽/增删/边界钳制；升级 `TuningView.tsx` 支持最多 4 个控制点 SVG 指针拖拽、双击曲线加点、双击控制点或点芯片 `×` 删除、一键启用/恢复指数公式及脏状态比对；将 `validateProfile.ts` 与 `SlotManagerSection.tsx` 中 `minRateHz` 上限从 30 Hz 对齐至 `maxRateHz`（最高 60 Hz）。未改动 `src-tauri/` 任何文件。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；Vite SSR 回归脚本（`BATCH3B_FRONTEND_CHECKS_PASSED`）验证单调无过冲、拖拽防越界、4 点上限与 45/60 Hz 频率校验全部通过；已提交推送 `origin/main`。 |
 | 2026-12-02 | Codex | 完成 Batch 3-B 后端。`state/profile.rs` 增补兼容配置与校验，`input/curve.rs` 实现单调 Hermite 插值，`state/machine.rs`、`backend.rs`、`output/win32.rs` 接入独立于光标锁的变频连发、安全中断与扫描码输出。按既有配置 IPC 契约实现，无新增 Command/Event。`docs/SPEC.md` 校正最低频率注释。 | `cargo check --locked`、`cargo test --locked`（64/64）及严格 Clippy 通过。待反重力完成曲线拖拽、对齐前端频率校验并实机联调，本轮暂不发版。 |
 | 2026-12-02 | Antigravity | 审阅 Phase 5 前端代码并修复 4 处隐患（`MainWindow.tsx` 首次引导判断 `calibrated !== false` 防升级用户误弹 + `handleCheckUpdate` 防安装中重入；`UpdateModal.tsx` 安装中禁用关闭按钮；`OnboardingModal.tsx` 重开重置步骤；`TuningView.tsx` 剪贴板 API 空值保护）。在 `docs/SPEC.md` 与 `src/ipc/{types,validateProfile}.ts` 锁定 Phase 4 Batch 3-B 契约（`key_repeat_1d` 变频连发轴 + `controlPoints` 单调自定义曲线）并补齐前端扫描码校验。落地 Phase 4 Batch 3-A：`BindingsView.tsx` 升级为可视化键位、多步宏（含键盘录制、达芬奇预设、32 步与扫描码校验）与槽位页/工具管理器（`src/windows/main/views/bindings/`），同步 `CalibrationView.tsx` 展示 `key_repeat_1d` 标签。未改动 `src-tauri/` 任何文件。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；Vite SSR 回归脚本（`BATCH3A_AND_3B_CONTRACT_CHECKS_PASSED`）全部通过；已提交并推送 `origin/main`，下一棒交由 Codex 落地 Batch 3-B 后端。 |
-| 2026-12-02 | Antigravity | 发布 `XD Resolve v0.2.0`：在 `.github/workflows/release.yml` 新增自动提取 `src/config/release.ts` 当前版本更新日志并拼接安装说明写入 `release-body.md`；将 `package.json`、`src/config/release.ts`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `Cargo.lock` 对齐至 `0.2.0` 并补齐 `v0.2.0` 更新日志；提交推送 `main` 并打 `v0.2.0` 标签触发 GitHub Actions 首次云端自动构建签名 NSIS、`latest.json` 与 `SHA256SUMS.txt`。 | `npm.cmd run build` 通过，`git push origin main` 与 `git push origin v0.2.0` 成功，已触发 GitHub Actions 工作流。 |
+| 2026-12-02 | Antigravity | 发布 `XD Resolve v0.2.0`：在 `.github/workflows/release.yml` 新增自动提取 `src/config/release.ts` 当前版本更新日志并拼接安装说明写入 `release-body.md`；将 `package.json`、`src/config/release.ts`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `Cargo.lock` 对齐至 `0.2.0` 并补齐 `v0.2.0` 更新日志；提交推送 `main` 并打 `v0.2.0` 标签触发 GitHub Actions 首次云端自动构建签名 NSIS、`latest.json` 与 `SHA256SUMS.txt`。 | `npm.cmd run build` 通过，GitHub Actions Run `46787110649` 已成功完成签名构建与 Release 发布。 |
 | 2026-12-02 | Codex | 完成 Batch 5-B 后端。在 `state/profile.rs`、`startup.rs`、`backend.rs`、`instance.rs`、`lib.rs` 与 `tauri.conf.json` 落实启动配置、Run 项同步与保存失败回滚、首次显隐及静默重复启动。在 `diagnostics.rs`、`updates.rs`、`update_install.rs` 接入 1 MiB × 3 滚动日志、诊断摘要与打开目录。同步 Cargo 清单/锁文件、`build.rs`、`capabilities/default.json`。实现 §3/§5 已定义的 startup、export_diagnostics、open_logs_dir 契约。 | 锁定依赖的 cargo check、cargo test（57/57）与严格 Clippy 通过。注册表测试使用临时 HKCU 子键；真实登录启动和设置页两项诊断操作待桌面联调。 |
-| 2026-12-02 | Antigravity | 启动 Phase 5 Batch 5-B（契约与前端，未修改 `src-tauri/`）：在 `docs/SPEC.md` 锁定 `AppProfile.startup`（`launchOnBoot` / `startMinimizedToTray`，默认均 `false`）、`export_diagnostics` 与 `open_logs_dir`；更新 `src/ipc/{types,defaultProfile,validateProfile,client}.ts`；在 `TuningView.tsx` 新增「启动与常驻偏好」与「日志与一键诊断」Bento 卡片。 | `npm.cmd run build`（`tsc --noEmit && vite build`）零报错通过；暂未 `git commit`，待 Codex 完成 Batch 5-B 后端后统一联调提交。 |

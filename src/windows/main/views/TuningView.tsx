@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { motion } from "framer-motion";
 import {
   cloneProfile,
@@ -8,6 +8,7 @@ import {
   resolveRecenterDrag,
   useTelemetry,
   type AppProfile,
+  type CurveControlPoint,
   type HapticsConfig,
   type HudPosition,
   type RecenterDragConfig,
@@ -21,6 +22,15 @@ import {
   IconExternalLink,
   IconRotateCcw,
 } from "../../../components/Icons";
+import {
+  clampDraggedPoint,
+  controlPointsEqual,
+  evaluateStickCurve,
+  insertControlPoint,
+  MAX_CONTROL_POINTS,
+  removeControlPoint,
+  seedControlPointsFromExponent,
+} from "./curveMath";
 
 interface TuningViewProps {
   profile: AppProfile | null;
@@ -81,28 +91,36 @@ const CURVE_PRESETS: Array<{ id: string; label: string; config: StickCurveConfig
   },
 ];
 
-function evaluateCurve(xNorm: number, curve: StickCurveConfig): number {
-  const clamped = Math.min(1, Math.max(0, xNorm));
-  if (clamped <= curve.deadzone) return 0;
-  return Math.pow(
-    (clamped - curve.deadzone) / Math.max(0.001, 1 - curve.deadzone),
-    curve.exponent
-  );
+const SVG_WIDTH = 276;
+const SVG_HEIGHT = 162;
+const PLOT_LEFT = 20;
+const PLOT_WIDTH = 236;
+const PLOT_BOTTOM = 144;
+const PLOT_HEIGHT = 124;
+
+function postDeadzoneToSvgX(u: number, deadzone: number): number {
+  const xTotal = deadzone + u * Math.max(0.001, 1 - deadzone);
+  return PLOT_LEFT + xTotal * PLOT_WIDTH;
+}
+
+function ratioToSvgY(y: number): number {
+  return PLOT_BOTTOM - y * PLOT_HEIGHT;
 }
 
 function buildCurvePaths(curve: StickCurveConfig): {
   stroke: string;
   fill: string;
 } {
-  const points: Array<[number, number]> = [];
-  const samples = 56;
+  const xs = new Set<number>([0, curve.deadzone, 1]);
+  const samples = 96;
   for (let i = 0; i <= samples; i++) {
-    const xNorm = i / samples;
-    const yNorm = evaluateCurve(xNorm, curve);
-    const svgX = 20 + xNorm * 236;
-    const svgY = 144 - yNorm * 124;
-    points.push([svgX, svgY]);
+    xs.add(i / samples);
   }
+  const sortedXs = Array.from(xs).sort((a, b) => a - b);
+  const points: Array<[number, number]> = sortedXs.map((xNorm) => {
+    const yNorm = evaluateStickCurve(xNorm, curve);
+    return [PLOT_LEFT + xNorm * PLOT_WIDTH, ratioToSvgY(yNorm)];
+  });
   const stroke = points
     .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
     .join(" ");
@@ -117,7 +135,8 @@ function curvesEqual(a: StickCurveConfig, b: StickCurveConfig): boolean {
     Math.abs(a.maxSpeedPxPerSec - b.maxSpeedPxPerSec) < 1e-6 &&
     a.releaseDebounceMs === b.releaseDebounceMs &&
     a.snapbackWindowMs === b.snapbackWindowMs &&
-    a.handshakeDelayMs === b.handshakeDelayMs
+    a.handshakeDelayMs === b.handshakeDelayMs &&
+    controlPointsEqual(a.controlPoints, b.controlPoints)
   );
 }
 
@@ -164,18 +183,28 @@ export function TuningView({
   const [selectedKey, setSelectedKey] = useState<CurveKey>("leftStickCurve");
   const [draft, setDraft] = useState<AppProfile | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [draggingPointIdx, setDraggingPointIdx] = useState<number | null>(null);
+  const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
   const [diagFeedback, setDiagFeedback] = useState<{
     tone: "ok" | "error";
     text: string;
   } | null>(null);
+  const curveSvgRef = useRef<SVGSVGElement | null>(null);
 
   const telemetry = useTelemetry(true);
 
   useEffect(() => {
     setDraft(profile ? cloneProfile(profile) : null);
     setConfirmReset(false);
+    setDraggingPointIdx(null);
+    setSelectedPointIdx(null);
   }, [profile]);
+
+  useEffect(() => {
+    setDraggingPointIdx(null);
+    setSelectedPointIdx(null);
+  }, [selectedKey]);
 
   const curve: StickCurveConfig | null = draft ? draft[selectedKey] : null;
   const haptics = useMemo(() => resolveHaptics(draft), [draft]);
@@ -214,8 +243,124 @@ export function TuningView({
     return Math.min(1, Math.hypot(telemetry.rawLx, telemetry.rawLy));
   }, [telemetry, selectedKey]);
 
-  const liveCurveX = 20 + liveMag * 236;
-  const liveCurveY = curve ? 144 - evaluateCurve(liveMag, curve) * 124 : 144;
+  const liveCurveX = PLOT_LEFT + liveMag * PLOT_WIDTH;
+  const liveCurveY = curve
+    ? ratioToSvgY(evaluateStickCurve(liveMag, curve))
+    : PLOT_BOTTOM;
+  const customControlPoints = curve?.controlPoints ?? [];
+  const hasCustomPoints = customControlPoints.length > 0;
+
+  const setControlPoints = (nextPoints: CurveControlPoint[] | undefined) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const nextCurve: StickCurveConfig = { ...prev[selectedKey] };
+      if (nextPoints && nextPoints.length > 0) {
+        nextCurve.controlPoints = nextPoints;
+      } else {
+        delete nextCurve.controlPoints;
+      }
+      return {
+        ...prev,
+        [selectedKey]: nextCurve,
+      };
+    });
+  };
+
+  const clientToCurveCoords = (
+    clientX: number,
+    clientY: number,
+    deadzone: number
+  ): { u: number; y: number } | null => {
+    const svg = curveSvgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const svgX = ((clientX - rect.left) / rect.width) * SVG_WIDTH;
+    const svgY = ((clientY - rect.top) / rect.height) * SVG_HEIGHT;
+    const xTotal = (svgX - PLOT_LEFT) / PLOT_WIDTH;
+    const u = (xTotal - deadzone) / Math.max(0.001, 1 - deadzone);
+    const y = (PLOT_BOTTOM - svgY) / PLOT_HEIGHT;
+    return { u, y };
+  };
+
+  const handleEnableCustomCurve = () => {
+    if (!curve) return;
+    const seeded = seedControlPointsFromExponent(curve.exponent);
+    setControlPoints(seeded);
+    setSelectedPointIdx(0);
+  };
+
+  const handleResetToExponent = () => {
+    setControlPoints(undefined);
+    setDraggingPointIdx(null);
+    setSelectedPointIdx(null);
+  };
+
+  const handleAddControlPoint = (targetU?: number, targetY?: number) => {
+    if (!curve) return;
+    const existing = curve.controlPoints ?? [];
+    if (existing.length >= MAX_CONTROL_POINTS) return;
+    const u = targetU ?? 0.5;
+    const y =
+      targetY ??
+      evaluateStickCurve(
+        curve.deadzone + Math.min(1, Math.max(0, u)) * (1 - curve.deadzone),
+        curve
+      );
+    const res = insertControlPoint(existing, u, y);
+    if (!res) return;
+    setControlPoints(res.next);
+    setSelectedPointIdx(res.insertedIndex);
+  };
+
+  const handleRemoveControlPoint = (idx: number) => {
+    if (!curve?.controlPoints) return;
+    const next = removeControlPoint(curve.controlPoints, idx);
+    setControlPoints(next.length > 0 ? next : undefined);
+    setDraggingPointIdx(null);
+    setSelectedPointIdx(null);
+  };
+
+  const handlePointPointerDown = (
+    idx: number,
+    event: ReactPointerEvent<SVGGElement>
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDraggingPointIdx(idx);
+    setSelectedPointIdx(idx);
+  };
+
+  const handlePointPointerMove = (
+    idx: number,
+    event: ReactPointerEvent<SVGGElement>
+  ) => {
+    if (draggingPointIdx !== idx || !curve?.controlPoints) return;
+    const coords = clientToCurveCoords(event.clientX, event.clientY, curve.deadzone);
+    if (!coords) return;
+    const next = clampDraggedPoint(curve.controlPoints, idx, coords.u, coords.y);
+    setControlPoints(next);
+  };
+
+  const handlePointPointerUp = (
+    idx: number,
+    event: ReactPointerEvent<SVGGElement>
+  ) => {
+    if (draggingPointIdx !== idx) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setDraggingPointIdx(null);
+  };
+
+  const handleSvgDoubleClick = (event: React.MouseEvent<SVGSVGElement>) => {
+    if (!curve) return;
+    if ((curve.controlPoints?.length ?? 0) >= MAX_CONTROL_POINTS) return;
+    const coords = clientToCurveCoords(event.clientX, event.clientY, curve.deadzone);
+    if (!coords || coords.u <= 0 || coords.u >= 1) return;
+    handleAddControlPoint(coords.u, coords.y);
+  };
 
   const updateCurveField = <K extends keyof StickCurveConfig>(
     field: K,
@@ -434,7 +579,12 @@ export function TuningView({
             </div>
           </div>
 
-          <svg viewBox="0 0 276 162" className="h-[172px] w-full">
+          <svg
+            ref={curveSvgRef}
+            viewBox="0 0 276 162"
+            onDoubleClick={handleSvgDoubleClick}
+            className="h-[180px] w-full touch-none select-none"
+          >
             <defs>
               <linearGradient id="m3CurveFill" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#3B82F6" stopOpacity="0.28" />
@@ -476,8 +626,32 @@ export function TuningView({
                 strokeLinecap="round"
               />
             )}
-            {telemetry && curve && (
+
+            {/* Anchored endpoints (deadzone edge & full deflection) */}
+            {curve && (
               <g>
+                <circle
+                  cx={postDeadzoneToSvgX(0, curve.deadzone)}
+                  cy={ratioToSvgY(0)}
+                  r="3"
+                  fill="var(--m3-surface-card)"
+                  stroke="var(--m3-primary)"
+                  strokeWidth="1.6"
+                />
+                <circle
+                  cx={postDeadzoneToSvgX(1, curve.deadzone)}
+                  cy={ratioToSvgY(1)}
+                  r="3"
+                  fill="var(--m3-surface-card)"
+                  stroke="var(--m3-primary)"
+                  strokeWidth="1.6"
+                />
+              </g>
+            )}
+
+            {/* Live stick input marker */}
+            {telemetry && curve && (
+              <g pointerEvents="none">
                 <line
                   x1={liveCurveX}
                   y1={144}
@@ -497,7 +671,143 @@ export function TuningView({
                 <circle cx={liveCurveX} cy={liveCurveY} r="3.6" fill="var(--m3-primary)" />
               </g>
             )}
+
+            {/* Draggable Fritsch–Carlson control points (up to 4) */}
+            {curve &&
+              customControlPoints.map((pt, idx) => {
+                const cx = postDeadzoneToSvgX(pt.x, curve.deadzone);
+                const cy = ratioToSvgY(pt.y);
+                const active = draggingPointIdx === idx || selectedPointIdx === idx;
+                return (
+                  <g
+                    key={idx}
+                    style={{ cursor: draggingPointIdx === idx ? "grabbing" : "grab" }}
+                    onPointerDown={(e) => handlePointPointerDown(idx, e)}
+                    onPointerMove={(e) => handlePointPointerMove(idx, e)}
+                    onPointerUp={(e) => handlePointPointerUp(idx, e)}
+                    onPointerCancel={(e) => handlePointPointerUp(idx, e)}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveControlPoint(idx);
+                    }}
+                  >
+                    <circle cx={cx} cy={cy} r="12" fill="transparent" />
+                    {active && (
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r="9.5"
+                        fill="rgba(37, 99, 235, 0.18)"
+                      />
+                    )}
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={active ? "6" : "5"}
+                      fill="var(--m3-primary)"
+                      stroke="#FFFFFF"
+                      strokeWidth="2"
+                    />
+                  </g>
+                );
+              })}
           </svg>
+
+          {/* Custom control points toolbar */}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                style={{
+                  backgroundColor: hasCustomPoints
+                    ? "var(--m3-primary-container)"
+                    : "var(--m3-surface-card)",
+                  color: hasCustomPoints
+                    ? "var(--m3-on-primary-container)"
+                    : "var(--m3-text-muted)",
+                }}
+                className="rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
+              >
+                {hasCustomPoints
+                  ? `自定义单调样条 (${customControlPoints.length}/${MAX_CONTROL_POINTS})`
+                  : "当前：指数公式（双击曲线可添加控制点）"}
+              </span>
+
+              {customControlPoints.map((pt, idx) => (
+                <span
+                  key={idx}
+                  onClick={() => setSelectedPointIdx(idx)}
+                  style={{
+                    backgroundColor:
+                      selectedPointIdx === idx
+                        ? "var(--m3-secondary-container)"
+                        : "var(--m3-surface-card)",
+                    color:
+                      selectedPointIdx === idx
+                        ? "var(--m3-on-secondary-container)"
+                        : "var(--m3-text-muted)",
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold"
+                >
+                  <span>
+                    P{idx + 1}: {Math.round(pt.x * 100)}%, {Math.round(pt.y * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    title="删除此控制点"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveControlPoint(idx);
+                    }}
+                    className="ml-0.5 rounded-full px-1 hover:opacity-70"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {!hasCustomPoints ? (
+                <button
+                  type="button"
+                  onClick={handleEnableCustomCurve}
+                  style={{
+                    backgroundColor: "var(--m3-primary-container)",
+                    color: "var(--m3-on-primary-container)",
+                  }}
+                  className="m3-morph-pill px-2.5 py-1 text-[10.5px] font-semibold"
+                >
+                  启用自定义控制点
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={customControlPoints.length >= MAX_CONTROL_POINTS}
+                    onClick={() => handleAddControlPoint()}
+                    style={{
+                      backgroundColor: "var(--m3-primary-container)",
+                      color: "var(--m3-on-primary-container)",
+                    }}
+                    className="m3-morph-pill px-2.5 py-1 text-[10.5px] font-semibold disabled:opacity-40"
+                  >
+                    + 添加点
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetToExponent}
+                    style={{
+                      backgroundColor: "var(--m3-surface-card)",
+                      color: "var(--m3-text-muted)",
+                    }}
+                    className="m3-morph-pill px-2.5 py-1 text-[10.5px] font-semibold"
+                  >
+                    恢复指数公式
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* 6 Interactive M3 Expressive Sliders */}
@@ -515,12 +825,16 @@ export function TuningView({
             />
             <CurveSlider
               label="指数非线性斜率"
-              hint="越大则小幅度推杆越细腻"
+              hint={
+                hasCustomPoints
+                  ? "自定义控制点生效中（清除控制点后恢复指数公式）"
+                  : "越大则小幅度推杆越细腻"
+              }
               value={curve.exponent}
               min={1}
               max={4}
               step={0.05}
-              display={curve.exponent.toFixed(2)}
+              display={hasCustomPoints ? "自定义" : curve.exponent.toFixed(2)}
               onChange={(v) => updateCurveField("exponent", Number(v.toFixed(2)))}
             />
             <CurveSlider

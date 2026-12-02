@@ -29,7 +29,7 @@ interface SlotManagerSectionProps {
 const KIND_LABELS: Record<AnchorKind, string> = {
   drag_2d: "2D 拖拽（色轮 / 平面）",
   drag_1d: "1D 水平拖拽（滑块 / 顶栏）",
-  key_repeat_1d: "1D 变频连发（剪辑穿梭 · 需 Batch 3-B 后端）",
+  key_repeat_1d: "1D 变频连发（剪辑穿梭 / 键盘步进）",
 };
 
 const QUICK_KEYS = PRIMARY_KEY_GROUPS.flatMap((g) => g.keys);
@@ -654,11 +654,11 @@ function SlotRow({
                 <input
                   type="number"
                   min={0.5}
-                  max={30}
+                  max={60}
                   step={0.5}
                   value={repeat.minRateHz}
                   onChange={(e) => {
-                    const val = Math.max(0.5, Math.min(30, Number(e.target.value) || 0.5));
+                    const val = Math.max(0.5, Math.min(60, Number(e.target.value) || 0.5));
                     onUpdate({
                       repeatConfig: {
                         ...repeat,

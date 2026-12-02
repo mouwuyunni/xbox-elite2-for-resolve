@@ -139,8 +139,8 @@ function validateRepeatConfig(value: unknown, path: string): string | null {
       return `${path}.${field} 必须为非空且受支持的扫描码键名数组`;
     }
   }
-  if (!isFiniteNumber(rc.minRateHz) || rc.minRateHz < 0.5 || rc.minRateHz > 30) {
-    return `${path}.minRateHz 必须在 0.5 ~ 30.0 Hz 之间`;
+  if (!isFiniteNumber(rc.minRateHz) || rc.minRateHz < 0.5 || rc.minRateHz > 60) {
+    return `${path}.minRateHz 必须在 0.5 ~ 60.0 Hz 之间`;
   }
   if (
     !isFiniteNumber(rc.maxRateHz) ||
