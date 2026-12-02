@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "../ipc";
 
-export const APP_VERSION = "0.1.4";
+export const APP_VERSION = "0.2.0";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -20,6 +20,17 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.2.0",
+    date: "2026-12-02",
+    items: [
+      { kind: "新增", text: "切换为标准 NSIS 安装包并接入 Ed25519 签名自动更新，支持软件内一键下载、自动释放看门狗并静默覆盖重启" },
+      { kind: "新增", text: "设置页新增「随 Windows 启动」与「启动时最小化到托盘」开关（默认均关闭）" },
+      { kind: "新增", text: "本地滚动日志（1 MiB × 3 份）与一键复制脱敏诊断报告 / 打开日志目录工具" },
+      { kind: "新增", text: "首次启动 3 步引导弹窗（手柄检测、Resolve 权限检查与一键前往标定）" },
+      { kind: "修复", text: "更新弹窗点击外链改由后端白名单调用系统默认浏览器打开，解决 WebView2 拦截跳转失败问题" },
+    ],
+  },
   {
     version: "v0.1.4",
     date: "2026-12-01",

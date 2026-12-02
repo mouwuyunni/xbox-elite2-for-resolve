@@ -40,6 +40,38 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      - name: Extract release notes from src/config/release.ts
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const tag = process.env.RELEASE_TAG || "";
+            const src = fs.readFileSync("src/config/release.ts", "utf8");
+            const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const blockRe = new RegExp(`version:\\s*"${escaped}"[\\s\\S]*?items:\\s*\\[([\\s\\S]*?)\\]`);
+            const match = src.match(blockRe);
+            const items = [];
+            if (match) {
+              const itemRe = /kind:\s*"([^"]+)"\s*,\s*text:\s*"([^"]+)"/g;
+              let m;
+              while ((m = itemRe.exec(match[1])) !== null) {
+                items.push(`- **${m[1]}**：${m[2]}`);
+              }
+            }
+            const sections = [];
+            if (items.length > 0) {
+              sections.push("## 更新内容\n" + items.join("\n"));
+            }
+            sections.push([
+              "## 安装说明",
+              "- **推荐**：下载 `*-setup.exe`（NSIS 标准安装包），安装后支持软件内「检查更新 → 一键下载并自动覆盖安装」。",
+              "- 若首次运行遇到 Windows Defender SmartScreen 提示，可点击「更多信息 → 仍要运行」；所有安装包均由本仓库 GitHub Actions 公开源码自动构建，可在下方对照 `SHA256SUMS.txt` 校验完整性。",
+            ].join("\n"));
+            fs.writeFileSync("release-body.md", sections.join("\n\n") + "\n", "utf8");
+          '
+
       - name: Build NSIS installer and publish GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -49,10 +81,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "XD Resolve ${{ github.ref_name }}"
-          releaseBody: |
-            ## 安装说明
-            - **推荐**：下载 `*-setup.exe`（NSIS 标准安装包），安装后支持软件内「检查更新 → 一键下载并自动覆盖安装」。
-            - 若首次运行遇到 Windows Defender SmartScreen 提示，可点击「更多信息 → 仍要运行」；所有安装包均由本仓库 GitHub Actions 公开源码自动构建，可在下方对照 `SHA256SUMS.txt` 校验完整性。
+          releaseBodyPath: release-body.md
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
