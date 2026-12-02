@@ -148,6 +148,45 @@ export interface DiagnosticsReport {
   summaryText: string;
 }
 
+export type UpdateCheckResult =
+  | {
+      status: "up_to_date";
+      currentVersion: string;
+      latestVersion: string;
+      releaseUrl: string;
+    }
+  | {
+      status: "update_available";
+      currentVersion: string;
+      latestVersion: string;
+      publishedAt: string;
+      notes: string;
+      downloadUrl: string;
+      hasExeAsset: boolean;
+      assetName: string | null;
+      releaseUrl: string;
+      canAutoInstall?: boolean;
+    }
+  | {
+      status: "no_release";
+      currentVersion: string;
+      message: string;
+      releaseUrl: string;
+    }
+  | {
+      status: "error";
+      currentVersion: string;
+      message: string;
+      releaseUrl: string;
+    };
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "installing" | "restarting" | "error";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  message?: string;
+}
+
 export interface AppProfile {
   version: number;
   activeLayoutId: string;
@@ -225,6 +264,7 @@ export interface IpcEventMap {
   telemetry_frame: TelemetryFrame;
   coord_picked: CoordPickResult;
   watchdog_alert: WatchdogAlert;
+  update_progress: UpdateProgressEvent;
 }
 
 export type IpcEventName = keyof IpcEventMap;

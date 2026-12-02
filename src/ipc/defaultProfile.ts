@@ -64,10 +64,18 @@ export function resolveRecenterDrag(
   };
 }
 
+export function isCalibratableSlot(slot: AnchorSlot): boolean {
+  return slot.kind !== "key_repeat_1d";
+}
+
+export function isSlotCalibrated(slot: AnchorSlot): boolean {
+  return slot.kind === "key_repeat_1d" || slot.calibrated !== false;
+}
+
 export function extractSlotCoords(slot: AnchorSlot): SlotCoords {
   const coords: SlotCoords = {
     pos: { relX: slot.pos.relX, relY: slot.pos.relY },
-    calibrated: slot.calibrated !== false,
+    calibrated: slot.kind === "key_repeat_1d" ? true : slot.calibrated !== false,
   };
   if (slot.secondaryPos) {
     coords.secondaryPos = { ...slot.secondaryPos };
@@ -85,6 +93,7 @@ export function buildCoordsMapFromPages(pages: SlotPage[]): Record<string, SlotC
   const map: Record<string, SlotCoords> = {};
   for (const page of pages) {
     for (const slot of page.slots) {
+      if (!isCalibratableSlot(slot)) continue;
       map[slot.id] = extractSlotCoords(slot);
     }
   }
@@ -97,15 +106,60 @@ export function resolveLayouts(profile: AppProfile | null | undefined): LayoutPr
     return profile.layouts;
   }
   const activeId = profile.activeLayoutId || "default";
+  const builtins: Array<[string, string]> = [
+    ["default", "默认单屏"],
+    ["gallery_open", "展开画廊"],
+    ["scopes_open", "浮动示波器"],
+  ];
+  const activeName =
+    builtins.find(([id]) => id === activeId)?.[1] ?? activeId;
   return [
     {
       id: activeId,
-      name: activeId === "default" ? "默认单屏" : activeId,
+      name: activeName,
       coords: buildCoordsMapFromPages(profile.pages),
     },
-    { id: "gallery_open", name: "展开画廊", coords: {} },
-    { id: "scopes_open", name: "浮动示波器", coords: {} },
+    ...builtins
+      .filter(([id]) => id !== activeId)
+      .map(([id, name]) => ({ id, name, coords: {} })),
   ];
+}
+
+/**
+ * Exact TypeScript mirror of `src-tauri/src/state/profile.rs::AppProfile::sync_layout`.
+ * Ensures `layouts` exists and projects the active layout's coordinates onto `pages[].slots[]`.
+ */
+export function syncProfileLayouts(profile: AppProfile): AppProfile {
+  const next = structuredClone(profile);
+  if (!next.layouts || next.layouts.length === 0) {
+    next.layouts = resolveLayouts(next);
+  }
+  const activeLayout = next.layouts.find((l) => l.id === next.activeLayoutId);
+  if (activeLayout) {
+    for (const page of next.pages) {
+      for (const slot of page.slots) {
+        const entry = activeLayout.coords[slot.id];
+        if (entry) {
+          slot.pos = { relX: entry.pos.relX, relY: entry.pos.relY };
+          slot.calibrated =
+            slot.kind === "key_repeat_1d" ? true : entry.calibrated !== false;
+          if (entry.secondaryPos) slot.secondaryPos = { ...entry.secondaryPos };
+          else delete slot.secondaryPos;
+          if (entry.resetPos) slot.resetPos = { ...entry.resetPos };
+          else delete slot.resetPos;
+          if (entry.panelSwitchPos) slot.panelSwitchPos = { ...entry.panelSwitchPos };
+          else delete slot.panelSwitchPos;
+        } else {
+          slot.pos = { relX: 0, relY: 0 };
+          slot.calibrated = slot.kind === "key_repeat_1d" ? true : false;
+          delete slot.secondaryPos;
+          delete slot.resetPos;
+          delete slot.panelSwitchPos;
+        }
+      }
+    }
+  }
+  return next;
 }
 
 const defaultCurve = (): StickCurveConfig => ({

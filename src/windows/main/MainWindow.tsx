@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ipc,
+  isCalibratableSlot,
   useProfile,
   useRuntimeState,
   useWatchdogAlert,
@@ -41,7 +42,7 @@ import {
 import { DashboardView } from "./views/DashboardView";
 import { CalibrationView } from "./views/CalibrationView";
 import { TuningView } from "./views/TuningView";
-import { BindingsView } from "./views/BindingsView";
+import { BindingsView, type ViewDirtyReport } from "./views/BindingsView";
 
 const THEME_STORAGE_KEY = "xd-resolve-theme";
 
@@ -68,6 +69,12 @@ export function MainWindow() {
   const [suspending, setSuspending] = useState(false);
   const [restartingAdmin, setRestartingAdmin] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [viewDirty, setViewDirty] = useState<ViewDirtyReport>({
+    dirty: false,
+    canSave: false,
+    save: async () => false,
+  });
+  const [pendingNavView, setPendingNavView] = useState<MainViewId | null>(null);
 
   // Update checker & changelog dialog state
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -176,6 +183,66 @@ export function MainWindow() {
   });
 
   const { cancelPick } = calibration;
+
+  const ensureCalibrationExited = useCallback(
+    (silent = false) => {
+      if (
+        state.mode === "calibrating" ||
+        calibration.pendingPick !== null ||
+        calibration.guidedQueueRemaining > 0
+      ) {
+        void cancelPick(
+          silent ? { silent: true } : { reason: "切换页面已自动退出坐标拾取" }
+        );
+      }
+    },
+    [
+      state.mode,
+      calibration.pendingPick,
+      calibration.guidedQueueRemaining,
+      cancelPick,
+    ]
+  );
+
+  const commitNavigate = useCallback(
+    (target: MainViewId) => {
+      if (activeView === "calibration" && target !== "calibration") {
+        ensureCalibrationExited(false);
+      }
+      setPendingNavView(null);
+      setActiveView(target);
+    },
+    [activeView, ensureCalibrationExited]
+  );
+
+  const requestSelectView = useCallback(
+    (target: MainViewId) => {
+      if (target === activeView) return;
+      if (viewDirty.dirty) {
+        setPendingNavView(target);
+        return;
+      }
+      commitNavigate(target);
+    },
+    [activeView, viewDirty.dirty, commitNavigate]
+  );
+
+  useEffect(() => {
+    if (!pendingNavView) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !saving) {
+        event.preventDefault();
+        setPendingNavView(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [pendingNavView, saving]);
+
+  const handleResetDefaultSafe = useCallback(async (): Promise<boolean> => {
+    ensureCalibrationExited(true);
+    return handleResetDefault();
+  }, [ensureCalibrationExited, handleResetDefault]);
   const lastSyncedLayoutIdRef = useRef<string | null>(null);
   const profileActiveLayoutId = profile?.activeLayoutId;
 
@@ -267,7 +334,9 @@ export function MainWindow() {
       // Ignore storage read errors
     }
     const hasAnyCalibrated = profile.pages.some((page) =>
-      page.slots.some((slot) => slot.calibrated !== false)
+      page.slots.some(
+        (slot) => isCalibratableSlot(slot) && slot.calibrated !== false
+      )
     );
     if (!hasAnyCalibrated) {
       setOnboardingOpen(true);
@@ -285,8 +354,8 @@ export function MainWindow() {
 
   const handleOnboardingStartCalibration = useCallback(() => {
     dismissOnboarding();
-    setActiveView("calibration");
-  }, [dismissOnboarding]);
+    commitNavigate("calibration");
+  }, [dismissOnboarding, commitNavigate]);
 
   useEffect(() => {
     let disposed = false;
@@ -419,6 +488,7 @@ export function MainWindow() {
           pushToast("error", "配置校验未通过", validationError);
           return;
         }
+        ensureCalibrationExited(true);
         const validProfile = parsed as AppProfile;
         await handleSaveProfile(
           validProfile,
@@ -430,7 +500,7 @@ export function MainWindow() {
         pushToast("error", "解析配置 JSON 失败", message);
       }
     },
-    [handleSaveProfile, pushToast]
+    [ensureCalibrationExited, handleSaveProfile, pushToast]
   );
 
   const handleToggleSuspend = async () => {
@@ -480,13 +550,20 @@ export function MainWindow() {
           activeView={activeView}
           collapsed={railCollapsed}
           isCalibrating={state.mode === "calibrating"}
+          hasUnsavedChanges={viewDirty.dirty}
           checkingUpdate={checkingUpdate}
           updateResult={updateResult}
-          onSelect={setActiveView}
+          onSelect={requestSelectView}
           onToggleCollapse={() => setRailCollapsed((prev) => !prev)}
-          onQuickCalibrate={() => setActiveView("calibration")}
-          onCheckUpdate={() => void handleCheckUpdate(true)}
-          onOpenChangelog={() => setUpdateModalOpen(true)}
+          onQuickCalibrate={() => requestSelectView("calibration")}
+          onCheckUpdate={() => {
+            ensureCalibrationExited(true);
+            void handleCheckUpdate(true);
+          }}
+          onOpenChangelog={() => {
+            ensureCalibrationExited(true);
+            setUpdateModalOpen(true);
+          }}
         />
 
         <main
@@ -627,11 +704,11 @@ export function MainWindow() {
                     profile={profile}
                     alert={alert}
                     saving={saving}
-                    onNavigate={setActiveView}
+                    onNavigate={requestSelectView}
                     onSwitchLayout={handleSwitchLayout}
                     onExportProfile={handleExportProfile}
                     onImportProfileText={handleImportProfileText}
-                    onResetDefault={handleResetDefault}
+                    onResetDefault={handleResetDefaultSafe}
                   />
                 )}
                 {activeView === "calibration" && (
@@ -657,7 +734,8 @@ export function MainWindow() {
                     profile={profile}
                     saving={saving}
                     onSaveProfile={(next, title) => handleSaveProfile(next, title)}
-                    onResetDefault={handleResetDefault}
+                    onResetDefault={handleResetDefaultSafe}
+                    onDirtyStateChange={setViewDirty}
                   />
                 )}
                 {activeView === "bindings" && (
@@ -665,6 +743,7 @@ export function MainWindow() {
                     profile={profile}
                     saving={saving}
                     onSaveProfile={(next, title) => handleSaveProfile(next, title)}
+                    onDirtyStateChange={setViewDirty}
                   />
                 )}
               </motion.div>
@@ -672,6 +751,120 @@ export function MainWindow() {
           </div>
         </main>
       </div>
+
+      {/* Unsaved Draft Navigation Guard Modal */}
+      <AnimatePresence>
+        {pendingNavView !== null && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => {
+              if (!saving) setPendingNavView(null);
+            }}
+            style={{ backgroundColor: "var(--m3-scrim)" }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={SPRING_EXPRESSIVE}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                backgroundColor: "var(--m3-surface-card)",
+                boxShadow: "var(--m3-float-shadow)",
+                color: "var(--m3-text)",
+              }}
+              className="flex w-full max-w-[440px] flex-col gap-4 rounded-[26px] p-6"
+            >
+              <div className="flex items-start gap-3">
+                <span
+                  style={{
+                    backgroundColor: "var(--m3-warn-bg)",
+                    color: "var(--m3-warn-text)",
+                  }}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                >
+                  <IconShieldAlert className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="text-[16px] font-bold tracking-tight">
+                    当前页面有未保存的修改
+                  </h3>
+                  <p
+                    style={{ color: "var(--m3-text-muted)" }}
+                    className="mt-1 text-[12.5px] leading-relaxed"
+                  >
+                    {viewDirty.canSave
+                      ? "直接离开将丢弃尚未保存的曲线、键位或槽位草稿。是否先保存并热更新至引擎？"
+                      : "当前草稿存在尚未通过校验的字段，无法直接保存。请返回完善，或放弃修改后切换页面。"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setPendingNavView(null)}
+                  style={{
+                    backgroundColor: "var(--m3-surface-recessed)",
+                    color: "var(--m3-text)",
+                  }}
+                  className="m3-morph-pill px-4 py-1.5 text-[12px] font-semibold disabled:opacity-50"
+                >
+                  留在本页
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    const target = pendingNavView;
+                    setViewDirty({
+                      dirty: false,
+                      canSave: false,
+                      save: async () => false,
+                    });
+                    commitNavigate(target);
+                  }}
+                  style={{
+                    backgroundColor: "var(--m3-danger-bg)",
+                    color: "var(--m3-danger-text)",
+                  }}
+                  className="m3-morph-pill px-4 py-1.5 text-[12px] font-semibold disabled:opacity-50"
+                >
+                  放弃修改并切换
+                </button>
+                {viewDirty.canSave && (
+                  <motion.button
+                    type="button"
+                    disabled={saving}
+                    whileTap={{ scale: 0.96 }}
+                    transition={SPRING_SNAPPY}
+                    onClick={() => {
+                      const target = pendingNavView;
+                      void viewDirty.save().then((ok) => {
+                        if (ok) {
+                          commitNavigate(target);
+                        }
+                      });
+                    }}
+                    style={{
+                      backgroundColor: "var(--m3-primary)",
+                      color: "var(--m3-on-primary)",
+                    }}
+                    className="m3-morph-pill px-4 py-1.5 text-[12px] font-semibold disabled:opacity-50"
+                  >
+                    {saving ? "保存中..." : "保存并切换"}
+                  </motion.button>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <OnboardingModal
         open={onboardingOpen}

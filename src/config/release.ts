@@ -1,6 +1,10 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { isTauriRuntime } from "../ipc";
+import {
+  ipc,
+  type UpdateCheckResult,
+  type UpdateProgressEvent,
+} from "../ipc";
+
+export type { UpdateCheckResult, UpdateProgressEvent };
 
 export const APP_VERSION = "0.2.1";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
@@ -90,38 +94,6 @@ export const CHANGELOG: ChangelogRelease[] = [
     ],
   },
 ];
-
-export type UpdateCheckResult =
-  | {
-      status: "up_to_date";
-      currentVersion: string;
-      latestVersion: string;
-      releaseUrl: string;
-    }
-  | {
-      status: "update_available";
-      currentVersion: string;
-      latestVersion: string;
-      publishedAt: string;
-      notes: string;
-      downloadUrl: string;
-      hasExeAsset: boolean;
-      assetName: string | null;
-      releaseUrl: string;
-      canAutoInstall?: boolean;
-    }
-  | {
-      status: "no_release";
-      currentVersion: string;
-      message: string;
-      releaseUrl: string;
-    }
-  | {
-      status: "error";
-      currentVersion: string;
-      message: string;
-      releaseUrl: string;
-    };
 
 export interface ParsedSemver {
   major: number;
@@ -277,28 +249,17 @@ async function checkGitHubUpdateViaFetch(): Promise<UpdateCheckResult> {
 }
 
 export async function checkGitHubUpdate(): Promise<UpdateCheckResult> {
-  if (isTauriRuntime()) {
-    try {
-      return await invoke<UpdateCheckResult>("check_for_updates");
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return {
-        status: "error",
-        currentVersion: APP_VERSION,
-        message: `检查更新调用失败（${detail}）`,
-        releaseUrl: GITHUB_RELEASES_PAGE,
-      };
-    }
+  try {
+    return await ipc.checkForUpdates(checkGitHubUpdateViaFetch);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      status: "error",
+      currentVersion: APP_VERSION,
+      message: `检查更新调用失败（${detail}）`,
+      releaseUrl: GITHUB_RELEASES_PAGE,
+    };
   }
-
-  return checkGitHubUpdateViaFetch();
-}
-
-export interface UpdateProgressEvent {
-  stage: "downloading" | "installing" | "restarting" | "error";
-  downloadedBytes: number;
-  totalBytes: number | null;
-  message?: string;
 }
 
 /**
@@ -306,34 +267,18 @@ export interface UpdateProgressEvent {
  * 非 Tauri 浏览器预览环境降级为 window.open。
  */
 export async function openExternalUrl(url: string): Promise<void> {
-  if (isTauriRuntime()) {
-    await invoke<void>("open_external_url", { url });
-    return;
-  }
-  const opened = window.open(url, "_blank", "noopener,noreferrer");
-  if (!opened) {
-    throw new Error("浏览器拦截了新标签页，请使用「复制链接」手动打开");
-  }
+  await ipc.openExternalUrl(url);
 }
 
 /**
  * 触发 Tauri 原生自动更新：下载校验 NSIS 安装包、释放看门狗与单实例锁并重启安装。
  */
 export async function installAppUpdate(): Promise<void> {
-  if (!isTauriRuntime()) {
-    throw new Error("浏览器预览环境不支持自动安装更新，请前往 GitHub Release 下载");
-  }
-  await invoke<void>("install_update");
+  await ipc.installUpdate();
 }
 
 export async function listenUpdateProgress(
   handler: (event: UpdateProgressEvent) => void
 ): Promise<() => void> {
-  if (!isTauriRuntime()) {
-    return () => {};
-  }
-  const unlisten = await listen<UpdateProgressEvent>("update_progress", (ev) => {
-    handler(ev.payload);
-  });
-  return unlisten;
+  return ipc.subscribe("update_progress", handler);
 }

@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   APP_VERSION,
@@ -64,6 +65,18 @@ export function UpdateModal({
   onCopyUrl,
 }: UpdateModalProps) {
   const isBusy = checking || installing;
+
+  useEffect(() => {
+    if (!open || installing) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, installing, onClose]);
   const progressPercent =
     installProgress &&
     installProgress.totalBytes &&

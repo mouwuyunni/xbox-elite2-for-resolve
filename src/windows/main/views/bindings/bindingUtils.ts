@@ -1,7 +1,9 @@
 import {
   cloneProfile,
+  isCalibratableSlot,
   isSupportedScanCodeKey,
   resolveLayouts,
+  syncProfileLayouts,
   type AnchorKind,
   type AnchorSlot,
   type AppProfile,
@@ -123,7 +125,84 @@ export const PRIMARY_KEY_GROUPS: Array<{ label: string; keys: string[] }> = [
     label: "功能键 F1–F12",
     keys: Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
   },
+  {
+    label: "扩展功能键 F13–F24",
+    keys: Array.from({ length: 12 }, (_, i) => `F${i + 13}`),
+  },
 ];
+
+const MODIFIER_ALIAS_MAP: Record<string, (typeof MODIFIER_KEYS)[number]> = {
+  CTRL: "Ctrl",
+  CONTROL: "Ctrl",
+  LCTRL: "Ctrl",
+  SHIFT: "Shift",
+  LSHIFT: "Shift",
+  ALT: "Alt",
+  LALT: "Alt",
+  WIN: "Win",
+  SUPER: "Win",
+  LWIN: "Win",
+};
+
+const PRIMARY_ALIAS_MAP: Record<string, string> = {
+  SPACE: "Space",
+  ENTER: "Enter",
+  RETURN: "Enter",
+  ESC: "Esc",
+  ESCAPE: "Esc",
+  TAB: "Tab",
+  BACKSPACE: "Backspace",
+  DELETE: "Delete",
+  DEL: "Delete",
+  INSERT: "Insert",
+  INS: "Insert",
+  HOME: "Home",
+  END: "End",
+  PAGEUP: "PageUp",
+  PGUP: "PageUp",
+  PAGEDOWN: "PageDown",
+  PGDN: "PageDown",
+  UP: "Up",
+  ARROWUP: "Up",
+  DOWN: "Down",
+  ARROWDOWN: "Down",
+  LEFT: "Left",
+  ARROWLEFT: "Left",
+  RIGHT: "Right",
+  ARROWRIGHT: "Right",
+  MINUS: "-",
+  EQUAL: "=",
+};
+
+export function splitChordKeys(keys: string[]): {
+  mods: string[];
+  primary: string;
+} {
+  const mods: string[] = [];
+  let primary = "";
+  for (const raw of keys) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const upper = trimmed.toUpperCase();
+    const modCanonical = MODIFIER_ALIAS_MAP[upper];
+    if (modCanonical) {
+      if (!mods.includes(modCanonical)) {
+        mods.push(modCanonical);
+      }
+      continue;
+    }
+    if (PRIMARY_ALIAS_MAP[upper]) {
+      primary = PRIMARY_ALIAS_MAP[upper];
+    } else if (upper.length === 1 && /^[A-Z0-9]$/.test(upper)) {
+      primary = upper;
+    } else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(upper)) {
+      primary = upper;
+    } else {
+      primary = trimmed;
+    }
+  }
+  return { mods, primary };
+}
 
 export const RESOLVE_CHORD_PRESETS: Array<{ label: string; keys: string[] }> = [
   { label: "单节点对比", keys: ["Ctrl", "D"] },
@@ -303,20 +382,75 @@ export function summarizeTrigger(trigger: TriggerConfig): {
 export interface DiscoveredHoldLayer {
   hostKey: string;
   viaTapHold: boolean;
+  inCursorOnly: boolean;
   layer: HoldLayerConfig;
+}
+
+function extractTriggerHoldLayer(trigger: TriggerConfig): {
+  viaTapHold: boolean;
+  layer: HoldLayerConfig;
+} | null {
+  if (trigger.type === "hold_layer") {
+    return { viaTapHold: false, layer: trigger };
+  }
+  if (trigger.type === "tap_hold" && trigger.onHoldLayer) {
+    return { viaTapHold: true, layer: trigger.onHoldLayer };
+  }
+  return null;
 }
 
 export function collectHoldLayers(profile: AppProfile | null): DiscoveredHoldLayer[] {
   if (!profile) return [];
   const result: DiscoveredHoldLayer[] = [];
+  const seenIds = new Set<string>();
+
   for (const [key, trigger] of Object.entries(profile.bindings)) {
-    if (trigger.type === "hold_layer") {
-      result.push({ hostKey: key, viaTapHold: false, layer: trigger });
-    } else if (trigger.type === "tap_hold" && trigger.onHoldLayer) {
-      result.push({ hostKey: key, viaTapHold: true, layer: trigger.onHoldLayer });
+    const found = extractTriggerHoldLayer(trigger);
+    if (found && !seenIds.has(found.layer.layerId)) {
+      seenIds.add(found.layer.layerId);
+      result.push({
+        hostKey: key,
+        viaTapHold: found.viaTapHold,
+        inCursorOnly: false,
+        layer: found.layer,
+      });
     }
   }
+
+  for (const [key, trigger] of Object.entries(profile.cursorOverrides ?? {})) {
+    const found = extractTriggerHoldLayer(trigger);
+    if (found && !seenIds.has(found.layer.layerId)) {
+      seenIds.add(found.layer.layerId);
+      result.push({
+        hostKey: key,
+        viaTapHold: found.viaTapHold,
+        inCursorOnly: true,
+        layer: found.layer,
+      });
+    }
+  }
+
   return result;
+}
+
+export function getUsedLayerIdsInScope(
+  profile: AppProfile | null,
+  scopeKind: "base" | "cursor",
+  excludeButtonKey?: string
+): Set<string> {
+  const used = new Set<string>();
+  if (!profile) return used;
+  const table =
+    scopeKind === "base" ? profile.bindings : profile.cursorOverrides ?? {};
+  const excluded = excludeButtonKey?.trim().toUpperCase();
+  for (const [key, trigger] of Object.entries(table)) {
+    if (excluded && key.toUpperCase() === excluded) continue;
+    const found = extractTriggerHoldLayer(trigger);
+    if (found) {
+      used.add(found.layer.layerId);
+    }
+  }
+  return used;
 }
 
 export type LayerScope =
@@ -324,19 +458,60 @@ export type LayerScope =
   | { kind: "cursor" }
   | { kind: "hold_layer"; layerId: string; cursorOnly: boolean };
 
-function locateMutableHoldLayer(
+function locateAllMutableHoldLayers(
   profile: AppProfile,
   layerId: string
-): HoldLayerConfig | null {
-  for (const trigger of Object.values(profile.bindings)) {
-    if (trigger.type === "hold_layer" && trigger.layerId === layerId) {
-      return trigger;
-    }
-    if (trigger.type === "tap_hold" && trigger.onHoldLayer?.layerId === layerId) {
-      return trigger.onHoldLayer;
+): HoldLayerConfig[] {
+  const matches: HoldLayerConfig[] = [];
+  for (const table of [profile.bindings, profile.cursorOverrides]) {
+    if (!table) continue;
+    for (const trigger of Object.values(table)) {
+      const found = extractTriggerHoldLayer(trigger);
+      if (found && found.layer.layerId === layerId) {
+        matches.push(found.layer);
+      }
     }
   }
-  return null;
+  return matches;
+}
+
+function syncSiblingHoldLayers(
+  profile: AppProfile,
+  oldLayerId: string,
+  updatedLayer: HoldLayerConfig,
+  skipTarget: HoldLayerConfig
+): void {
+  for (const sibling of locateAllMutableHoldLayers(profile, oldLayerId)) {
+    if (sibling === skipTarget) continue;
+    sibling.layerId = updatedLayer.layerId;
+    sibling.layerLabel = updatedLayer.layerLabel;
+    if (updatedLayer.sensitivityScale !== undefined) {
+      sibling.sensitivityScale = updatedLayer.sensitivityScale;
+    } else {
+      delete sibling.sensitivityScale;
+    }
+    if (updatedLayer.lockAxes !== undefined) {
+      sibling.lockAxes = updatedLayer.lockAxes;
+    } else {
+      delete sibling.lockAxes;
+    }
+    if (updatedLayer.onEnter !== undefined) {
+      sibling.onEnter = structuredClone(updatedLayer.onEnter);
+    } else {
+      delete sibling.onEnter;
+    }
+    if (updatedLayer.onExit !== undefined) {
+      sibling.onExit = structuredClone(updatedLayer.onExit);
+    } else {
+      delete sibling.onExit;
+    }
+    sibling.overrides = structuredClone(updatedLayer.overrides);
+    if (updatedLayer.cursorOverrides) {
+      sibling.cursorOverrides = structuredClone(updatedLayer.cursorOverrides);
+    } else {
+      delete sibling.cursorOverrides;
+    }
+  }
 }
 
 export function setLayerBinding(
@@ -347,22 +522,51 @@ export function setLayerBinding(
 ): AppProfile {
   const next = cloneProfile(profile);
   const normalizedKey = buttonKey.trim().toUpperCase();
+  const clonedTrigger = structuredClone(trigger);
+
   if (scope.kind === "base") {
-    next.bindings[normalizedKey] = trigger;
+    const prevFound = next.bindings[normalizedKey]
+      ? extractTriggerHoldLayer(next.bindings[normalizedKey])
+      : null;
+    next.bindings[normalizedKey] = clonedTrigger;
+    const nextFound = extractTriggerHoldLayer(clonedTrigger);
+    if (prevFound && nextFound) {
+      syncSiblingHoldLayers(
+        next,
+        prevFound.layer.layerId,
+        nextFound.layer,
+        nextFound.layer
+      );
+    }
     return next;
   }
+
   if (scope.kind === "cursor") {
     next.cursorOverrides = next.cursorOverrides ?? {};
-    next.cursorOverrides[normalizedKey] = trigger;
+    const prevFound = next.cursorOverrides[normalizedKey]
+      ? extractTriggerHoldLayer(next.cursorOverrides[normalizedKey])
+      : null;
+    next.cursorOverrides[normalizedKey] = clonedTrigger;
+    const nextFound = extractTriggerHoldLayer(clonedTrigger);
+    if (prevFound && nextFound) {
+      syncSiblingHoldLayers(
+        next,
+        prevFound.layer.layerId,
+        nextFound.layer,
+        nextFound.layer
+      );
+    }
     return next;
   }
-  const layer = locateMutableHoldLayer(next, scope.layerId);
-  if (!layer) return next;
-  if (scope.cursorOnly) {
-    layer.cursorOverrides = layer.cursorOverrides ?? {};
-    layer.cursorOverrides[normalizedKey] = trigger;
-  } else {
-    layer.overrides[normalizedKey] = trigger;
+
+  const layers = locateAllMutableHoldLayers(next, scope.layerId);
+  for (const layer of layers) {
+    if (scope.cursorOnly) {
+      layer.cursorOverrides = layer.cursorOverrides ?? {};
+      layer.cursorOverrides[normalizedKey] = structuredClone(clonedTrigger);
+    } else {
+      layer.overrides[normalizedKey] = structuredClone(clonedTrigger);
+    }
   }
   return next;
 }
@@ -384,14 +588,15 @@ export function deleteLayerBinding(
     }
     return next;
   }
-  const layer = locateMutableHoldLayer(next, scope.layerId);
-  if (!layer) return next;
-  if (scope.cursorOnly) {
-    if (layer.cursorOverrides) {
-      delete layer.cursorOverrides[normalizedKey];
+  const layers = locateAllMutableHoldLayers(next, scope.layerId);
+  for (const layer of layers) {
+    if (scope.cursorOnly) {
+      if (layer.cursorOverrides) {
+        delete layer.cursorOverrides[normalizedKey];
+      }
+    } else {
+      delete layer.overrides[normalizedKey];
     }
-  } else {
-    delete layer.overrides[normalizedKey];
   }
   return next;
 }
@@ -402,24 +607,52 @@ export function updateHoldLayerMeta(
   patch: Partial<
     Pick<
       HoldLayerConfig,
-      "layerLabel" | "sensitivityScale" | "lockAxes" | "onEnter" | "onExit"
+      | "layerId"
+      | "layerLabel"
+      | "sensitivityScale"
+      | "lockAxes"
+      | "onEnter"
+      | "onExit"
     >
   >
 ): AppProfile {
   const next = cloneProfile(profile);
-  const layer = locateMutableHoldLayer(next, layerId);
-  if (!layer) return next;
-  if (patch.layerLabel !== undefined) layer.layerLabel = patch.layerLabel;
-  if ("sensitivityScale" in patch) layer.sensitivityScale = patch.sensitivityScale;
-  if ("lockAxes" in patch) layer.lockAxes = patch.lockAxes;
-  if ("onEnter" in patch) layer.onEnter = patch.onEnter;
-  if ("onExit" in patch) layer.onExit = patch.onExit;
+  const layers = locateAllMutableHoldLayers(next, layerId);
+  for (const layer of layers) {
+    if (patch.layerId !== undefined && patch.layerId.trim().length > 0) {
+      layer.layerId = patch.layerId.trim();
+    }
+    if (patch.layerLabel !== undefined) layer.layerLabel = patch.layerLabel;
+    if ("sensitivityScale" in patch) layer.sensitivityScale = patch.sensitivityScale;
+    if ("lockAxes" in patch) layer.lockAxes = patch.lockAxes;
+    if ("onEnter" in patch) {
+      layer.onEnter = patch.onEnter ? structuredClone(patch.onEnter) : undefined;
+    }
+    if ("onExit" in patch) {
+      layer.onExit = patch.onExit ? structuredClone(patch.onExit) : undefined;
+    }
+  }
   return next;
+}
+
+export function createDefaultHoldLayerConfig(
+  existing?: HoldLayerConfig
+): HoldLayerConfig {
+  if (existing) return structuredClone(existing);
+  return {
+    type: "hold_layer",
+    layerId: `custom_layer_${Date.now().toString(36).slice(-4)}`,
+    layerLabel: "自定义修饰层",
+    sensitivityScale: 0.35,
+    lockAxes: false,
+    overrides: {},
+  };
 }
 
 export function createDefaultTrigger(
   type: TriggerConfig["type"],
-  existing?: TriggerConfig
+  existing?: TriggerConfig,
+  preservedLayer?: HoldLayerConfig
 ): TriggerConfig {
   switch (type) {
     case "instant":
@@ -427,9 +660,9 @@ export function createDefaultTrigger(
         type: "instant",
         action:
           existing?.type === "tap_hold" && existing.onTap.length > 0
-            ? existing.onTap
+            ? structuredClone(existing.onTap)
             : existing?.type === "momentary_toggle" && existing.onPress.length > 0
-              ? existing.onPress
+              ? structuredClone(existing.onPress)
               : [{ type: "keyChord", keys: ["Ctrl", "D"] }],
       };
     case "tap_hold":
@@ -438,32 +671,28 @@ export function createDefaultTrigger(
         holdMs: existing?.type === "tap_hold" ? existing.holdMs : 220,
         onTap:
           existing?.type === "instant"
-            ? existing.action
+            ? structuredClone(existing.action)
             : [{ type: "keyChord", keys: ["Space"] }],
-        onHold: [{ type: "keyChord", keys: ["Shift", "D"] }],
+        onHold: preservedLayer
+          ? []
+          : [{ type: "keyChord", keys: ["Shift", "D"] }],
+        ...(preservedLayer ? { onHoldLayer: structuredClone(preservedLayer) } : {}),
       };
     case "momentary_toggle":
       return {
         type: "momentary_toggle",
         onPress:
           existing?.type === "instant" && existing.action.length > 0
-            ? existing.action
+            ? structuredClone(existing.action)
             : [{ type: "keyChord", keys: ["Ctrl", "D"] }],
         onRelease:
           existing?.type === "instant" && existing.action.length > 0
-            ? existing.action
+            ? structuredClone(existing.action)
             : [{ type: "keyChord", keys: ["Ctrl", "D"] }],
       };
     case "hold_layer":
-      if (existing?.type === "hold_layer") return existing;
-      return {
-        type: "hold_layer",
-        layerId: `custom_layer_${Date.now().toString(36).slice(-4)}`,
-        layerLabel: "自定义修饰层",
-        sensitivityScale: 0.35,
-        lockAxes: false,
-        overrides: {},
-      };
+      if (existing?.type === "hold_layer") return structuredClone(existing);
+      return createDefaultHoldLayerConfig(preservedLayer);
   }
 }
 
@@ -519,8 +748,8 @@ export function updateSlotPage(
   const next = cloneProfile(profile);
   const page = next.pages.find((p) => p.id === pageId);
   if (!page) return next;
-  if (patch.name !== undefined && patch.name.trim().length > 0) {
-    page.name = patch.name.trim();
+  if (patch.name !== undefined) {
+    page.name = patch.name;
   }
   if (patch.stickBinding !== undefined) {
     page.stickBinding = patch.stickBinding;
@@ -588,15 +817,17 @@ export function addAnchorSlot(
   page.slots.push(slot);
 
   const layouts = resolveLayouts(next);
-  const activeLayout = layouts.find((l) => l.id === next.activeLayoutId);
-  if (activeLayout) {
-    activeLayout.coords[slot.id] = {
-      pos: { relX: 0, relY: 0 },
-      calibrated: isRepeat ? true : false,
-    };
+  if (!isRepeat) {
+    const activeLayout = layouts.find((l) => l.id === next.activeLayoutId);
+    if (activeLayout) {
+      activeLayout.coords[slot.id] = {
+        pos: { relX: 0, relY: 0 },
+        calibrated: false,
+      };
+    }
   }
   next.layouts = layouts;
-  return { nextProfile: next, slot };
+  return { nextProfile: syncProfileLayouts(next), slot };
 }
 
 export function updateAnchorSlot(
@@ -606,12 +837,14 @@ export function updateAnchorSlot(
   patch: Partial<AnchorSlotInput>
 ): AppProfile {
   const next = cloneProfile(profile);
+  const layouts = resolveLayouts(next);
+  next.layouts = layouts;
   const page = next.pages.find((p) => p.id === pageId);
   const slot = page?.slots.find((s) => s.id === slotId);
   if (!slot) return next;
 
-  if (patch.label !== undefined && patch.label.trim().length > 0) {
-    slot.label = patch.label.trim();
+  if (patch.label !== undefined) {
+    slot.label = patch.label;
   }
   if (patch.button !== undefined) {
     slot.button = patch.button;
@@ -624,6 +857,7 @@ export function updateAnchorSlot(
     }
   }
   if (patch.kind !== undefined) {
+    const prevKind = slot.kind;
     slot.kind = patch.kind;
     if (patch.kind === "key_repeat_1d") {
       slot.repeatConfig =
@@ -631,12 +865,68 @@ export function updateAnchorSlot(
       slot.calibrated = true;
     } else {
       delete slot.repeatConfig;
+      if (prevKind === "key_repeat_1d") {
+        // Ensure zero-origin slots converted from key_repeat_1d back to drag require calibration
+        for (const layout of layouts) {
+          const entry = layout.coords[slot.id];
+          if (
+            entry &&
+            entry.pos.relX === 0 &&
+            entry.pos.relY === 0 &&
+            !entry.secondaryPos &&
+            !entry.resetPos &&
+            !entry.panelSwitchPos
+          ) {
+            entry.calibrated = false;
+          }
+        }
+        const activeLayout = layouts.find((l) => l.id === next.activeLayoutId);
+        if (activeLayout && !activeLayout.coords[slot.id]) {
+          activeLayout.coords[slot.id] = {
+            pos: { relX: 0, relY: 0 },
+            calibrated: false,
+          };
+        }
+      }
     }
   } else if (patch.repeatConfig !== undefined && slot.kind === "key_repeat_1d") {
     slot.repeatConfig = patch.repeatConfig;
   }
 
-  return next;
+  return syncProfileLayouts(next);
+}
+
+/**
+ * Merges an external layout/coordinate update (e.g. controller `prev_layout` / `next_layout`)
+ * into an unsaved BindingsView draft without clobbering edited bindings or slot definitions.
+ */
+export function mergeExternalLayoutIntoDraft(
+  draft: AppProfile,
+  incoming: AppProfile
+): AppProfile {
+  const next = cloneProfile(draft);
+  const validDragSlotIds = new Set(
+    next.pages
+      .flatMap((p) => p.slots)
+      .filter(isCalibratableSlot)
+      .map((s) => s.id)
+  );
+  const incomingLayouts = resolveLayouts(incoming);
+  next.activeLayoutId = incoming.activeLayoutId;
+  next.layouts = incomingLayouts.map((incLayout) => {
+    const filteredCoords: typeof incLayout.coords = {};
+    for (const [slotId, coords] of Object.entries(incLayout.coords)) {
+      if (validDragSlotIds.has(slotId)) {
+        filteredCoords[slotId] = structuredClone(coords);
+      }
+    }
+    return {
+      id: incLayout.id,
+      name: incLayout.name,
+      coords: filteredCoords,
+    };
+  });
+  return syncProfileLayouts(next);
 }
 
 export function deleteAnchorSlot(

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ipc,
+  isCalibratableSlot,
   useCoordPicked,
   type AnchorSlot,
   type AppProfile,
@@ -106,6 +107,7 @@ export function useCalibrationSession({
 
   const startSinglePick = useCallback(
     (slot: AnchorSlot, field: CoordField) => {
+      if (!isCalibratableSlot(slot)) return;
       clearScheduledAdvance();
       const sessionId = ++sessionIdRef.current;
       advancingRef.current = true;
@@ -122,10 +124,16 @@ export function useCalibrationSession({
       const page = current?.pages.find((item) => item.id === pageId);
       if (!page || page.slots.length === 0) return;
 
+      const calibratable = page.slots.filter(isCalibratableSlot);
+      if (calibratable.length === 0) {
+        pushToast("info", "本页均为免标定连发槽位", "变频连发轴无需拾取屏幕坐标");
+        return;
+      }
+
       clearScheduledAdvance();
       const sessionId = ++sessionIdRef.current;
-      const uncalibrated = page.slots.filter((slot) => slot.calibrated === false);
-      const targets = uncalibrated.length > 0 ? uncalibrated : page.slots;
+      const uncalibrated = calibratable.filter((slot) => slot.calibrated === false);
+      const targets = uncalibrated.length > 0 ? uncalibrated : calibratable;
       const [first, ...rest] = targets;
 
       advancingRef.current = true;
@@ -142,16 +150,21 @@ export function useCalibrationSession({
     [clearScheduledAdvance, startStep, pushToast]
   );
 
-  const cancelPick = useCallback(async () => {
-    resetSessionLocal();
-    try {
-      await ipc.cancelCoordPick();
-      pushToast("info", "已取消坐标拾取");
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      pushToast("error", "取消拾取失败", message);
-    }
-  }, [pushToast, resetSessionLocal]);
+  const cancelPick = useCallback(
+    async (options?: { silent?: boolean; reason?: string }) => {
+      resetSessionLocal();
+      try {
+        await ipc.cancelCoordPick();
+        if (!options?.silent) {
+          pushToast("info", options?.reason ?? "已取消坐标拾取");
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        pushToast("error", "取消拾取失败", message);
+      }
+    },
+    [pushToast, resetSessionLocal]
+  );
 
   const handleCoordPicked = useCallback(
     (result: CoordPickResult) => {

@@ -126,7 +126,8 @@ export function clampDraggedPoint(
 export function insertControlPoint(
   points: CurveControlPoint[],
   targetX: number,
-  targetY: number
+  targetY: number,
+  evalFallbackY?: (x: number) => number
 ): { next: CurveControlPoint[]; insertedIndex: number } | null {
   if (points.length >= MAX_CONTROL_POINTS) return null;
 
@@ -169,7 +170,8 @@ export function insertControlPoint(
     const midX = clamp(round3((lo + hi) * 0.5), lo, hi);
     const yMin = insertAt === 0 ? 0 : points[insertAt - 1].y;
     const yMax = insertAt === points.length ? 1 : points[insertAt].y;
-    const midY = clamp(round3(clamp(targetY, yMin, yMax)), yMin, yMax);
+    const desiredY = evalFallbackY ? evalFallbackY(midX) : targetY;
+    const midY = clamp(round3(clamp(desiredY, yMin, yMax)), yMin, yMax);
     const next = [...points];
     next.splice(insertAt, 0, { x: midX, y: midY });
     return { next, insertedIndex: insertAt };
@@ -178,7 +180,11 @@ export function insertControlPoint(
   const yMin = insertAt === 0 ? 0 : points[insertAt - 1].y;
   const yMax = insertAt === points.length ? 1 : points[insertAt].y;
   const finalX = clamp(round3(clamp(clampedX, xMin, xMax)), xMin, xMax);
-  const finalY = clamp(round3(clamp(targetY, yMin, yMax)), yMin, yMax);
+  const desiredY =
+    Math.abs(finalX - clampedX) > 1e-6 && evalFallbackY
+      ? evalFallbackY(finalX)
+      : targetY;
+  const finalY = clamp(round3(clamp(desiredY, yMin, yMax)), yMin, yMax);
 
   const next = [...points];
   next.splice(insertAt, 0, { x: finalX, y: finalY });

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { syncProfileLayouts } from "./defaultProfile";
 import { mockBackend } from "./mock";
 import type {
   AppProfile,
   CoordPickResult,
+  DiagnosticsReport,
   IpcEventMap,
   IpcEventName,
   RuntimeState,
   TelemetryFrame,
   UnlistenFn,
+  UpdateCheckResult,
   WatchdogAlert,
 } from "./types";
 
@@ -111,7 +114,7 @@ export const ipc = {
     return invoke<void>("restart_as_admin");
   },
 
-  async exportDiagnostics(): Promise<import("./types").DiagnosticsReport> {
+  async exportDiagnostics(): Promise<DiagnosticsReport> {
     if (isMockMode()) {
       return {
         generatedAt: new Date().toISOString(),
@@ -121,7 +124,7 @@ export const ipc = {
           "[XD Resolve Mock Diagnostics]\nMode: Browser Mock Preview\nOS: Windows\nResolve Focused: false",
       };
     }
-    return invoke<import("./types").DiagnosticsReport>("export_diagnostics");
+    return invoke<DiagnosticsReport>("export_diagnostics");
   },
 
   async openLogsDir(): Promise<void> {
@@ -129,6 +132,33 @@ export const ipc = {
       throw new Error("浏览器预览环境无法打开本地日志目录");
     }
     return invoke<void>("open_logs_dir");
+  },
+
+  async checkForUpdates(
+    browserFallback: () => Promise<UpdateCheckResult>
+  ): Promise<UpdateCheckResult> {
+    if (isMockMode()) {
+      return browserFallback();
+    }
+    return invoke<UpdateCheckResult>("check_for_updates");
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (isMockMode()) {
+      const opened = window.open(url, "_blank", "noopener,noreferrer");
+      if (!opened) {
+        throw new Error("浏览器拦截了新标签页，请使用「复制链接」手动打开");
+      }
+      return;
+    }
+    return invoke<void>("open_external_url", { url });
+  },
+
+  async installUpdate(): Promise<void> {
+    if (isMockMode()) {
+      throw new Error("浏览器预览环境不支持自动安装更新，请前往 GitHub Release 下载");
+    }
+    return invoke<void>("install_update");
   },
 
   async subscribe<K extends IpcEventName>(
@@ -229,17 +259,19 @@ export function useProfile(): {
 
   const save = useCallback(async (next: AppProfile) => {
     const seq = ++seqRef.current;
-    await ipc.saveProfile(next);
+    const normalized = syncProfileLayouts(next);
+    await ipc.saveProfile(normalized);
     if (seqRef.current === seq) {
-      setProfile(next);
+      setProfile(normalized);
     }
   }, []);
 
   const resetDefault = useCallback(async () => {
     const seq = ++seqRef.current;
     const next = await ipc.resetDefaultProfile();
+    const normalized = syncProfileLayouts(next);
     if (seqRef.current === seq) {
-      setProfile(next);
+      setProfile(normalized);
     }
   }, []);
 

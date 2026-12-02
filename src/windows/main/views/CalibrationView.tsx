@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  isCalibratableSlot,
   isMockMode,
   mockBackend,
   resolveLayouts,
@@ -76,6 +77,7 @@ export function CalibrationView({
   const [creatingLayout, setCreatingLayout] = useState(false);
   const [newLayoutName, setNewLayoutName] = useState("");
   const [copyCurrentCoords, setCopyCurrentCoords] = useState(true);
+  const [confirmDeleteLayoutId, setConfirmDeleteLayoutId] = useState<string | null>(null);
 
   const isCalibrating = state.mode === "calibrating";
   const mock = isMockMode();
@@ -91,6 +93,19 @@ export function CalibrationView({
   };
 
   const pages = profile?.pages ?? [];
+
+  useEffect(() => {
+    if (selectedPageId !== "all" && !pages.some((p) => p.id === selectedPageId)) {
+      setSelectedPageId("all");
+    }
+  }, [pages, selectedPageId]);
+
+  useEffect(() => {
+    if (confirmDeleteLayoutId && !layouts.some((l) => l.id === confirmDeleteLayoutId)) {
+      setConfirmDeleteLayoutId(null);
+    }
+  }, [layouts, confirmDeleteLayoutId]);
+
   const visiblePages = useMemo(
     () =>
       selectedPageId === "all"
@@ -100,7 +115,7 @@ export function CalibrationView({
   );
 
   const stats = useMemo(() => {
-    const all = pages.flatMap((page) => page.slots);
+    const all = pages.flatMap((page) => page.slots).filter(isCalibratableSlot);
     const done = all.filter((slot) => slot.calibrated !== false).length;
     return { done, total: all.length };
   }, [pages]);
@@ -216,9 +231,13 @@ export function CalibrationView({
                         type="button"
                         disabled={saving}
                         title={`删除布局「${layout.name}」`}
-                        onClick={() => onDeleteLayout(layout.id)}
+                        onClick={() =>
+                          setConfirmDeleteLayoutId((prev) =>
+                            prev === layout.id ? null : layout.id
+                          )
+                        }
                         style={{ color: "var(--m3-text-subtle)" }}
-                        className="flex h-5 w-5 items-center justify-center rounded-full opacity-65 transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626] hover:opacity-100"
+                        className="ml-0.5 flex h-5 w-5 items-center justify-center rounded-full opacity-65 transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626] hover:opacity-100"
                       >
                         <IconClose className="h-2.5 w-2.5" />
                       </button>
@@ -241,6 +260,62 @@ export function CalibrationView({
               {creatingLayout ? "收起" : "+ 新建布局"}
             </button>
           </div>
+
+          <AnimatePresence>
+            {confirmDeleteLayoutId && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={SPRING_EXPRESSIVE}
+                className="overflow-hidden"
+              >
+                <div
+                  style={{ backgroundColor: "var(--m3-danger-banner-bg)" }}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] px-3.5 py-2 text-[11.5px]"
+                >
+                  <span
+                    style={{ color: "var(--m3-danger-text)" }}
+                    className="font-semibold"
+                  >
+                    确认删除布局「
+                    {layouts.find((l) => l.id === confirmDeleteLayoutId)?.name ??
+                      confirmDeleteLayoutId}
+                    」及其全部已拾取坐标？
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        const targetId = confirmDeleteLayoutId;
+                        setConfirmDeleteLayoutId(null);
+                        onDeleteLayout(targetId);
+                      }}
+                      style={{
+                        backgroundColor: "var(--m3-danger-text)",
+                        color: "#FFFFFF",
+                      }}
+                      className="m3-morph-pill px-3 py-1 text-[11px] font-semibold disabled:opacity-50"
+                    >
+                      确认删除
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteLayoutId(null)}
+                      style={{
+                        backgroundColor: "var(--m3-surface-card)",
+                        color: "var(--m3-text-muted)",
+                      }}
+                      className="m3-morph-pill px-2.5 py-1 text-[11px] font-medium"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <AnimatePresence>
             {creatingLayout && (
@@ -388,10 +463,11 @@ export function CalibrationView({
       {/* Bento cards per SlotPage */}
       <div className="grid grid-cols-12 gap-4">
         {visiblePages.map((page, pageIndex) => {
-          const calibratedCount = page.slots.filter(
+          const calibratableSlots = page.slots.filter(isCalibratableSlot);
+          const calibratedCount = calibratableSlots.filter(
             (slot) => slot.calibrated !== false
           ).length;
-          const uncalibratedCount = page.slots.length - calibratedCount;
+          const uncalibratedCount = calibratableSlots.length - calibratedCount;
 
           return (
             <motion.section
@@ -418,35 +494,40 @@ export function CalibrationView({
                     style={{ color: "var(--m3-text-subtle)" }}
                     className="font-mono text-[11.5px]"
                   >
-                    {calibratedCount} / {page.slots.length}
+                    {calibratableSlots.length > 0
+                      ? `${calibratedCount} / ${calibratableSlots.length}`
+                      : "免标定页"}
                   </span>
                 </div>
 
-                <motion.button
-                  type="button"
-                  disabled={saving || isCalibrating}
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.96 }}
-                  transition={SPRING_SNAPPY}
-                  onClick={() => onStartGuidedPage(page.id)}
-                  style={{
-                    backgroundColor: "var(--m3-primary-container)",
-                    color: "var(--m3-on-primary-container)",
-                  }}
-                  className="m3-morph-pill flex items-center gap-1.5 px-4 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
-                >
-                  <IconSparkles className="h-3.5 w-3.5" />
-                  <span>
-                    {uncalibratedCount > 0
-                      ? `连续标定本页未标定主锚点 (${uncalibratedCount})`
-                      : "重新连续标定本页主锚点"}
-                  </span>
-                </motion.button>
+                {calibratableSlots.length > 0 && (
+                  <motion.button
+                    type="button"
+                    disabled={saving || isCalibrating}
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.96 }}
+                    transition={SPRING_SNAPPY}
+                    onClick={() => onStartGuidedPage(page.id)}
+                    style={{
+                      backgroundColor: "var(--m3-primary-container)",
+                      color: "var(--m3-on-primary-container)",
+                    }}
+                    className="m3-morph-pill flex items-center gap-1.5 px-4 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
+                  >
+                    <IconSparkles className="h-3.5 w-3.5" />
+                    <span>
+                      {uncalibratedCount > 0
+                        ? `连续标定本页未标定主锚点 (${uncalibratedCount})`
+                        : "重新连续标定本页主锚点"}
+                    </span>
+                  </motion.button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {page.slots.map((slot) => {
-                  const calibrated = slot.calibrated !== false;
+                  const isRepeatSlot = !isCalibratableSlot(slot);
+                  const calibrated = isRepeatSlot || slot.calibrated !== false;
                   const isSlotPicking =
                     isCalibrating && pendingPick?.slotId === slot.id;
                   const isActiveRuntime = state.activeSlotId === slot.id;
@@ -478,145 +559,176 @@ export function CalibrationView({
                               ? "2D 拖拽"
                               : slot.kind === "drag_1d"
                                 ? "1D 水平"
-                                : "1D 变频连发（无需标定）"}
+                                : "1D 变频连发"}
                           </div>
                         </div>
                         <span
                           style={
-                            calibrated
+                            isRepeatSlot
                               ? {
-                                  backgroundColor: "var(--m3-ok-bg)",
-                                  color: "var(--m3-ok-text)",
+                                  backgroundColor: "var(--m3-primary-container)",
+                                  color: "var(--m3-on-primary-container)",
                                 }
-                              : {
-                                  backgroundColor: "var(--m3-surface-card)",
-                                  color: "var(--m3-text-muted)",
-                                }
+                              : calibrated
+                                ? {
+                                    backgroundColor: "var(--m3-ok-bg)",
+                                    color: "var(--m3-ok-text)",
+                                  }
+                                : {
+                                    backgroundColor: "var(--m3-surface-card)",
+                                    color: "var(--m3-text-muted)",
+                                  }
                           }
                           className="shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
                         >
-                          {calibrated ? "已标定" : "待标定"}
+                          {isRepeatSlot ? "免标定" : calibrated ? "已标定" : "待标定"}
                         </span>
                       </div>
 
-                      {/* 4 interactive coordinate pick tiles */}
-                      <div className="grid grid-cols-2 gap-2">
-                        {FIELDS.map((field) => {
-                          const meta = COORD_FIELD_META[field];
-                          const point =
-                            field === "pos"
-                              ? calibrated
-                                ? slot.pos
-                                : undefined
-                              : slot[field];
-                          const isPickingThis =
-                            isCalibrating &&
-                            pendingPick?.slotId === slot.id &&
-                            pendingPick?.field === field;
-                          const canClear = Boolean(point);
-                          const canSyncPage =
-                            field === "panelSwitchPos" &&
-                            Boolean(slot.panelSwitchPos) &&
-                            page.slots.length > 1;
+                      {/* 4 interactive coordinate pick tiles OR repeat summary */}
+                      {isRepeatSlot ? (
+                        <div
+                          style={{
+                            backgroundColor: "var(--m3-surface-card)",
+                            color: "var(--m3-text-muted)",
+                          }}
+                          className="flex flex-col gap-1.5 rounded-[16px] p-3 text-[11.5px]"
+                        >
+                          <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                            <span style={{ color: "var(--m3-text)" }} className="font-semibold">
+                              {(slot.repeatConfig?.negativeKeys ?? ["Left"]).join("+")} ↔{" "}
+                              {(slot.repeatConfig?.positiveKeys ?? ["Right"]).join("+")}
+                            </span>
+                            <span style={{ color: "var(--m3-primary)" }} className="font-semibold">
+                              {slot.repeatConfig?.minRateHz ?? 2}–{slot.repeatConfig?.maxRateHz ?? 24} Hz
+                            </span>
+                          </div>
+                          <div
+                            style={{ color: "var(--m3-text-subtle)" }}
+                            className="text-[10.5px] leading-relaxed"
+                          >
+                            {(slot.repeatConfig?.axis ?? "x") === "y" ? "垂直 Y 轴" : "水平 X 轴"}变频键盘扫描码连发，不占用鼠标光标，无需拾取屏幕坐标。
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2">
+                          {FIELDS.map((field) => {
+                            const meta = COORD_FIELD_META[field];
+                            const point =
+                              field === "pos"
+                                ? calibrated
+                                  ? slot.pos
+                                  : undefined
+                                : slot[field];
+                            const isPickingThis =
+                              isCalibrating &&
+                              pendingPick?.slotId === slot.id &&
+                              pendingPick?.field === field;
+                            const canClear = Boolean(point);
+                            const canSyncPage =
+                              field === "panelSwitchPos" &&
+                              Boolean(slot.panelSwitchPos) &&
+                              calibratableSlots.length > 1;
 
-                          return (
-                            <div
-                              key={field}
-                              style={{
-                                backgroundColor: isPickingThis
-                                  ? "var(--m3-primary)"
-                                  : "var(--m3-surface-card)",
-                                color: isPickingThis
-                                  ? "var(--m3-on-primary)"
-                                  : "var(--m3-text)",
-                              }}
-                              className="group relative flex flex-col justify-between rounded-[16px] p-2.5 transition-all hover:opacity-92"
-                            >
-                              <button
-                                type="button"
-                                disabled={saving}
-                                title={`${meta.label}：${meta.hint}`}
-                                onClick={() => onStartPick(slot, field)}
-                                className="flex w-full flex-col items-start text-left"
+                            return (
+                              <div
+                                key={field}
+                                style={{
+                                  backgroundColor: isPickingThis
+                                    ? "var(--m3-primary)"
+                                    : "var(--m3-surface-card)",
+                                  color: isPickingThis
+                                    ? "var(--m3-on-primary)"
+                                    : "var(--m3-text)",
+                                }}
+                                className="group relative flex flex-col justify-between rounded-[16px] p-2.5 transition-all hover:opacity-92"
                               >
-                                <span
-                                  style={{
-                                    color: isPickingThis
-                                      ? "rgba(255,255,255,0.85)"
-                                      : field === "pos" && !calibrated
-                                        ? "var(--m3-primary)"
-                                        : "var(--m3-text-subtle)",
-                                  }}
-                                  className="text-[10px] font-semibold"
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  title={`${meta.label}：${meta.hint}`}
+                                  onClick={() => onStartPick(slot, field)}
+                                  className="flex w-full flex-col items-start text-left"
                                 >
-                                  {meta.short}
-                                </span>
-                                <div
-                                  style={{
-                                    color: isPickingThis
-                                      ? "#FFFFFF"
-                                      : point
-                                        ? "var(--m3-text)"
-                                        : "var(--m3-text-subtle)",
-                                  }}
-                                  className="mt-1 w-full truncate font-mono text-[11px] font-semibold"
-                                >
-                                  {isPickingThis ? "等待点击..." : formatPoint(point)}
-                                </div>
-                              </button>
-
-                              {/* Quick clear / sync actions */}
-                              <div className="mt-1.5 flex items-center justify-between gap-1">
-                                {canSyncPage && slot.panelSwitchPos ? (
-                                  <button
-                                    type="button"
-                                    disabled={saving}
-                                    title="将该切页图标坐标同步到本页全部槽位"
-                                    onClick={() =>
-                                      onApplyPanelSwitchToPage(
-                                        page.id,
-                                        slot.panelSwitchPos!
-                                      )
-                                    }
-                                    style={{
-                                      backgroundColor: "var(--m3-primary-container)",
-                                      color: "var(--m3-on-primary-container)",
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold"
-                                  >
-                                    <IconCopy className="h-2.5 w-2.5" />
-                                    <span>同步本页</span>
-                                  </button>
-                                ) : (
                                   <span
                                     style={{
                                       color: isPickingThis
-                                        ? "rgba(255,255,255,0.75)"
-                                        : "var(--m3-text-subtle)",
+                                        ? "rgba(255,255,255,0.85)"
+                                        : field === "pos" && !calibrated
+                                          ? "var(--m3-primary)"
+                                          : "var(--m3-text-subtle)",
                                     }}
-                                    className="text-[9.5px]"
+                                    className="text-[10px] font-semibold"
                                   >
-                                    {point ? "点击重拾" : "未拾取"}
+                                    {meta.short}
                                   </span>
-                                )}
-
-                                {canClear && !isPickingThis && (
-                                  <button
-                                    type="button"
-                                    disabled={saving}
-                                    title={`清除${meta.label}`}
-                                    onClick={() => onClearCoord(slot, field)}
-                                    style={{ color: "var(--m3-text-subtle)" }}
-                                    className="flex h-4 w-4 items-center justify-center rounded-full opacity-75 transition-colors hover:bg-[#EF4444]/18 hover:text-[#DC2626] hover:opacity-100"
+                                  <div
+                                    style={{
+                                      color: isPickingThis
+                                        ? "#FFFFFF"
+                                        : point
+                                          ? "var(--m3-text)"
+                                          : "var(--m3-text-subtle)",
+                                    }}
+                                    className="mt-1 w-full truncate font-mono text-[11px] font-semibold"
                                   >
-                                    <IconClose className="h-2.5 w-2.5" />
-                                  </button>
-                                )}
+                                    {isPickingThis ? "等待点击..." : formatPoint(point)}
+                                  </div>
+                                </button>
+
+                                {/* Quick clear / sync actions */}
+                                <div className="mt-1.5 flex items-center justify-between gap-1">
+                                  {canSyncPage && slot.panelSwitchPos ? (
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      title="将该切页图标坐标同步到本页全部拖拽槽位"
+                                      onClick={() =>
+                                        onApplyPanelSwitchToPage(
+                                          page.id,
+                                          slot.panelSwitchPos!
+                                        )
+                                      }
+                                      style={{
+                                        backgroundColor: "var(--m3-primary-container)",
+                                        color: "var(--m3-on-primary-container)",
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold"
+                                    >
+                                      <IconCopy className="h-2.5 w-2.5" />
+                                      <span>同步本页</span>
+                                    </button>
+                                  ) : (
+                                    <span
+                                      style={{
+                                        color: isPickingThis
+                                          ? "rgba(255,255,255,0.75)"
+                                          : "var(--m3-text-subtle)",
+                                      }}
+                                      className="text-[9.5px]"
+                                    >
+                                      {point ? "点击重拾" : "未拾取"}
+                                    </span>
+                                  )}
+
+                                  {canClear && !isPickingThis && (
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      title={`清除${meta.label}`}
+                                      onClick={() => onClearCoord(slot, field)}
+                                      style={{ color: "var(--m3-text-subtle)" }}
+                                      className="flex h-4 w-4 items-center justify-center rounded-full opacity-75 transition-colors hover:bg-[#EF4444]/18 hover:text-[#DC2626] hover:opacity-100"
+                                    >
+                                      <IconClose className="h-2.5 w-2.5" />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                            );
+                          })}
+                        </div>
+                      )}
 
                       {/* Per-slot sensitivity scale fine-tune */}
                       <div

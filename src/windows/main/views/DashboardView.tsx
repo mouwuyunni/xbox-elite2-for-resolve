@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
+  isCalibratableSlot,
   resolveLayouts,
   type AppProfile,
   type RuntimeState,
@@ -60,12 +61,21 @@ export function DashboardView({
   const modeInfo = MODE_LABELS[state.mode];
   const layouts = resolveLayouts(profile);
   const activeLayout = layouts.find((l) => l.id === profile?.activeLayoutId) ?? layouts[0];
+  const activeLayoutLabel =
+    activeLayout?.name ||
+    state.activeLayoutName ||
+    profile?.activeLayoutId ||
+    "默认单屏";
 
-  const allSlots = profile?.pages.flatMap((page) => page.slots) ?? [];
-  const calibratedCount = allSlots.filter((slot) => slot.calibrated !== false).length;
-  const totalSlots = allSlots.length;
+  const calibratableSlots = (
+    profile?.pages.flatMap((page) => page.slots) ?? []
+  ).filter(isCalibratableSlot);
+  const calibratedCount = calibratableSlots.filter(
+    (slot) => slot.calibrated !== false
+  ).length;
+  const totalSlots = calibratableSlots.length;
   const calibrationPct =
-    totalSlots > 0 ? Math.round((calibratedCount / totalSlots) * 100) : 0;
+    totalSlots > 0 ? Math.round((calibratedCount / totalSlots) * 100) : 100;
 
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -212,7 +222,7 @@ export function DashboardView({
             >
               锚点坐标覆盖率 · 当前布局{" "}
               <span style={{ color: "var(--m3-text)" }}>
-                {activeLayout?.name ?? profile?.activeLayoutId ?? "默认单屏"}
+                {activeLayoutLabel}
               </span>
             </div>
             <div className="mt-1.5 flex items-baseline gap-2.5">
@@ -283,9 +293,10 @@ export function DashboardView({
 
         <div className="flex flex-col gap-2.5">
           {(profile?.pages ?? []).map((page) => {
-            const done = page.slots.filter((s) => s.calibrated !== false).length;
-            const total = page.slots.length;
-            const ratio = total > 0 ? (done / total) * 100 : 0;
+            const dragSlots = page.slots.filter(isCalibratableSlot);
+            const done = dragSlots.filter((s) => s.calibrated !== false).length;
+            const total = dragSlots.length;
+            const ratio = total > 0 ? (done / total) * 100 : 100;
             return (
               <button
                 key={page.id}
@@ -300,7 +311,8 @@ export function DashboardView({
                     style={{ color: "var(--m3-text-muted)" }}
                     className="font-mono text-[11px]"
                   >
-                    {done}/{total} · {page.stickBinding === "left" ? "左摇杆" : "右摇杆"}
+                    {total > 0 ? `${done}/${total}` : "免标定"} ·{" "}
+                    {page.stickBinding === "left" ? "左摇杆" : "右摇杆"}
                   </span>
                 </div>
                 {/* Authentic M3 Expressive Gapped Linear Progress + Stop Indicator */}
@@ -373,8 +385,18 @@ export function DashboardView({
               value={`${Math.round(profile.leftStickCurve.deadzone * 100)}%`}
             />
             <MetricTile
-              label="指数曲线"
-              value={profile.leftStickCurve.exponent.toFixed(2)}
+              label={
+                profile.leftStickCurve.controlPoints &&
+                profile.leftStickCurve.controlPoints.length > 0
+                  ? "单调样条曲线"
+                  : "指数曲线"
+              }
+              value={
+                profile.leftStickCurve.controlPoints &&
+                profile.leftStickCurve.controlPoints.length > 0
+                  ? `自定义 (${profile.leftStickCurve.controlPoints.length}点)`
+                  : profile.leftStickCurve.exponent.toFixed(2)
+              }
             />
             <MetricTile
               label="满偏速度"

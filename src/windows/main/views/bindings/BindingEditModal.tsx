@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { HoldLayerConfig, TriggerConfig } from "../../../../ipc";
 import { SPRING_EXPRESSIVE, SPRING_SNAPPY } from "../../../../styles";
 import { IconClose } from "../../../../components/Icons";
 import {
+  createDefaultHoldLayerConfig,
   createDefaultTrigger,
   PADDLE_HINTS,
   XINPUT_BUTTON_CATALOG,
@@ -16,6 +17,7 @@ export interface BindingEditModalProps {
   scopeLabel: string;
   allowHoldLayer: boolean;
   availableButtons: string[];
+  usedLayerIds?: ReadonlySet<string>;
   initialKey: string;
   initialTrigger: TriggerConfig;
   onApply: (buttonKey: string, trigger: TriggerConfig) => void;
@@ -36,6 +38,7 @@ export function BindingEditModal({
   scopeLabel,
   allowHoldLayer,
   availableButtons,
+  usedLayerIds,
   initialKey,
   initialTrigger,
   onApply,
@@ -45,13 +48,33 @@ export function BindingEditModal({
   const [buttonKey, setButtonKey] = useState(initialKey);
   const [trigger, setTrigger] = useState<TriggerConfig>(initialTrigger);
   const [error, setError] = useState<string | null>(null);
+  const savedHoldLayerRef = useRef<HoldLayerConfig | undefined>(undefined);
 
   useEffect(() => {
     if (!open) return;
     setButtonKey(initialKey);
-    setTrigger(structuredClone(initialTrigger));
+    const cloned = structuredClone(initialTrigger);
+    setTrigger(cloned);
+    savedHoldLayerRef.current =
+      cloned.type === "hold_layer"
+        ? structuredClone(cloned)
+        : cloned.type === "tap_hold" && cloned.onHoldLayer
+          ? structuredClone(cloned.onHoldLayer)
+          : undefined;
     setError(null);
   }, [open, initialKey, initialTrigger]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
 
   const visibleTriggerTypes = allowHoldLayer
     ? TRIGGER_TYPES
@@ -59,8 +82,26 @@ export function BindingEditModal({
 
   const handleSwitchType = (nextType: TriggerConfig["type"]) => {
     if (nextType === trigger.type) return;
-    setTrigger(createDefaultTrigger(nextType, trigger));
+    if (trigger.type === "hold_layer") {
+      savedHoldLayerRef.current = structuredClone(trigger);
+    } else if (trigger.type === "tap_hold" && trigger.onHoldLayer) {
+      savedHoldLayerRef.current = structuredClone(trigger.onHoldLayer);
+    }
+    setTrigger(
+      createDefaultTrigger(nextType, trigger, savedHoldLayerRef.current)
+    );
     setError(null);
+  };
+
+  const validateLayerMeta = (layer: HoldLayerConfig): string | null => {
+    const id = layer.layerId.trim();
+    const label = layer.layerLabel.trim();
+    if (!id) return "修饰层 ID 不能为空";
+    if (usedLayerIds?.has(id)) {
+      return `修饰层 ID「${id}」已被当前层的其他按键占用，请更换唯一 ID`;
+    }
+    if (!label) return "修饰层显示名称不能为空";
+    return null;
   };
 
   const handleApply = () => {
@@ -69,16 +110,40 @@ export function BindingEditModal({
       setError("请选择要绑定的手柄按键");
       return;
     }
-    if (trigger.type === "tap_hold" && (!Number.isFinite(trigger.holdMs) || trigger.holdMs <= 0)) {
-      setError("长按阈值必须大于 0 ms");
+    if (
+      trigger.type === "tap_hold" &&
+      (!Number.isSafeInteger(trigger.holdMs) || trigger.holdMs <= 0)
+    ) {
+      setError("长按阈值必须为大于 0 ms 的整数");
       return;
     }
-    if (trigger.type === "hold_layer" && !trigger.layerId.trim()) {
-      setError("修饰层 ID 不能为空");
+    if (trigger.type === "hold_layer") {
+      const layerErr = validateLayerMeta(trigger);
+      if (layerErr) {
+        setError(layerErr);
+        return;
+      }
+      onApply(trimmedKey, {
+        ...trigger,
+        layerId: trigger.layerId.trim(),
+        layerLabel: trigger.layerLabel.trim(),
+      });
       return;
     }
-    if (trigger.type === "hold_layer" && !trigger.layerLabel.trim()) {
-      setError("修饰层名称不能为空");
+    if (trigger.type === "tap_hold" && trigger.onHoldLayer) {
+      const layerErr = validateLayerMeta(trigger.onHoldLayer);
+      if (layerErr) {
+        setError(layerErr);
+        return;
+      }
+      onApply(trimmedKey, {
+        ...trigger,
+        onHoldLayer: {
+          ...trigger.onHoldLayer,
+          layerId: trigger.onHoldLayer.layerId.trim(),
+          layerLabel: trigger.onHoldLayer.layerLabel.trim(),
+        },
+      });
       return;
     }
     onApply(trimmedKey, trigger);
@@ -241,18 +306,26 @@ export function BindingEditModal({
                         按住超过此时长触发长按动作或进入长按修饰层
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={100}
-                        max={800}
-                        step={20}
-                        value={Math.min(800, Math.max(100, trigger.holdMs))}
-                        onChange={(e) =>
-                          setTrigger({ ...trigger, holdMs: Number(e.target.value) })
-                        }
-                        className="w-[120px]"
-                      />
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-[132px]">
+                        <input
+                          type="range"
+                          min={100}
+                          max={800}
+                          step={20}
+                          value={Math.min(800, Math.max(100, trigger.holdMs))}
+                          onChange={(e) =>
+                            setTrigger({
+                              ...trigger,
+                              holdMs: Math.round(Number(e.target.value)),
+                            })
+                          }
+                          style={{
+                            background: `linear-gradient(to right, var(--m3-primary) 0%, var(--m3-primary) ${((Math.min(800, Math.max(100, trigger.holdMs)) - 100) / 700) * 100}%, var(--m3-track) ${((Math.min(800, Math.max(100, trigger.holdMs)) - 100) / 700) * 100}%, var(--m3-track) 100%)`,
+                          }}
+                          className="m3-slider"
+                        />
+                      </div>
                       <span
                         style={{ color: "var(--m3-primary)" }}
                         className="w-[54px] text-right font-mono text-[12.5px] font-bold"
@@ -291,26 +364,72 @@ export function BindingEditModal({
                     }
                   />
 
-                  {trigger.onHoldLayer && (
+                  {(allowHoldLayer || Boolean(trigger.onHoldLayer)) && (
                     <div
                       style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-                      className="flex items-center justify-between rounded-[16px] px-4 py-2.5 text-[11.5px]"
+                      className="flex flex-col gap-3 rounded-[18px] p-3.5"
                     >
-                      <span>
-                        已挂载长按修饰层：
-                        <strong className="ml-1">
-                          {trigger.onHoldLayer.layerLabel}
-                        </strong>{" "}
-                        <span
-                          style={{ color: "var(--m3-text-subtle)" }}
-                          className="font-mono"
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[12.5px] font-semibold">
+                            长按进入修饰层（onHoldLayer，可选）
+                          </div>
+                          <div
+                            style={{ color: "var(--m3-text-subtle)" }}
+                            className="text-[11px]"
+                          >
+                            按住达到阈值时进入专属子层（如长按 A 全屏检视），松手自动退层还原
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (trigger.onHoldLayer) {
+                              savedHoldLayerRef.current = structuredClone(
+                                trigger.onHoldLayer
+                              );
+                              const next = { ...trigger };
+                              delete next.onHoldLayer;
+                              setTrigger(next);
+                            } else {
+                              const nextLayer = createDefaultHoldLayerConfig(
+                                savedHoldLayerRef.current
+                              );
+                              savedHoldLayerRef.current = nextLayer;
+                              setTrigger({ ...trigger, onHoldLayer: nextLayer });
+                            }
+                          }}
+                          style={
+                            trigger.onHoldLayer
+                              ? {
+                                  backgroundColor: "var(--m3-primary)",
+                                  color: "var(--m3-on-primary)",
+                                }
+                              : {
+                                  backgroundColor: "var(--m3-surface-card)",
+                                  color: "var(--m3-text-muted)",
+                                }
+                          }
+                          className="m3-morph-pill px-3.5 py-1 text-[11.5px] font-semibold"
                         >
-                          ({trigger.onHoldLayer.layerId})
-                        </span>
-                      </span>
-                      <span style={{ color: "var(--m3-text-subtle)" }}>
-                        可在顶部分层标签中编辑其层内键位
-                      </span>
+                          {trigger.onHoldLayer ? "已挂载修饰层" : "未启用"}
+                        </button>
+                      </div>
+
+                      {trigger.onHoldLayer && (
+                        <div
+                          style={{ backgroundColor: "var(--m3-surface-card)" }}
+                          className="rounded-[16px] p-3.5"
+                        >
+                          <HoldLayerMetaEditor
+                            layer={trigger.onHoldLayer}
+                            onChange={(nextLayer) => {
+                              savedHoldLayerRef.current = nextLayer;
+                              setTrigger({ ...trigger, onHoldLayer: nextLayer });
+                            }}
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -466,22 +585,28 @@ function HoldLayerMetaEditor({
             例如 30% 可作为精调慢速档，100% 保持原速
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <input
-            type="range"
-            min={10}
-            max={200}
-            step={5}
-            value={Math.min(200, Math.max(10, scalePct))}
-            onChange={(e) => {
-              const pct = Number(e.target.value);
-              onChange({
-                ...layer,
-                sensitivityScale: pct === 100 ? undefined : Number((pct / 100).toFixed(2)),
-              });
-            }}
-            className="w-[120px]"
-          />
+        <div className="flex items-center gap-2.5">
+          <div className="w-[132px]">
+            <input
+              type="range"
+              min={10}
+              max={200}
+              step={5}
+              value={Math.min(200, Math.max(10, scalePct))}
+              onChange={(e) => {
+                const pct = Number(e.target.value);
+                onChange({
+                  ...layer,
+                  sensitivityScale:
+                    pct === 100 ? undefined : Number((pct / 100).toFixed(2)),
+                });
+              }}
+              style={{
+                background: `linear-gradient(to right, var(--m3-primary) 0%, var(--m3-primary) ${((Math.min(200, Math.max(10, scalePct)) - 10) / 190) * 100}%, var(--m3-track) ${((Math.min(200, Math.max(10, scalePct)) - 10) / 190) * 100}%, var(--m3-track) 100%)`,
+              }}
+              className="m3-slider"
+            />
+          </div>
           <span
             style={{ color: "var(--m3-primary)" }}
             className="w-[46px] text-right font-mono text-[12.5px] font-bold"

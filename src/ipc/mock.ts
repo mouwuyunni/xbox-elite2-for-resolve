@@ -3,7 +3,9 @@ import {
   cloneProfile,
   createDefaultProfile,
   resolveLayouts,
+  syncProfileLayouts,
 } from "./defaultProfile";
+import { evaluateStickCurve } from "../windows/main/views/curveMath";
 import { validateAppProfile } from "./validateProfile";
 import type {
   AppProfile,
@@ -167,6 +169,7 @@ class MockBackendEngine {
     telemetry_frame: new Set(),
     coord_picked: new Set(),
     watchdog_alert: new Set(),
+    update_progress: new Set(),
   };
 
   constructor() {
@@ -353,22 +356,45 @@ class MockBackendEngine {
     if (error) {
       throw new Error(error);
     }
-    this.profile = cloneProfile(profile);
+    this.profile = syncProfileLayouts(profile);
     this.broadcast({ kind: "profile", profile: this.profile });
     const layouts = resolveLayouts(this.profile);
     const activeLayout = layouts.find((l) => l.id === this.profile.activeLayoutId);
-    if (activeLayout) {
-      this.commitState({
-        ...this.state,
-        activeLayoutId: activeLayout.id,
-        activeLayoutName: activeLayout.name,
-      });
-    }
+    const firstLeftPage =
+      this.profile.pages.find((p) => p.stickBinding === "left") ??
+      this.profile.pages[0];
+    const firstSlot = firstLeftPage?.slots[0];
+    this.commitState({
+      ...this.state,
+      activeLayoutId: activeLayout?.id ?? this.profile.activeLayoutId,
+      activeLayoutName: activeLayout?.name ?? "",
+      ...(this.state.mode !== "cursor" && this.state.mode !== "calibrating"
+        ? {
+            activePageName: firstLeftPage?.name ?? "",
+            activeSlotId: firstSlot?.id ?? "",
+            activeSlotLabel: firstSlot?.label ?? "",
+          }
+        : {}),
+    });
   }
 
   async resetDefaultProfile(): Promise<AppProfile> {
-    this.profile = createDefaultProfile();
+    this.profile = syncProfileLayouts(createDefaultProfile());
     this.broadcast({ kind: "profile", profile: this.profile });
+    const firstPage = this.profile.pages[0];
+    const firstSlot = firstPage?.slots[0];
+    this.commitState({
+      ...this.state,
+      activeLayoutId: "default",
+      activeLayoutName: "默认单屏",
+      ...(this.state.mode !== "cursor" && this.state.mode !== "calibrating"
+        ? {
+            activePageName: firstPage?.name ?? "",
+            activeSlotId: firstSlot?.id ?? "",
+            activeSlotLabel: firstSlot?.label ?? "",
+          }
+        : {}),
+    });
     return cloneProfile(this.profile);
   }
 
@@ -438,11 +464,8 @@ class MockBackendEngine {
         const rawLy = Number((Math.sin(t * 0.63) * 0.58).toFixed(3));
         const mag = Math.hypot(rawLx, rawLy);
         const curve = this.profile.leftStickCurve;
-        const gain =
-          mag > curve.deadzone
-            ? Math.pow((mag - curve.deadzone) / (1 - curve.deadzone), curve.exponent) *
-              (curve.maxSpeedPxPerSec / 60)
-            : 0;
+        const ratio = evaluateStickCurve(Math.min(1, mag), curve);
+        const gain = ratio * (curve.maxSpeedPxPerSec / 60);
         const outDx = mag > 0 ? Number(((rawLx / mag) * gain).toFixed(2)) : 0;
         const outDy = mag > 0 ? Number(((-rawLy / mag) * gain).toFixed(2)) : 0;
         const frame: TelemetryFrame = {

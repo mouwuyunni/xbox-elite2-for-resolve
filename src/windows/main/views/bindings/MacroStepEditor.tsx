@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { InternalCommand, MacroStep, MouseButton } from "../../../../ipc";
 import {
   INTERNAL_COMMAND_OPTIONS,
@@ -8,6 +8,7 @@ import {
   MODIFIER_KEYS,
   PRIMARY_KEY_GROUPS,
   RESOLVE_CHORD_PRESETS,
+  splitChordKeys,
 } from "./bindingUtils";
 
 interface MacroStepEditorProps {
@@ -40,20 +41,101 @@ function createDefaultStep(type: MacroStep["type"]): MacroStep {
   }
 }
 
-function splitChordKeys(keys: string[]): { mods: string[]; primary: string } {
-  const modSet = new Set(MODIFIER_KEYS.map((m) => m.toUpperCase()));
-  const mods: string[] = [];
-  let primary = "D";
-  for (const raw of keys) {
-    const upper = raw.trim().toUpperCase();
-    const matchedMod = MODIFIER_KEYS.find((m) => m.toUpperCase() === upper);
-    if (matchedMod && modSet.has(upper)) {
-      if (!mods.includes(matchedMod)) mods.push(matchedMod);
-    } else if (raw.trim()) {
-      primary = raw.trim();
+const ALL_CATALOG_PRIMARY_KEYS = new Set(
+  PRIMARY_KEY_GROUPS.flatMap((g) => g.keys)
+);
+
+export interface BufferedNumberInputProps {
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  integer?: boolean;
+  onChange: (next: number) => void;
+  style?: CSSProperties;
+  className?: string;
+}
+
+export function BufferedNumberInput({
+  value,
+  min,
+  max,
+  step,
+  integer = false,
+  onChange,
+  style,
+  className,
+}: BufferedNumberInputProps) {
+  const [focused, setFocused] = useState(false);
+  const [text, setText] = useState(() => String(value));
+
+  useEffect(() => {
+    if (!focused) {
+      setText(String(value));
     }
-  }
-  return { mods, primary };
+  }, [value, focused]);
+
+  const clampVal = (raw: number): number => {
+    let next = integer ? Math.round(raw) : raw;
+    if (min !== undefined) next = Math.max(min, next);
+    if (max !== undefined) next = Math.min(max, next);
+    return next;
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={focused ? text : String(value)}
+      onFocus={() => {
+        setFocused(true);
+        setText(String(value));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setText(raw);
+        const trimmed = raw.trim();
+        if (
+          !trimmed ||
+          trimmed === "-" ||
+          trimmed === "." ||
+          trimmed === "-."
+        ) {
+          return;
+        }
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed)) return;
+        const candidate = integer ? Math.round(parsed) : parsed;
+        if (
+          (min === undefined || candidate >= min) &&
+          (max === undefined || candidate <= max)
+        ) {
+          onChange(candidate);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const trimmed = text.trim();
+        const parsed = Number(trimmed);
+        if (!trimmed || !Number.isFinite(parsed)) {
+          setText(String(value));
+          return;
+        }
+        const clamped = clampVal(parsed);
+        onChange(clamped);
+        setText(String(clamped));
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.currentTarget.blur();
+        }
+      }}
+      style={style}
+      className={className}
+    />
+  );
 }
 
 export function MacroStepEditor({
@@ -268,19 +350,15 @@ export function MacroStepEditor({
 
               {step.type === "wait" && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="number"
+                  <BufferedNumberInput
                     min={0}
                     max={MAX_WAIT_MS}
                     step={10}
+                    integer
                     value={step.ms}
-                    onChange={(e) => {
-                      const raw = Number(e.target.value);
-                      const clamped = Number.isFinite(raw)
-                        ? Math.max(0, Math.min(MAX_WAIT_MS, Math.round(raw)))
-                        : 0;
-                      updateStep(index, { type: "wait", ms: clamped });
-                    }}
+                    onChange={(clamped) =>
+                      updateStep(index, { type: "wait", ms: clamped })
+                    }
                     style={{
                       backgroundColor: "var(--m3-surface-recessed)",
                       color: "var(--m3-text)",
@@ -314,17 +392,15 @@ export function MacroStepEditor({
 
               {step.type === "scroll" && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="number"
+                  <BufferedNumberInput
+                    min={-2147483648}
+                    max={2147483647}
                     step={30}
+                    integer
                     value={step.delta}
-                    onChange={(e) => {
-                      const raw = Number(e.target.value);
-                      updateStep(index, {
-                        type: "scroll",
-                        delta: Number.isFinite(raw) ? Math.round(raw) : 120,
-                      });
-                    }}
+                    onChange={(delta) =>
+                      updateStep(index, { type: "scroll", delta })
+                    }
                     style={{
                       backgroundColor: "var(--m3-surface-recessed)",
                       color: "var(--m3-text)",
@@ -366,22 +442,17 @@ export function MacroStepEditor({
                 <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
                   <label className="flex items-center gap-1">
                     <span style={{ color: "var(--m3-text-subtle)" }}>X</span>
-                    <input
-                      type="number"
+                    <BufferedNumberInput
                       min={0}
                       max={1}
                       step={0.01}
                       value={step.pos.relX}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        const relX = Number.isFinite(val)
-                          ? Math.max(0, Math.min(1, val))
-                          : 0.5;
+                      onChange={(relX) =>
                         updateStep(index, {
                           ...step,
                           pos: { ...step.pos, relX },
-                        });
-                      }}
+                        })
+                      }
                       style={{
                         backgroundColor: "var(--m3-surface-recessed)",
                         color: "var(--m3-text)",
@@ -391,22 +462,17 @@ export function MacroStepEditor({
                   </label>
                   <label className="flex items-center gap-1">
                     <span style={{ color: "var(--m3-text-subtle)" }}>Y</span>
-                    <input
-                      type="number"
+                    <BufferedNumberInput
                       min={0}
                       max={1}
                       step={0.01}
                       value={step.pos.relY}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        const relY = Number.isFinite(val)
-                          ? Math.max(0, Math.min(1, val))
-                          : 0.5;
+                      onChange={(relY) =>
                         updateStep(index, {
                           ...step,
                           pos: { ...step.pos, relY },
-                        });
-                      }}
+                        })
+                      }
                       style={{
                         backgroundColor: "var(--m3-surface-recessed)",
                         color: "var(--m3-text)",
@@ -483,6 +549,48 @@ export function MacroStepEditor({
   );
 }
 
+export function StandaloneKeyChordPicker({
+  keys,
+  onChange,
+}: {
+  keys: string[];
+  onChange: (keys: string[]) => void;
+}) {
+  const [capturing, setCapturing] = useState(false);
+
+  useEffect(() => {
+    if (!capturing) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (
+        event.key === "Escape" &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.altKey
+      ) {
+        setCapturing(false);
+        return;
+      }
+      const chord = keyboardEventToChord(event);
+      if (!chord) return;
+      onChange(chord);
+      setCapturing(false);
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [capturing, onChange]);
+
+  return (
+    <KeyChordRow
+      keys={keys}
+      capturing={capturing}
+      onToggleCapture={() => setCapturing((prev) => !prev)}
+      onChange={onChange}
+    />
+  );
+}
+
 function KeyChordRow({
   keys,
   capturing,
@@ -495,15 +603,27 @@ function KeyChordRow({
   onChange: (keys: string[]) => void;
 }) {
   const { mods, primary } = splitChordKeys(keys);
+  const isOutOfCatalog =
+    primary.length > 0 && !ALL_CATALOG_PRIMARY_KEYS.has(primary);
 
   const toggleMod = (mod: string) => {
     const nextMods = mods.includes(mod)
       ? mods.filter((m) => m !== mod)
       : [...mods, mod];
-    onChange([...nextMods, primary]);
+    const nextKeys = primary ? [...nextMods, primary] : nextMods;
+    if (nextKeys.length === 0) {
+      // Never leave an invalid empty chord array
+      onChange([primary || "Space"]);
+      return;
+    }
+    onChange(nextKeys);
   };
 
   const setPrimary = (nextPrimary: string) => {
+    if (!nextPrimary) {
+      if (mods.length > 0) onChange([...mods]);
+      return;
+    }
     onChange([...mods, nextPrimary]);
   };
 
@@ -547,6 +667,10 @@ function KeyChordRow({
         }}
         className="rounded-[10px] px-2.5 py-1 font-mono text-[11.5px] font-bold outline-none"
       >
+        {mods.length > 0 && primary === "" && (
+          <option value="">（仅修饰键）</option>
+        )}
+        {isOutOfCatalog && <option value={primary}>{primary}</option>}
         {PRIMARY_KEY_GROUPS.map((group) => (
           <optgroup key={group.label} label={group.label}>
             {group.keys.map((k) => (

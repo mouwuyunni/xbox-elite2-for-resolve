@@ -2,6 +2,7 @@ import {
   buildCoordsMapFromPages,
   cloneProfile,
   extractSlotCoords,
+  isCalibratableSlot,
   resolveLayouts,
 } from "../../ipc/defaultProfile";
 import type {
@@ -88,6 +89,14 @@ function clampUnit(value: number): number {
 function applyCoordsToPages(profile: AppProfile, layout: LayoutPreset): void {
   for (const page of profile.pages) {
     for (const slot of page.slots) {
+      if (!isCalibratableSlot(slot)) {
+        slot.pos = { relX: 0, relY: 0 };
+        slot.calibrated = true;
+        delete slot.secondaryPos;
+        delete slot.resetPos;
+        delete slot.panelSwitchPos;
+        continue;
+      }
       const entry = layout.coords[slot.id];
       if (entry) {
         slot.pos = { relX: entry.pos.relX, relY: entry.pos.relY };
@@ -134,6 +143,7 @@ export function countLayoutCalibratedSlots(
   let total = 0;
   for (const page of profile.pages) {
     for (const slot of page.slots) {
+      if (!isCalibratableSlot(slot)) continue;
       total += 1;
       const entry = layout.coords[slot.id];
       if (entry && entry.calibrated !== false) {
@@ -228,7 +238,7 @@ export function applyPickedCoordinate(
 
   for (const page of nextProfile.pages) {
     const slot = page.slots.find((item) => item.id === slotId);
-    if (!slot) continue;
+    if (!slot || !isCalibratableSlot(slot)) continue;
     if (field === "pos") {
       slot.pos = point;
       slot.calibrated = true;
@@ -250,7 +260,7 @@ export function clearSlotCoordinate(
   const activeLayout = ensureLayoutsMut(nextProfile);
   for (const page of nextProfile.pages) {
     const slot = page.slots.find((item) => item.id === slotId);
-    if (!slot) continue;
+    if (!slot || !isCalibratableSlot(slot)) continue;
     if (field === "pos") {
       slot.pos = { relX: 0, relY: 0 };
       slot.calibrated = false;
@@ -272,11 +282,15 @@ export function applyPanelSwitchToPage(
   const activeLayout = ensureLayoutsMut(nextProfile);
   const page = nextProfile.pages.find((item) => item.id === pageId);
   if (!page) return null;
+  let count = 0;
   for (const slot of page.slots) {
+    if (!isCalibratableSlot(slot)) continue;
     slot.panelSwitchPos = { relX: point.relX, relY: point.relY };
     activeLayout.coords[slot.id] = extractSlotCoords(slot);
+    count += 1;
   }
-  return { nextProfile, pageName: page.name, count: page.slots.length };
+  if (count === 0) return null;
+  return { nextProfile, pageName: page.name, count };
 }
 
 export function updateSlotSensitivityScale(

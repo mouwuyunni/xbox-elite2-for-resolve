@@ -82,6 +82,28 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isI32(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= -2147483648 &&
+    value <= 2147483647
+  );
+}
+
+function isU32(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= 4294967295
+  );
+}
+
 function validateRelativePoint(value: unknown, path: string): string | null {
   if (!isRecord(value)) return `${path} 必须为坐标对象`;
   const { relX, relY } = value as Partial<RelativePoint>;
@@ -167,14 +189,14 @@ function validateCurve(value: unknown, path: string): string | null {
   if (!isFiniteNumber(curve.maxSpeedPxPerSec) || curve.maxSpeedPxPerSec <= 0) {
     return `${path}.maxSpeedPxPerSec 必须大于 0`;
   }
-  if (!isFiniteNumber(curve.releaseDebounceMs) || curve.releaseDebounceMs < 0) {
-    return `${path}.releaseDebounceMs 不能为负数`;
+  if (!isNonNegativeSafeInt(curve.releaseDebounceMs)) {
+    return `${path}.releaseDebounceMs 必须为非负整数`;
   }
-  if (!isFiniteNumber(curve.snapbackWindowMs) || curve.snapbackWindowMs < 0) {
-    return `${path}.snapbackWindowMs 不能为负数`;
+  if (!isNonNegativeSafeInt(curve.snapbackWindowMs)) {
+    return `${path}.snapbackWindowMs 必须为非负整数`;
   }
-  if (!isFiniteNumber(curve.handshakeDelayMs) || curve.handshakeDelayMs < 0) {
-    return `${path}.handshakeDelayMs 不能为负数`;
+  if (!isNonNegativeSafeInt(curve.handshakeDelayMs)) {
+    return `${path}.handshakeDelayMs 必须为非负整数`;
   }
   if (curve.controlPoints !== undefined) {
     const err = validateControlPoints(curve.controlPoints, `${path}.controlPoints`);
@@ -208,8 +230,8 @@ function validateMacroSteps(steps: unknown, path: string): string | null {
       }
       case "wait": {
         const ms = (step as { ms?: unknown }).ms;
-        if (!isFiniteNumber(ms) || ms < 0 || ms > MAX_WAIT_MS) {
-          return `${stepPath}.ms 必须在 0 ~ ${MAX_WAIT_MS}ms 之间`;
+        if (!isNonNegativeSafeInt(ms) || ms > MAX_WAIT_MS) {
+          return `${stepPath}.ms 必须为 0 ~ ${MAX_WAIT_MS}ms 之间的整数`;
         }
         break;
       }
@@ -227,7 +249,7 @@ function validateMacroSteps(steps: unknown, path: string): string | null {
       }
       case "scroll": {
         const delta = (step as { delta?: unknown }).delta;
-        if (!isFiniteNumber(delta)) return `${stepPath}.delta 必须为有效数值`;
+        if (!isI32(delta)) return `${stepPath}.delta 必须为有效 32 位整数`;
         break;
       }
       case "internal": {
@@ -247,21 +269,34 @@ function validateMacroSteps(steps: unknown, path: string): string | null {
   return null;
 }
 
-function validateHoldLayer(value: unknown, path: string): string | null {
+function validateHoldLayer(
+  value: unknown,
+  path: string,
+  seenLayerIds?: Set<string>
+): string | null {
   if (!isRecord(value)) return `${path} 必须为按住层对象`;
   const layer = value as Partial<HoldLayerConfig>;
   if (layer.type !== "hold_layer") return `${path}.type 必须为 "hold_layer"`;
   if (typeof layer.layerId !== "string" || layer.layerId.trim().length === 0) {
     return `${path}.layerId 不能为空`;
   }
-  if (typeof layer.layerLabel !== "string") {
-    return `${path}.layerLabel 必须为字符串`;
+  if (seenLayerIds) {
+    if (seenLayerIds.has(layer.layerId)) {
+      return `${path}.layerId "${layer.layerId}" 在当前映射表中重复`;
+    }
+    seenLayerIds.add(layer.layerId);
+  }
+  if (typeof layer.layerLabel !== "string" || layer.layerLabel.trim().length === 0) {
+    return `${path}.layerLabel 不能为空`;
   }
   if (
     layer.sensitivityScale !== undefined &&
     (!isFiniteNumber(layer.sensitivityScale) || layer.sensitivityScale <= 0)
   ) {
     return `${path}.sensitivityScale 必须大于 0`;
+  }
+  if (layer.lockAxes !== undefined && typeof layer.lockAxes !== "boolean") {
+    return `${path}.lockAxes 必须为布尔值`;
   }
   if (layer.onEnter !== undefined) {
     const err = validateMacroSteps(layer.onEnter, `${path}.onEnter`);
@@ -283,7 +318,11 @@ function validateHoldLayer(value: unknown, path: string): string | null {
   return null;
 }
 
-function validateTrigger(value: unknown, path: string): string | null {
+function validateTrigger(
+  value: unknown,
+  path: string,
+  seenLayerIds?: Set<string>
+): string | null {
   if (!isRecord(value) || typeof value.type !== "string") {
     return `${path} 缺少有效的触发器 type`;
   }
@@ -292,8 +331,8 @@ function validateTrigger(value: unknown, path: string): string | null {
     case "instant":
       return validateMacroSteps(trigger.action, `${path}.action`);
     case "tap_hold": {
-      if (!isFiniteNumber(trigger.holdMs) || trigger.holdMs <= 0) {
-        return `${path}.holdMs 必须大于 0`;
+      if (!isNonNegativeSafeInt(trigger.holdMs) || trigger.holdMs <= 0) {
+        return `${path}.holdMs 必须为大于 0 的整数`;
       }
       const tapErr = validateMacroSteps(trigger.onTap, `${path}.onTap`);
       if (tapErr) return tapErr;
@@ -309,7 +348,8 @@ function validateTrigger(value: unknown, path: string): string | null {
       if (trigger.onHoldLayer !== undefined) {
         const layerErr = validateHoldLayer(
           trigger.onHoldLayer,
-          `${path}.onHoldLayer`
+          `${path}.onHoldLayer`,
+          seenLayerIds
         );
         if (layerErr) return layerErr;
       }
@@ -321,7 +361,7 @@ function validateTrigger(value: unknown, path: string): string | null {
       return validateMacroSteps(trigger.onRelease, `${path}.onRelease`);
     }
     case "hold_layer":
-      return validateHoldLayer(trigger, path);
+      return validateHoldLayer(trigger, path, seenLayerIds);
     default:
       return `${path}.type "${String((value as { type: unknown }).type)}" 不受支持`;
   }
@@ -329,12 +369,16 @@ function validateTrigger(value: unknown, path: string): string | null {
 
 function validateBindings(value: unknown, path: string): string | null {
   if (!isRecord(value)) return `${path} 必须为按键映射表`;
+  const seenLayerIds = new Set<string>();
   for (const [key, trigger] of Object.entries(value)) {
     const normalized = key.trim().toUpperCase();
     if (!VALID_XINPUT_KEYS.has(normalized)) {
       return `${path}.${key} 不是标准 XInput 按键名`;
     }
-    const err = validateTrigger(trigger, `${path}.${key}`);
+    if (key !== normalized) {
+      return `${path}.${key} 必须使用标准大写按键名 "${normalized}"`;
+    }
+    const err = validateTrigger(trigger, `${path}.${key}`, seenLayerIds);
     if (err) return err;
   }
   return null;
@@ -378,7 +422,9 @@ export function validateAppProfile(input: unknown): string | null {
     }
     if (pageIds.has(page.id)) return `${pagePath}.id "${page.id}" 重复`;
     pageIds.add(page.id);
-    if (typeof page.name !== "string") return `${pagePath}.name 必须为字符串`;
+    if (typeof page.name !== "string" || page.name.trim().length === 0) {
+      return `${pagePath}.name 不能为空`;
+    }
     if (page.stickBinding !== "left" && page.stickBinding !== "right") {
       return `${pagePath}.stickBinding 必须为 "left" 或 "right"`;
     }
@@ -393,6 +439,9 @@ export function validateAppProfile(input: unknown): string | null {
       }
       if (slotIds.has(slot.id)) return `${slotPath}.id "${slot.id}" 重复`;
       slotIds.add(slot.id);
+      if (typeof slot.label !== "string" || slot.label.trim().length === 0) {
+        return `${slotPath}.label 不能为空`;
+      }
       if (
         slot.kind !== "drag_2d" &&
         slot.kind !== "drag_1d" &&
@@ -418,6 +467,9 @@ export function validateAppProfile(input: unknown): string | null {
       }
       const posErr = validateRelativePoint(slot.pos, `${slotPath}.pos`);
       if (posErr) return posErr;
+      if (slot.calibrated !== undefined && typeof slot.calibrated !== "boolean") {
+        return `${slotPath}.calibrated 必须为布尔值`;
+      }
       for (const optField of [
         "secondaryPos",
         "resetPos",
@@ -476,11 +528,11 @@ export function validateAppProfile(input: unknown): string | null {
     const rc = profile.recenterDrag;
     if (typeof rc.enabled !== "boolean") return "recenterDrag.enabled 必须为布尔值";
     if (
-      !isFiniteNumber(rc.edgeMarginPx) ||
+      !isU32(rc.edgeMarginPx) ||
       rc.edgeMarginPx < 8 ||
       rc.edgeMarginPx > 120
     ) {
-      return "recenterDrag.edgeMarginPx 必须在 8 ~ 120 之间";
+      return "recenterDrag.edgeMarginPx 必须为 8 ~ 120 之间的整数";
     }
   }
 

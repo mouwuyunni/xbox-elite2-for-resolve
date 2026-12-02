@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   isMockMode,
@@ -83,15 +84,46 @@ function getLockTag(owner: CursorLockOwner): { active: boolean; short: string; t
 interface HudCapsuleProps {
   state: RuntimeState;
   alert: WatchdogAlert | null;
+  ready?: boolean;
 }
 
-export function HudCapsule({ state, alert }: HudCapsuleProps) {
+export function HudCapsule({ state, alert, ready = true }: HudCapsuleProps) {
+  const [layoutNotice, setLayoutNotice] = useState<string | null>(null);
+  const prevLayoutIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!ready || !state.activeLayoutId) return;
+    if (prevLayoutIdRef.current === null) {
+      prevLayoutIdRef.current = state.activeLayoutId;
+      return;
+    }
+    if (prevLayoutIdRef.current === state.activeLayoutId) return;
+    prevLayoutIdRef.current = state.activeLayoutId;
+    const label = state.activeLayoutName || state.activeLayoutId;
+    setLayoutNotice(label);
+    const timer = window.setTimeout(() => {
+      setLayoutNotice(null);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [ready, state.activeLayoutId, state.activeLayoutName]);
+
   const modeSpec = getModeBadge(state.mode);
   const lock = getLockTag(state.cursorLockOwner);
   const isCalibrating = state.mode === "calibrating";
   const hasHoldLayer = Boolean(state.activeLayerLabel) && !isCalibrating;
   const showUipiWarning = state.uipiMismatch && !isCalibrating;
   const showWatchdogAlert = Boolean(alert) && !isCalibrating && !showUipiWarning;
+  const showLayoutNotice =
+    Boolean(layoutNotice) &&
+    !isCalibrating &&
+    !showUipiWarning &&
+    !showWatchdogAlert;
+  const nonDefaultLayoutLabel =
+    state.activeLayoutId &&
+    state.activeLayoutId !== "default" &&
+    state.activeLayoutName
+      ? state.activeLayoutName
+      : null;
 
   const slotTitle = (() => {
     if (state.mode === "cursor") {
@@ -195,6 +227,24 @@ export function HudCapsule({ state, alert }: HudCapsuleProps) {
               {alert.message}
             </span>
           </motion.div>
+        ) : showLayoutNotice && layoutNotice ? (
+          <motion.div
+            key={`layout-${state.activeLayoutId}`}
+            layout
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={SPRING_EXPRESSIVE}
+            className="flex w-full min-w-0 items-center gap-2"
+          >
+            <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-[#38BDF8]/20 px-2.5 text-[11px] font-semibold text-[#38BDF8]">
+              <IconLayers className="h-3 w-3" />
+              <span>布局切换</span>
+            </span>
+            <span className="truncate text-[12px] font-medium text-[#F2F4F8]">
+              {layoutNotice}
+            </span>
+          </motion.div>
         ) : hasHoldLayer ? (
           <motion.div
             key={`layer-${state.activeLayerId ?? state.activeLayerLabel}`}
@@ -271,6 +321,14 @@ export function HudCapsule({ state, alert }: HudCapsuleProps) {
               <span className="truncate text-[12px] font-medium tracking-tight text-[#F2F4F8]">
                 {slotTitle}
               </span>
+              {nonDefaultLayoutLabel && state.mode === "anchor" && (
+                <span
+                  title={`当前布局：${nonDefaultLayoutLabel}`}
+                  className="max-w-[74px] shrink-0 truncate rounded-full bg-[#282A2E]/90 px-2 py-0.5 text-[10px] font-medium text-[#93C5FD]"
+                >
+                  {nonDefaultLayoutLabel}
+                </span>
+              )}
             </div>
 
             <CursorLockIndicator active={lock.active} short={lock.short} title={lock.title} />
@@ -323,7 +381,7 @@ function CursorLockIndicator({
 }
 
 export function HudWindow() {
-  const { state } = useRuntimeState();
+  const { state, ready } = useRuntimeState();
   const { alert } = useWatchdogAlert(4200);
   const preview = isMockMode();
 
@@ -331,7 +389,7 @@ export function HudWindow() {
     // Real Tauri transparent overlay window (360x48px, click-through)
     return (
       <div className="flex h-full w-full items-center justify-center overflow-hidden bg-transparent">
-        <HudCapsule state={state} alert={alert} />
+        <HudCapsule state={state} alert={alert} ready={ready} />
       </div>
     );
   }
@@ -343,7 +401,7 @@ export function HudWindow() {
         HUD 透明穿透浮窗预览（Tauri 实机尺寸 360 × 48 px）
       </div>
       <div className="flex h-[48px] w-[360px] items-center justify-center rounded-[24px] bg-[#16171A]/70 outline-1 outline-dashed outline-[#282A2E]">
-        <HudCapsule state={state} alert={alert} />
+        <HudCapsule state={state} alert={alert} ready={ready} />
       </div>
       <MockControlBar windowLabel="hud" state={state} />
     </div>

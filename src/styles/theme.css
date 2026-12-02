@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.m3-theme-dark, .m3-theme-dark *));
 
 @theme {
   /* Expressive Radii & Typography */
@@ -155,6 +156,15 @@ body {
   --m3-scroll-thumb: #282A2E;
   --m3-scroll-thumb-hover: #383B42;
   --m3-scrim: rgba(0, 0, 0, 0.56);
+}
+
+/* Native select dropdown contrast guard across Light & Dark themes on WebView2 */
+.m3-theme-light option,
+.m3-theme-light optgroup,
+.m3-theme-dark option,
+.m3-theme-dark optgroup {
+  background-color: var(--m3-surface-card);
+  color: var(--m3-text);
 }
 
 /* M3 Expressive Shape Morphing: pills gently square on press */

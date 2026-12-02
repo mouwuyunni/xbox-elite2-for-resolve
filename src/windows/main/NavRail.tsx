@@ -52,6 +52,7 @@ interface NavRailProps {
   activeView: MainViewId;
   collapsed: boolean;
   isCalibrating: boolean;
+  hasUnsavedChanges?: boolean;
   checkingUpdate: boolean;
   updateResult: UpdateCheckResult | null;
   onSelect: (view: MainViewId) => void;
@@ -65,6 +66,7 @@ export function NavRail({
   activeView,
   collapsed,
   isCalibrating,
+  hasUnsavedChanges = false,
   checkingUpdate,
   updateResult,
   onSelect,
@@ -176,6 +178,16 @@ export function NavRail({
                 )}
                 <span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
                   <Icon className="h-[19px] w-[19px]" />
+                  {active && hasUnsavedChanges && (
+                    <span
+                      title="当前页面有未保存修改"
+                      style={{
+                        backgroundColor: "var(--m3-warn-text)",
+                        boxShadow: "0 0 0 2px var(--m3-secondary-container)",
+                      }}
+                      className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full"
+                    />
+                  )}
                 </span>
                 {!collapsed && (
                   <div className="relative z-10 flex min-w-0 flex-col text-left">
@@ -238,7 +250,10 @@ export function NavRail({
                 className={`h-4 w-4 ${checkingUpdate ? "animate-spin" : ""}`}
               />
               {hasUpdate && (
-                <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[#F59E0B] ring-2 ring-white" />
+                <span
+                  style={{ boxShadow: "0 0 0 2px var(--m3-surface-card)" }}
+                  className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[#F59E0B]"
+                />
               )}
             </button>
             <button

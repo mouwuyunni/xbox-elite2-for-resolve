@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { motion } from "framer-motion";
 import {
   cloneProfile,
@@ -32,11 +39,14 @@ import {
   seedControlPointsFromExponent,
 } from "./curveMath";
 
+import type { ViewDirtyReport } from "./BindingsView";
+
 interface TuningViewProps {
   profile: AppProfile | null;
   saving: boolean;
   onSaveProfile: (next: AppProfile, successTitle?: string) => Promise<boolean>;
   onResetDefault: () => Promise<boolean>;
+  onDirtyStateChange?: (report: ViewDirtyReport) => void;
 }
 
 type CurveKey =
@@ -174,14 +184,30 @@ const HUD_POSITION_OPTIONS: Array<{ id: HudPosition; label: string; desc: string
   { id: "hidden", label: "仅标定时显示", desc: "日常调色隐藏 HUD，标定自动弹出" },
 ];
 
+function tuningFieldsEqual(a: AppProfile, b: AppProfile): boolean {
+  return (
+    curvesEqual(a.leftStickCurve, b.leftStickCurve) &&
+    curvesEqual(a.rightStickCurve, b.rightStickCurve) &&
+    curvesEqual(a.triggerCurve, b.triggerCurve) &&
+    curvesEqual(a.cursorCurve, b.cursorCurve) &&
+    hapticsEqual(resolveHaptics(a), resolveHaptics(b)) &&
+    resolveHudPosition(a) === resolveHudPosition(b) &&
+    recenterEqual(resolveRecenterDrag(a), resolveRecenterDrag(b)) &&
+    startupEqual(resolveStartup(a), resolveStartup(b))
+  );
+}
+
 export function TuningView({
   profile,
   saving,
   onSaveProfile,
   onResetDefault,
+  onDirtyStateChange,
 }: TuningViewProps) {
   const [selectedKey, setSelectedKey] = useState<CurveKey>("leftStickCurve");
-  const [draft, setDraft] = useState<AppProfile | null>(null);
+  const [draft, setDraft] = useState<AppProfile | null>(() =>
+    profile ? cloneProfile(profile) : null
+  );
   const [confirmReset, setConfirmReset] = useState(false);
   const [draggingPointIdx, setDraggingPointIdx] = useState<number | null>(null);
   const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
@@ -191,14 +217,49 @@ export function TuningView({
     text: string;
   } | null>(null);
   const curveSvgRef = useRef<SVGSVGElement | null>(null);
+  const prevProfileRef = useRef<AppProfile | null>(profile);
+  const isDirtyRef = useRef(false);
 
   const telemetry = useTelemetry(true);
 
   useEffect(() => {
-    setDraft(profile ? cloneProfile(profile) : null);
-    setConfirmReset(false);
-    setDraggingPointIdx(null);
-    setSelectedPointIdx(null);
+    const prevProfile = prevProfileRef.current;
+    prevProfileRef.current = profile;
+    if (!profile) {
+      setDraft(null);
+      return;
+    }
+    setDraft((currentDraft) => {
+      // Preserve unsaved tuning sliders/splines if an external layout switch refreshed `profile`
+      if (
+        currentDraft &&
+        isDirtyRef.current &&
+        prevProfile &&
+        tuningFieldsEqual(prevProfile, profile)
+      ) {
+        return {
+          ...cloneProfile(profile),
+          leftStickCurve: structuredClone(currentDraft.leftStickCurve),
+          rightStickCurve: structuredClone(currentDraft.rightStickCurve),
+          triggerCurve: structuredClone(currentDraft.triggerCurve),
+          cursorCurve: structuredClone(currentDraft.cursorCurve),
+          haptics: currentDraft.haptics
+            ? structuredClone(currentDraft.haptics)
+            : undefined,
+          hudPosition: currentDraft.hudPosition,
+          recenterDrag: currentDraft.recenterDrag
+            ? structuredClone(currentDraft.recenterDrag)
+            : undefined,
+          startup: currentDraft.startup
+            ? structuredClone(currentDraft.startup)
+            : undefined,
+        };
+      }
+      setConfirmReset(false);
+      setDraggingPointIdx(null);
+      setSelectedPointIdx(null);
+      return cloneProfile(profile);
+    });
   }, [profile]);
 
   useEffect(() => {
@@ -215,17 +276,9 @@ export function TuningView({
 
   const isDirty = useMemo(() => {
     if (!profile || !draft) return false;
-    return (
-      !curvesEqual(profile.leftStickCurve, draft.leftStickCurve) ||
-      !curvesEqual(profile.rightStickCurve, draft.rightStickCurve) ||
-      !curvesEqual(profile.triggerCurve, draft.triggerCurve) ||
-      !curvesEqual(profile.cursorCurve, draft.cursorCurve) ||
-      !hapticsEqual(resolveHaptics(profile), resolveHaptics(draft)) ||
-      resolveHudPosition(profile) !== resolveHudPosition(draft) ||
-      !recenterEqual(resolveRecenterDrag(profile), resolveRecenterDrag(draft)) ||
-      !startupEqual(resolveStartup(profile), resolveStartup(draft))
-    );
+    return !tuningFieldsEqual(profile, draft);
   }, [profile, draft]);
+  isDirtyRef.current = isDirty;
 
   const paths = useMemo(
     () => (curve ? buildCurvePaths(curve) : { stroke: "", fill: "" }),
@@ -300,14 +353,19 @@ export function TuningView({
     if (!curve) return;
     const existing = curve.controlPoints ?? [];
     if (existing.length >= MAX_CONTROL_POINTS) return;
-    const u = targetU ?? 0.5;
-    const y =
-      targetY ??
+    const evalCurveAtU = (uVal: number) =>
       evaluateStickCurve(
-        curve.deadzone + Math.min(1, Math.max(0, u)) * (1 - curve.deadzone),
+        curve.deadzone + Math.min(1, Math.max(0, uVal)) * (1 - curve.deadzone),
         curve
       );
-    const res = insertControlPoint(existing, u, y);
+    const u = targetU ?? 0.5;
+    const y = targetY ?? evalCurveAtU(u);
+    const res = insertControlPoint(
+      existing,
+      u,
+      y,
+      targetY === undefined ? evalCurveAtU : undefined
+    );
     if (!res) return;
     setControlPoints(res.next);
     setSelectedPointIdx(res.insertedIndex);
@@ -379,6 +437,8 @@ export function TuningView({
   };
 
   const applyPreset = (config: StickCurveConfig) => {
+    setDraggingPointIdx(null);
+    setSelectedPointIdx(null);
     setDraft((prev) => {
       if (!prev) return prev;
       return {
@@ -472,17 +532,43 @@ export function TuningView({
     }
   };
 
-  const handleSave = async () => {
-    if (!draft) return;
-    await onSaveProfile(draft, "手感曲线与交互偏好已保存并热更新");
-  };
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (!draft) return false;
+    const ok = await onSaveProfile(draft, "手感曲线与交互偏好已保存并热更新");
+    if (ok) {
+      isDirtyRef.current = false;
+    }
+    return ok;
+  }, [draft, onSaveProfile]);
+
+  useEffect(() => {
+    onDirtyStateChange?.({
+      dirty: isDirty,
+      canSave: isDirty,
+      save: handleSave,
+    });
+  }, [isDirty, handleSave, onDirtyStateChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyStateChange?.({
+        dirty: false,
+        canSave: false,
+        save: async () => false,
+      });
+    };
+  }, [onDirtyStateChange]);
 
   const handleRevert = () => {
     if (!profile) return;
+    isDirtyRef.current = false;
+    setDraggingPointIdx(null);
+    setSelectedPointIdx(null);
     setDraft(cloneProfile(profile));
   };
 
   const handleConfirmReset = async () => {
+    isDirtyRef.current = false;
     const ok = await onResetDefault();
     if (ok) {
       setConfirmReset(false);

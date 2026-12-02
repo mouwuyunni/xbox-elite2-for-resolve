@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   cloneProfile,
@@ -20,6 +20,8 @@ import {
   collectHoldLayers,
   createDefaultTrigger,
   deleteLayerBinding,
+  getUsedLayerIdsInScope,
+  mergeExternalLayoutIntoDraft,
   PADDLE_HINTS,
   setLayerBinding,
   summarizeSteps,
@@ -30,10 +32,17 @@ import {
 import { BindingEditModal } from "./bindings/BindingEditModal";
 import { SlotManagerSection } from "./bindings/SlotManagerSection";
 
+export interface ViewDirtyReport {
+  dirty: boolean;
+  canSave: boolean;
+  save: () => Promise<boolean>;
+}
+
 interface BindingsViewProps {
   profile: AppProfile | null;
   saving: boolean;
   onSaveProfile: (next: AppProfile, successTitle?: string) => Promise<boolean>;
+  onDirtyStateChange?: (report: ViewDirtyReport) => void;
 }
 
 type EditorSection = "bindings" | "slots";
@@ -48,19 +57,62 @@ interface ModalState {
   trigger: TriggerConfig;
 }
 
+function stripLayoutCoordsForCompare(profile: AppProfile): unknown {
+  return {
+    ...profile,
+    activeLayoutId: "",
+    layouts: undefined,
+    pages: profile.pages.map((p) => ({
+      ...p,
+      slots: p.slots.map((s) => ({
+        id: s.id,
+        label: s.label,
+        kind: s.kind,
+        button: s.button,
+        sensitivityScale: s.sensitivityScale,
+        repeatConfig: s.repeatConfig,
+      })),
+    })),
+  };
+}
+
 export function BindingsView({
   profile,
   saving,
   onSaveProfile,
+  onDirtyStateChange,
 }: BindingsViewProps) {
   const [section, setSection] = useState<EditorSection>("bindings");
   const [activeLayer, setActiveLayer] = useState<LayerTab>("base");
   const [query, setQuery] = useState("");
-  const [draft, setDraft] = useState<AppProfile | null>(null);
+  const [draft, setDraft] = useState<AppProfile | null>(() =>
+    profile ? cloneProfile(profile) : null
+  );
   const [modal, setModal] = useState<ModalState | null>(null);
+  const prevProfileRef = useRef<AppProfile | null>(profile);
+  const isDirtyRef = useRef(false);
 
   useEffect(() => {
-    setDraft(profile ? cloneProfile(profile) : null);
+    const prevProfile = prevProfileRef.current;
+    prevProfileRef.current = profile;
+    if (!profile) {
+      setDraft(null);
+      return;
+    }
+    setDraft((currentDraft) => {
+      if (!currentDraft || !isDirtyRef.current || !prevProfile) {
+        return cloneProfile(profile);
+      }
+      // If only layout / coordinates changed externally (e.g. gamepad prev_layout / next_layout),
+      // merge layout coords into the active draft without wiping unsaved bindings or slots.
+      const onlyLayoutChanged =
+        JSON.stringify(stripLayoutCoordsForCompare(prevProfile)) ===
+        JSON.stringify(stripLayoutCoordsForCompare(profile));
+      if (onlyLayoutChanged) {
+        return mergeExternalLayoutIntoDraft(currentDraft, profile);
+      }
+      return cloneProfile(profile);
+    });
   }, [profile]);
 
   const holdLayers = useMemo(() => collectHoldLayers(draft), [draft]);
@@ -78,6 +130,7 @@ export function BindingsView({
     if (!profile || !draft) return false;
     return JSON.stringify(profile) !== JSON.stringify(draft);
   }, [profile, draft]);
+  isDirtyRef.current = isDirty;
 
   const validationError = useMemo(() => {
     if (!draft || !isDirty) return null;
@@ -180,7 +233,7 @@ export function BindingsView({
       mode: "create",
       scope,
       scopeLabel,
-      allowHoldLayer: activeLayer === "base",
+      allowHoldLayer: activeLayer === "base" || activeLayer === "cursor",
       buttonKey: available[0],
       trigger: createDefaultTrigger("instant"),
     });
@@ -217,11 +270,23 @@ export function BindingsView({
       mode: "edit",
       scope,
       scopeLabel,
-      allowHoldLayer: activeLayer === "base",
+      allowHoldLayer: activeLayer === "base" || activeLayer === "cursor",
       buttonKey: entry.keyName,
       trigger: entry.trigger,
     });
   };
+
+  const modalUsedLayerIds = useMemo(() => {
+    if (!draft || !modal) return new Set<string>();
+    if (modal.scope.kind === "base" || modal.scope.kind === "cursor") {
+      return getUsedLayerIdsInScope(
+        draft,
+        modal.scope.kind,
+        modal.mode === "edit" ? modal.buttonKey : undefined
+      );
+    }
+    return new Set<string>();
+  }, [draft, modal]);
 
   const modalAvailableButtons = useMemo(() => {
     if (!draft || !modal) return [];
@@ -265,13 +330,36 @@ export function BindingsView({
     );
   }, [draft, activeLayer, activeHoldLayer]);
 
-  const handleSave = async () => {
-    if (!draft || validationError) return;
-    await onSaveProfile(draft, "键位映射与槽位配置已保存并热更新");
-  };
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (!draft || validationError) return false;
+    const ok = await onSaveProfile(draft, "键位映射与槽位配置已保存并热更新");
+    if (ok) {
+      isDirtyRef.current = false;
+    }
+    return ok;
+  }, [draft, validationError, onSaveProfile]);
+
+  useEffect(() => {
+    onDirtyStateChange?.({
+      dirty: isDirty,
+      canSave: isDirty && !validationError,
+      save: handleSave,
+    });
+  }, [isDirty, validationError, handleSave, onDirtyStateChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyStateChange?.({
+        dirty: false,
+        canSave: false,
+        save: async () => false,
+      });
+    };
+  }, [onDirtyStateChange]);
 
   const handleRevert = () => {
     if (!profile) return;
+    isDirtyRef.current = false;
     setDraft(cloneProfile(profile));
   };
 
@@ -583,16 +671,26 @@ export function BindingsView({
                   )}
               </div>
 
-              {!activeHoldLayer.viaTapHold && draft && (
+              {draft && (
                 <button
                   type="button"
                   onClick={() => {
-                    const hostTrigger = draft.bindings[activeHoldLayer.hostKey];
+                    const scopeKind = activeHoldLayer.inCursorOnly
+                      ? "cursor"
+                      : "base";
+                    const hostTable =
+                      scopeKind === "cursor"
+                        ? draft.cursorOverrides ?? {}
+                        : draft.bindings;
+                    const hostTrigger = hostTable[activeHoldLayer.hostKey];
                     if (!hostTrigger) return;
                     setModal({
                       mode: "edit",
-                      scope: { kind: "base" },
-                      scopeLabel: "默认层 · 修饰层属性",
+                      scope: { kind: scopeKind },
+                      scopeLabel:
+                        scopeKind === "cursor"
+                          ? "虚拟光标覆写 · 修饰层属性"
+                          : "默认层 · 修饰层属性",
                       allowHoldLayer: true,
                       buttonKey: activeHoldLayer.hostKey,
                       trigger: hostTrigger,
@@ -714,12 +812,27 @@ export function BindingsView({
           scopeLabel={modal.scopeLabel}
           allowHoldLayer={modal.allowHoldLayer}
           availableButtons={modalAvailableButtons}
+          usedLayerIds={modalUsedLayerIds}
           initialKey={modal.buttonKey}
           initialTrigger={modal.trigger}
           onApply={(key, nextTrigger) => {
-            setDraft((prev) =>
-              prev ? setLayerBinding(prev, modal.scope, key, nextTrigger) : prev
-            );
+            const oldId = activeHoldLayer?.layer.layerId;
+            setDraft((prev) => {
+              if (!prev) return prev;
+              const updated = setLayerBinding(prev, modal.scope, key, nextTrigger);
+              if (oldId) {
+                const newId =
+                  nextTrigger.type === "hold_layer"
+                    ? nextTrigger.layerId
+                    : nextTrigger.type === "tap_hold"
+                      ? nextTrigger.onHoldLayer?.layerId
+                      : undefined;
+                if (newId && newId !== oldId && activeLayer === `layer:${oldId}`) {
+                  setActiveLayer(`layer:${newId}`);
+                }
+              }
+              return updated;
+            });
             setModal(null);
           }}
           onDelete={

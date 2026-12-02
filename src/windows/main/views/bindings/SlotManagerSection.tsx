@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import type {
   AnchorKind,
@@ -16,10 +16,13 @@ import {
   deleteAnchorSlot,
   deleteSlotPage,
   moveAnchorSlot,
-  PRIMARY_KEY_GROUPS,
   updateAnchorSlot,
   updateSlotPage,
 } from "./bindingUtils";
+import {
+  BufferedNumberInput,
+  StandaloneKeyChordPicker,
+} from "./MacroStepEditor";
 
 interface SlotManagerSectionProps {
   profile: AppProfile;
@@ -31,8 +34,6 @@ const KIND_LABELS: Record<AnchorKind, string> = {
   drag_1d: "1D 水平拖拽（滑块 / 顶栏）",
   key_repeat_1d: "1D 变频连发（剪辑穿梭 / 键盘步进）",
 };
-
-const QUICK_KEYS = PRIMARY_KEY_GROUPS.flatMap((g) => g.keys);
 
 export function SlotManagerSection({
   profile,
@@ -50,6 +51,16 @@ export function SlotManagerSection({
     pageId: string;
     slotId: string;
   } | null>(null);
+
+  const rightStickPages = profile.pages.filter((p) => p.stickBinding === "right");
+  const primaryRightPage = rightStickPages[0];
+  const rightStickOccupied = rightStickPages.length >= 1;
+
+  useEffect(() => {
+    if (rightStickOccupied && newPageStick === "right") {
+      setNewPageStick("left");
+    }
+  }, [rightStickOccupied, newPageStick]);
 
   const handleAddPage = () => {
     const res = addSlotPage(profile, newPageName, newPageStick);
@@ -90,7 +101,7 @@ export function SlotManagerSection({
             style={{ color: "var(--m3-text-subtle)" }}
             className="mt-0.5 text-[11.5px]"
           >
-            自定义调色工具分组（如曲线、色温/色调、锐化降噪或剪辑穿梭），新增后可前往「坐标标定」页拾取锚点
+            自定义调色或剪辑穿梭分组。肩键切页（LS + LB/RB）用于轮换「左摇杆」的多个槽位页；右摇杆固定常驻单个槽位页（十字键切换页内槽位）。
           </p>
         </div>
 
@@ -119,8 +130,12 @@ export function SlotManagerSection({
             }}
             className="rounded-[14px] px-3 py-2 text-[12px] font-semibold outline-none"
           >
-            <option value="left">绑定左摇杆</option>
-            <option value="right">绑定右摇杆</option>
+            <option value="left">绑定左摇杆（支持肩键多页轮换）</option>
+            <option value="right" disabled={rightStickOccupied}>
+              {rightStickOccupied
+                ? `绑定右摇杆（已由「${primaryRightPage?.name ?? "右摇杆页"}」常驻）`
+                : "绑定右摇杆（单页常驻）"}
+            </option>
           </select>
 
           <motion.button
@@ -155,11 +170,20 @@ export function SlotManagerSection({
               <input
                 type="text"
                 value={page.name}
+                placeholder="槽位页名称"
                 onChange={(e) =>
                   onChangeProfile(
                     updateSlotPage(profile, page.id, { name: e.target.value })
                   )
                 }
+                onBlur={(e) => {
+                  const trimmed = e.target.value.trim();
+                  if (trimmed && trimmed !== page.name) {
+                    onChangeProfile(
+                      updateSlotPage(profile, page.id, { name: trimmed })
+                    );
+                  }
+                }}
                 style={{
                   backgroundColor: "var(--m3-surface-recessed)",
                   color: "var(--m3-text)",
@@ -182,8 +206,30 @@ export function SlotManagerSection({
                 className="rounded-full px-3 py-1 text-[11px] font-semibold outline-none"
               >
                 <option value="left">左摇杆控制</option>
-                <option value="right">右摇杆控制</option>
+                <option
+                  value="right"
+                  disabled={
+                    page.stickBinding !== "right" && rightStickOccupied
+                  }
+                >
+                  {page.stickBinding !== "right" && rightStickOccupied
+                    ? "右摇杆控制（已占用）"
+                    : "右摇杆控制"}
+                </option>
               </select>
+              {page.stickBinding === "right" &&
+                primaryRightPage &&
+                page.id !== primaryRightPage.id && (
+                  <span
+                    style={{
+                      backgroundColor: "var(--m3-warn-bg)",
+                      color: "var(--m3-warn-text)",
+                    }}
+                    className="rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
+                  >
+                    右摇杆仅首页面生效，请改绑左摇杆
+                  </span>
+                )}
               <span
                 style={{ color: "var(--m3-text-subtle)" }}
                 className="font-mono text-[11px]"
@@ -497,7 +543,14 @@ function SlotRow({
               <input
                 type="text"
                 value={slot.label}
+                placeholder="槽位显示名称"
                 onChange={(e) => onUpdate({ label: e.target.value })}
+                onBlur={(e) => {
+                  const trimmed = e.target.value.trim();
+                  if (trimmed && trimmed !== slot.label) {
+                    onUpdate({ label: trimmed });
+                  }
+                }}
                 style={{
                   backgroundColor: "var(--m3-surface-recessed)",
                   color: "var(--m3-text)",
@@ -587,123 +640,112 @@ function SlotRow({
           </div>
 
           {slot.kind === "key_repeat_1d" && (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
-              <label className="flex flex-col gap-1">
-                <span
-                  style={{ color: "var(--m3-text-subtle)" }}
-                  className="text-[11px] font-semibold"
-                >
-                  负向连发键
-                </span>
-                <select
-                  value={repeat.negativeKeys[0] ?? "Left"}
-                  onChange={(e) =>
-                    onUpdate({
-                      repeatConfig: { ...repeat, negativeKeys: [e.target.value] },
-                    })
-                  }
-                  style={{
-                    backgroundColor: "var(--m3-surface-recessed)",
-                    color: "var(--m3-text)",
-                  }}
-                  className="rounded-[10px] px-2.5 py-1.5 font-mono font-bold outline-none"
-                >
-                  {QUICK_KEYS.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            <div className="flex flex-col gap-3">
+              <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <span
+                    style={{ color: "var(--m3-text-subtle)" }}
+                    className="text-[11px] font-semibold"
+                  >
+                    负向连发组合键（左推 / 下推，支持修饰键与键盘录制）
+                  </span>
+                  <StandaloneKeyChordPicker
+                    keys={
+                      repeat.negativeKeys.length > 0
+                        ? repeat.negativeKeys
+                        : ["Left"]
+                    }
+                    onChange={(negativeKeys) =>
+                      onUpdate({
+                        repeatConfig: { ...repeat, negativeKeys },
+                      })
+                    }
+                  />
+                </div>
 
-              <label className="flex flex-col gap-1">
-                <span
-                  style={{ color: "var(--m3-text-subtle)" }}
-                  className="text-[11px] font-semibold"
-                >
-                  正向连发键
-                </span>
-                <select
-                  value={repeat.positiveKeys[0] ?? "Right"}
-                  onChange={(e) =>
-                    onUpdate({
-                      repeatConfig: { ...repeat, positiveKeys: [e.target.value] },
-                    })
-                  }
-                  style={{
-                    backgroundColor: "var(--m3-surface-recessed)",
-                    color: "var(--m3-text)",
-                  }}
-                  className="rounded-[10px] px-2.5 py-1.5 font-mono font-bold outline-none"
-                >
-                  {QUICK_KEYS.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <div className="flex flex-col gap-1">
+                  <span
+                    style={{ color: "var(--m3-text-subtle)" }}
+                    className="text-[11px] font-semibold"
+                  >
+                    正向连发组合键（右推 / 上推，支持修饰键与键盘录制）
+                  </span>
+                  <StandaloneKeyChordPicker
+                    keys={
+                      repeat.positiveKeys.length > 0
+                        ? repeat.positiveKeys
+                        : ["Right"]
+                    }
+                    onChange={(positiveKeys) =>
+                      onUpdate({
+                        repeatConfig: { ...repeat, positiveKeys },
+                      })
+                    }
+                  />
+                </div>
+              </div>
 
-              <label className="flex flex-col gap-1">
-                <span
-                  style={{ color: "var(--m3-text-subtle)" }}
-                  className="text-[11px] font-semibold"
-                >
-                  最低频率 (Hz)
-                </span>
-                <input
-                  type="number"
-                  min={0.5}
-                  max={60}
-                  step={0.5}
-                  value={repeat.minRateHz}
-                  onChange={(e) => {
-                    const val = Math.max(0.5, Math.min(60, Number(e.target.value) || 0.5));
-                    onUpdate({
-                      repeatConfig: {
-                        ...repeat,
-                        minRateHz: val,
-                        maxRateHz: Math.max(val, repeat.maxRateHz),
-                      },
-                    });
-                  }}
-                  style={{
-                    backgroundColor: "var(--m3-surface-recessed)",
-                    color: "var(--m3-text)",
-                  }}
-                  className="rounded-[10px] px-2.5 py-1.5 font-mono outline-none"
-                />
-              </label>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <label className="flex flex-col gap-1">
+                  <span
+                    style={{ color: "var(--m3-text-subtle)" }}
+                    className="text-[11px] font-semibold"
+                  >
+                    最低频率 (Hz，刚过死区 0.5 ~ 60)
+                  </span>
+                  <BufferedNumberInput
+                    min={0.5}
+                    max={60}
+                    step={0.5}
+                    value={repeat.minRateHz}
+                    onChange={(val) => {
+                      const clamped = Number(
+                        Math.max(0.5, Math.min(60, val)).toFixed(2)
+                      );
+                      onUpdate({
+                        repeatConfig: {
+                          ...repeat,
+                          minRateHz: clamped,
+                          maxRateHz: Math.max(clamped, repeat.maxRateHz),
+                        },
+                      });
+                    }}
+                    style={{
+                      backgroundColor: "var(--m3-surface-recessed)",
+                      color: "var(--m3-text)",
+                    }}
+                    className="rounded-[10px] px-2.5 py-1.5 font-mono outline-none"
+                  />
+                </label>
 
-              <label className="flex flex-col gap-1">
-                <span
-                  style={{ color: "var(--m3-text-subtle)" }}
-                  className="text-[11px] font-semibold"
-                >
-                  最高频率 (Hz)
-                </span>
-                <input
-                  type="number"
-                  min={repeat.minRateHz}
-                  max={60}
-                  step={1}
-                  value={repeat.maxRateHz}
-                  onChange={(e) => {
-                    const val = Math.max(
-                      repeat.minRateHz,
-                      Math.min(60, Number(e.target.value) || repeat.minRateHz)
-                    );
-                    onUpdate({
-                      repeatConfig: { ...repeat, maxRateHz: val },
-                    });
-                  }}
-                  style={{
-                    backgroundColor: "var(--m3-surface-recessed)",
-                    color: "var(--m3-text)",
-                  }}
-                  className="rounded-[10px] px-2.5 py-1.5 font-mono outline-none"
-                />
-              </label>
+                <label className="flex flex-col gap-1">
+                  <span
+                    style={{ color: "var(--m3-text-subtle)" }}
+                    className="text-[11px] font-semibold"
+                  >
+                    最高频率 (Hz，满偏速度 minRateHz ~ 60)
+                  </span>
+                  <BufferedNumberInput
+                    min={repeat.minRateHz}
+                    max={60}
+                    step={1}
+                    value={repeat.maxRateHz}
+                    onChange={(val) => {
+                      const clamped = Number(
+                        Math.max(repeat.minRateHz, Math.min(60, val)).toFixed(2)
+                      );
+                      onUpdate({
+                        repeatConfig: { ...repeat, maxRateHz: clamped },
+                      });
+                    }}
+                    style={{
+                      backgroundColor: "var(--m3-surface-recessed)",
+                      color: "var(--m3-text)",
+                    }}
+                    className="rounded-[10px] px-2.5 py-1.5 font-mono outline-none"
+                  />
+                </label>
+              </div>
             </div>
           )}
         </div>
