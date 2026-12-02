@@ -6,7 +6,7 @@ import {
 
 export type { UpdateCheckResult, UpdateProgressEvent };
 
-export const APP_VERSION = "0.2.2";
+export const APP_VERSION = "0.2.3";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -24,6 +24,18 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.2.3",
+    date: "2026-12-02",
+    items: [
+      { kind: "新增", text: "键位映射页新增可折叠 Xbox 精英二代半透明 3D 线框透视示意图与实时硬件按压动效，支持 16 键及背键联动高亮与按住层跟随" },
+      { kind: "新增", text: "新增独立「设置」页（随 Windows 启动与启动最小化到托盘点击即刻保存生效、日志诊断与新手引导集中管理），并重排左侧导航栏左下角布局" },
+      { kind: "新增", text: "HUD 悬浮胶囊默认调整为顶部居中以避开达芬奇左下角调色参数条，支持视口内直接拖拽自由停靠、快捷停靠角与千分比精调" },
+      { kind: "优化", text: "坐标标定页支持连续引导「暂停拾取（翻页用）/ 继续」、卡片右上角悬浮「修改标定」、槽位拖拽/按钮自由排序、切页图标激活态高亮采样识别及单槽位 0.2×~2.5× 灵敏度调节" },
+      { kind: "优化", text: "多步宏点击坐标支持屏幕拾取与已标定槽位复用，支持重命名全部布局预设，穿透浮窗独立拆包并在空闲态零动画唤醒" },
+      { kind: "修复", text: "修复达芬奇全屏窗口识别、拖拽起手握手与 Idle 安全释放，彻底消除取消标定后旧点击及前端回调残留写入旧目标的问题" },
+    ],
+  },
   {
     version: "v0.2.2",
     date: "2026-12-02",
