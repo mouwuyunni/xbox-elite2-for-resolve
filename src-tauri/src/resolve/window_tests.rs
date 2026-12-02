@@ -131,6 +131,26 @@ fn native_hit_testing_ignores_transparent_halo_and_blocks_covering_windows() {
             assert!(!main.target().hits_editing_client(point));
             assert!(!popup.target().hits_editing_client(point));
             assert_eq!(popup.target().editing_window(), Some(main.0));
+            assert!(!popup.target().is_fullscreen_viewer());
+            use windows::Win32::Graphics::Gdi::*;
+            let monitor = MonitorFromWindow(main.0, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            assert!(GetMonitorInfoW(monitor, &mut info).as_bool());
+            let r = info.rcMonitor;
+            SetWindowPos(
+                popup.0,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+            .unwrap();
+            assert!(popup.target().is_fullscreen_viewer());
         }
         let second = TestWindow::new(
             w!("DaVinci Resolve - Second"),

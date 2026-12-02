@@ -154,6 +154,10 @@ export interface HoldLayerConfig {
 
 ### 3.3 响应曲线与全局参数
 
+后端保存及导入的安全边界为 `releaseDebounceMs ≤ 300`、`snapbackWindowMs ≤ 150`、`handshakeDelayMs ≤ 60`（均为非负整数），`0 < maxSpeedPxPerSec ≤ 10000`，槽位及层的 `0 < sensitivityScale ≤ 16`。多层与槽位叠加后的实际移动速度上限为 10000 物理像素/秒，连发上限为 60 Hz。替换配置即结束当前标定。布局或槽位变化时丢弃旧宏尚未执行的坐标点击，同一宏主动切换后定义的点击仍按顺序生效。
+
+自定义按住宏发生中断时，完整执行过的进入宏使用配置的键盘退出序列。仅执行了一部分的进入宏只对已实际发出的、且能与退出序列同键匹配的组合键做配对恢复。失焦时只释放物理输入。
+
 ```typescript
 export interface CurveControlPoint {
   x: number;                  // 死区后归一化输入幅值，严格递增，范围 0.02 ~ 0.98（相邻间距 >= 0.02）
@@ -226,7 +230,7 @@ export interface AppProfile {
 >
 > **屏幕边缘分段重抓（Re-center Drag）护栏**：开启 `recenterDrag.enabled` 时，若拖拽中物理光标距 Resolve 客户区或所在显示器工作区边界小于 `edgeMarginPx`，后端在同一 `CursorLock` 所有者与同一目标窗口内按「`MOUSEUP` → 跳回锚点 → 等待 `handshakeDelayMs` → 命中校验并 `MOUSEDOWN`」续拖；任一子阶段均服从看门狗/失焦/物理鼠标接管立即中断。
 >
-> **变频连发轴原语（`key_repeat_1d`）规则**：当激活槽位 `kind === "key_repeat_1d"` 时，后端不移动或占用鼠标光标（无需坐标标定），仅沿 `repeatConfig.axis`（默认 `"x"`）读取经死区、Snapback 与响应曲线归一化的单轴输出 `u ∈ [0, 1]`，按 `rateHz = (minRateHz + (maxRateHz - minRateHz) * u) * scale` 累积相位并重复通过硬件扫描码发送 `negativeKeys` / `positiveKeys`；首次越过死区时立即触发 1 次（零延迟步进），方向翻转、回中、`lockAxes`、失焦或挂起时立即清空相位并停止连发。校验约束：`negativeKeys`/`positiveKeys` 为非空合法扫描码键名数组，`0.5 <= minRateHz <= maxRateHz <= 60.0`。
+> **变频连发轴原语（`key_repeat_1d`）规则**：当激活槽位 `kind === "key_repeat_1d"` 时，后端不移动或占用鼠标光标（无需坐标标定），仅沿 `repeatConfig.axis`（默认 `"x"`）读取经死区、Snapback 与响应曲线归一化的单轴输出 `u ∈ [0, 1]`，按 `rateHz = min(60, (minRateHz + (maxRateHz - minRateHz) * u) * scale)` 累积相位并重复通过硬件扫描码发送 `negativeKeys` / `positiveKeys`；首次越过死区时立即触发 1 次（零延迟步进），方向翻转、回中、`lockAxes`、失焦或挂起时立即清空相位并停止连发。校验约束：`negativeKeys`/`positiveKeys` 为非空合法扫描码键名数组，`0.5 <= minRateHz <= maxRateHz <= 60.0`。
 >
 > **自定义曲线控制点（`controlPoints`）规则**：当 `controlPoints` 非空（最多 4 个控制点，隐含首尾端点 `(0, 0)` 与 `(1, 1)`）时，前后端统一采用 **Fritsch-Carlson 单调三次 Hermite 插值** 计算死区后归一化输出比例 `y(u) ∈ [0, 1]`（保证平滑无过冲且单调非降）；当 `controlPoints` 省略或为空数组时，完全沿用原有 `u^exponent` 指数曲线公式，保证历史配置零回归。
 
@@ -270,7 +274,7 @@ export interface AppProfile {
 | `restart_as_admin` | 无 | `void` | 触发 UAC 提权重启以解决 UIPI 权限隔离 |
 | `check_for_updates` | 无 | `UpdateCheckResult` | 异步检查最新公开 Release，当前版本取自应用包 |
 | `open_external_url` | `{ url: string }` | `void` | 校验白名单（仅允许本仓库 `https://github.com/mouwuyunni/xbox-elite2-for-resolve/...`）后调用系统默认浏览器打开外链 |
-| `install_update` | 无 | `void` | 通过 `tauri-plugin-updater` 下载并校验新版 NSIS 安装包，推送 `update_progress` 进度，并在退出安装前安全释放看门狗与单实例锁 |
+| `install_update` | 无 | `void` | 读取 updater 签名元数据，限时下载并校验 NSIS 安装包，推送 `update_progress`；确认输入释放后才允许插件安装并交接单实例锁 |
 | `export_diagnostics` | 无 | `DiagnosticsReport` | 汇总应用版本、系统与多屏 DPI、Resolve/UIPI 与手柄状态、配置摘要及最近滚动日志，返回可直接粘贴至 GitHub Issue 的诊断报告 |
 | `open_logs_dir` | 无 | `void` | 在 Windows 资源管理器中打开 AppData 滚动日志目录 |
 

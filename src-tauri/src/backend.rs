@@ -186,17 +186,24 @@ impl Backend {
             .profile_write
             .lock()
             .map_err(|error| error.to_string())?;
+        if self.safety.stopped() {
+            return Err(WORKER_STOPPED.into());
+        }
+        let updated_epoch = epoch.wrapping_add(1);
+        let runtime_profile = profile.clone();
         crate::startup::save_with_registration(profile.startup.unwrap_or_default(), || {
-            self.store.save(&profile)
+            self.store.save_then(&profile, || {
+                self.call(move |engine| {
+                    engine.profile_epoch = updated_epoch;
+                    let actions = engine.machine.replace_profile(runtime_profile);
+                    engine.dispatch(actions);
+                })
+                .map_err(std::io::Error::other)
+            })
         })
         .map_err(|error| error.to_string())?;
-        *epoch = epoch.wrapping_add(1);
-        let updated_epoch = *epoch;
-        self.call(move |engine| {
-            engine.profile_epoch = updated_epoch;
-            let actions = engine.machine.replace_profile(profile);
-            engine.dispatch(actions);
-        })
+        *epoch = updated_epoch;
+        Ok(())
     }
 
     pub(crate) fn install_panic_hook(&self, app: &AppHandle) {
@@ -210,7 +217,7 @@ impl Backend {
                 motors.shutdown();
             }
             if let Some(safety) = safety.upgrade() {
-                let released = safety.shutdown();
+                let released = safety.finish_shutdown();
                 if let Some(wake) = wake.upgrade() {
                     wake.signal();
                 }
@@ -222,26 +229,37 @@ impl Backend {
         }));
     }
 
-    pub(crate) fn stop(&self, app: &AppHandle) {
+    pub(crate) fn stop(&self, app: &AppHandle) -> Result<(), String> {
         let mut worker = self
             .worker
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let Some(worker) = worker.take() else { return };
-        self.motors.shutdown();
-        let released = self.safety.shutdown();
-        self.wake.signal();
-        let _ = worker.join();
+        if let Some(thread) = worker.take() {
+            self.motors.shutdown();
+            self.safety.shutdown();
+            self.wake.signal();
+            let _ = thread.join();
+        }
+        // Let an IPC save finish its registry/file rollback before releasing the session.
+        drop(
+            self.profile_write
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+        let released = self.safety.finish_shutdown();
+        drop(worker);
         let _ = app.emit(
             "watchdog_alert",
             WatchdogAlert {
                 code: "app_exit".into(),
-                message: release_message(
-                    "应用退出，已执行输入释放",
-                    released || !self.safety.releases_pending(),
-                ),
+                message: release_message("应用退出，已执行输入释放", released),
             },
         );
+        if released {
+            Ok(())
+        } else {
+            Err("Windows 拒绝释放部分输入。请返回普通桌面后重试退出或安装。".into())
+        }
     }
 }
 
@@ -334,7 +352,8 @@ impl RepeatPhase {
         }
         let magnitude = (input.abs() - curve.deadzone) / (1.0 - curve.deadzone);
         let u = response_ratio(magnitude, curve);
-        let rate = (config.min_rate_hz + (config.max_rate_hz - config.min_rate_hz) * u) * scale;
+        let rate = ((config.min_rate_hz + (config.max_rate_hz - config.min_rate_hz) * u) * scale)
+            .min(60.0);
         let cycles = self.fraction + rate * (now_ms.saturating_sub(last_ms) as f64 / 1000.0);
         if cycles >= 1.0 {
             // Emit at most one chord per polling tick and discard overdue whole cycles.
@@ -413,12 +432,15 @@ pub(crate) struct Engine {
     app: AppHandle,
     machine: Machine,
     profile_epoch: u64,
+    coordinate_revision: u64,
+    ordered_macro: Option<u64>,
     layout_tx: mpsc::Sender<(u64, AppProfile)>,
     xinput: XInput,
     edges: ControllerEdges,
     connected: bool,
     focus: FocusTracker,
     target: Option<Target>,
+    inspection_viewer: bool,
     safety: Arc<InputSafety>,
     executor: Executor,
     overlays: OverlayWindows,
@@ -447,6 +469,8 @@ impl Engine {
             machine,
             layout_tx,
             profile_epoch: 0,
+            coordinate_revision: 0,
+            ordered_macro: None,
             focus,
             overlays,
             xinput: XInput::new(motors),
@@ -454,6 +478,7 @@ impl Engine {
             edges: ControllerEdges::default(),
             connected: false,
             target: None,
+            inspection_viewer: false,
             executor: Executor::new(Arc::clone(&safety)),
             safety,
             axes: Default::default(),
@@ -477,6 +502,7 @@ impl Engine {
         let started = Instant::now();
         let mut next_poll = started;
         let mut last_ms = 0;
+        let mut pointer_since_poll = false;
         while !self.safety.stopped() {
             let now = Instant::now();
             let now_ms = now.duration_since(started).as_millis() as u64;
@@ -488,6 +514,7 @@ impl Engine {
             self.update_foreground(now_ms, input.foreground);
             let manual_pointer =
                 self.target.is_some() && (input.moved || input.left_click.is_some());
+            pointer_since_poll |= manual_pointer;
             if self.safety.releases_pending() {
                 self.safety.release_all();
             }
@@ -540,7 +567,7 @@ impl Engine {
                     sample,
                     now_ms,
                     (now_ms - last_ms).min(12),
-                    manual_pointer,
+                    std::mem::take(&mut pointer_since_poll),
                 );
                 self.latest_telemetry = frame(sample.unwrap_or_default(), motion);
                 last_ms = now_ms;
@@ -555,8 +582,10 @@ impl Engine {
                         Ok(Progress::Idle) => break,
                         Ok(Progress::VirtualButtonChanged) => self.publish_state(),
                         Ok(Progress::Ordered(step)) => {
+                            self.ordered_macro = Some(step.macro_id);
                             let actions = self.machine.run_ordered_step(step);
                             self.dispatch(actions);
+                            self.ordered_macro = None;
                         }
                         Err(error) => {
                             self.handle_output(Err(error));
@@ -649,9 +678,19 @@ impl Engine {
     fn update_foreground(&mut self, now_ms: u64, changes: ForegroundChanges) {
         let previous = self.target;
         let (target, mismatch) = self.focus.refresh(now_ms);
+        let target = target.filter(|candidate| {
+            !self.focus.fullscreen_viewer
+                || (previous.is_some_and(|old| old.pid == candidate.pid)
+                    && (self.machine.axes_locked()
+                        || (self.inspection_viewer && self.executor.has_hold())))
+        });
         if let Some(previous) = previous {
             if target.is_none_or(|new| new.pid != previous.pid)
                 || changes.left_process(previous.pid)
+                || (target == Some(previous) && changes.visited_other_window(previous.hwnd))
+                || (target != Some(previous)
+                    && !self.inspection_viewer
+                    && !self.focus.fullscreen_viewer)
             {
                 self.target = None;
                 let actions = self.machine.set_focus(false);
@@ -660,11 +699,15 @@ impl Engine {
                 // Full-screen Resolve windows can change HWND in the same process.
                 // Keyboard macros continue, but a drag belongs to its original client area.
                 self.target = target;
+                self.reset_axes();
+                let release = self.machine.release_virtual_hold();
+                self.dispatch(release);
                 let owner = self.machine.cursor_lock_owner();
                 let actions = self.machine.release_drag(owner);
                 self.dispatch(actions);
             }
         }
+        self.inspection_viewer = self.focus.fullscreen_viewer && target.is_some();
         let entering = self.target.is_none() && target.is_some();
         self.target = target;
         let actions = self.machine.set_focus(target.is_some());
@@ -711,7 +754,11 @@ impl Engine {
             return Vector::ZERO;
         };
         for (key, pressed) in self.edges.update(sample) {
-            let actions = self.machine.button(key, pressed, now_ms);
+            let actions = if manual_pointer {
+                self.machine.pointer_button(key, pressed, now_ms)
+            } else {
+                self.machine.button(key, pressed, now_ms)
+            };
             self.dispatch(actions);
         }
         if manual_pointer || self.safety.releases_pending() {
@@ -981,6 +1028,10 @@ impl Engine {
                 break;
             }
         }
+        if self.coordinate_revision != self.machine.coordinate_revision {
+            self.executor.invalidate_points(self.ordered_macro);
+            self.coordinate_revision = self.machine.coordinate_revision;
+        }
         if let Some(cue) = self.machine.feedback.take() {
             self.feedback(cue);
         }
@@ -989,6 +1040,14 @@ impl Engine {
     fn handle_output(&mut self, result: Result<(), OutputError>) {
         match result {
             Ok(()) => {}
+            Err(OutputError::AnchorAtEdge) => {
+                let actions = self.machine.physical_mouse_moved();
+                self.dispatch(actions);
+                self.alert(
+                    "anchor_at_edge",
+                    "锚点在边界上，向外无拖拽行程。请将锚点向控件内侧移动后重新标定。",
+                );
+            }
             Err(OutputError::PointerMiss) => {
                 let actions = self.machine.physical_mouse_moved();
                 self.dispatch(actions);
@@ -1022,7 +1081,7 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.xinput.silence();
-        self.safety.shutdown();
+        self.safety.finish_shutdown();
         if self
             .last_state
             .as_ref()

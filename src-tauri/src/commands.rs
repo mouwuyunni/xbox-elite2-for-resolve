@@ -108,6 +108,7 @@ pub(crate) async fn restart_as_admin(
         let was_suspended = backend.call(|engine| engine.set_suspended(true))?;
         match launch_successor() {
             Ok(()) => {
+                backend.stop(&app)?;
                 app.exit(0);
                 Ok(())
             }

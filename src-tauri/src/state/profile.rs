@@ -156,7 +156,9 @@ impl AnchorSlot {
             return Err(invalid(format!("{path}.id 不能为空")));
         }
         if !valid_scale(self.sensitivity_scale) {
-            return Err(invalid(format!("{path}.sensitivityScale 必须为正数")));
+            return Err(invalid(format!(
+                "{path}.sensitivityScale 必须大于 0 且不超过 16"
+            )));
         }
         if self.kind == AnchorKind::KeyRepeat1d && self.repeat_config.is_none() {
             return Err(invalid(format!("{path}.repeatConfig 必填")));
@@ -415,7 +417,9 @@ impl HoldLayerConfig {
             return Err(invalid(format!("{path}.layerId 不能为空")));
         }
         if !valid_scale(self.sensitivity_scale) {
-            return Err(invalid(format!("{path}.sensitivityScale 必须为正数")));
+            return Err(invalid(format!(
+                "{path}.sensitivityScale 必须大于 0 且不超过 16"
+            )));
         }
         for (name, steps) in [("onEnter", &self.on_enter), ("onExit", &self.on_exit)] {
             if let Some(steps) = steps {
@@ -428,7 +432,7 @@ impl HoldLayerConfig {
 }
 
 fn valid_scale(scale: Option<f64>) -> bool {
-    scale.is_none_or(|scale| scale.is_finite() && scale > 0.0)
+    scale.is_none_or(|scale| scale > 0.0 && scale <= 16.0)
 }
 
 fn validate_bindings(bindings: &Bindings, path: &str) -> io::Result<()> {
@@ -492,11 +496,14 @@ impl StickCurveConfig {
             )));
         }
         for (field, valid) in [
+            ("releaseDebounceMs", self.release_debounce_ms <= 300),
+            ("snapbackWindowMs", self.snapback_window_ms <= 150),
+            ("handshakeDelayMs", self.handshake_delay_ms <= 60),
             ("deadzone", (0.0..=0.4).contains(&self.deadzone)),
             ("exponent", (1.0..=4.0).contains(&self.exponent)),
             (
                 "maxSpeedPxPerSec",
-                self.max_speed_px_per_sec.is_finite() && self.max_speed_px_per_sec > 0.0,
+                self.max_speed_px_per_sec > 0.0 && self.max_speed_px_per_sec <= 10_000.0,
             ),
         ] {
             if !valid {
@@ -704,24 +711,95 @@ impl ProfileStore {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn load(&self) -> io::Result<AppProfile> {
+        self.load_with_notice().map(|(profile, _)| profile)
+    }
+
+    pub(crate) fn load_with_notice(&self) -> io::Result<(AppProfile, Option<String>)> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(default_profile()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok((default_profile(), None))
+            }
             Err(error) => return Err(error),
         };
-        let mut profile = serde_json::from_slice::<AppProfile>(&bytes)
-            .ok()
-            .filter(|profile| profile.validate().is_ok())
-            .unwrap_or_else(default_profile);
-        profile.sync_layout();
-        Ok(profile)
+        let parsed = serde_json::from_slice::<AppProfile>(&bytes)
+            .map_err(io::Error::other)
+            .and_then(|profile| {
+                profile.validate()?;
+                Ok(profile)
+            });
+        match parsed {
+            Ok(mut profile) => {
+                profile.sync_layout();
+                Ok((profile, None))
+            }
+            Err(error) => {
+                for index in 0u64.. {
+                    let backup = self
+                        .path
+                        .with_file_name(format!("profile.recovery.{index}.json"));
+                    match OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&backup)
+                    {
+                        Ok(mut file) => {
+                            file.write_all(&bytes)?;
+                            file.sync_all()?;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                            if fs::read(&backup)? != bytes {
+                                continue;
+                            }
+                        }
+                        Err(e) => return Err(e),
+                    }
+                    return Ok((
+                        default_profile(),
+                        Some(format!(
+                            "配置读取失败（{error}），本次使用默认配置。原始文件已备份至 {}",
+                            backup.display()
+                        )),
+                    ));
+                }
+                Err(io::Error::other("无法分配配置备份文件名"))
+            }
+        }
     }
 
     pub(crate) fn save(&self, profile: &AppProfile) -> io::Result<()> {
         profile.validate()?;
         let mut bytes = serde_json::to_vec_pretty(profile).map_err(io::Error::other)?;
         bytes.push(b'\n');
+        self.write_bytes(&bytes)
+    }
+
+    pub(crate) fn save_then(
+        &self,
+        profile: &AppProfile,
+        apply: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let previous = match fs::read(&self.path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        self.save(profile)?;
+        if let Err(error) = apply() {
+            let rollback = match previous {
+                Some(bytes) => self.write_bytes(&bytes),
+                None => fs::remove_file(&self.path),
+            };
+            rollback
+                .map_err(|undo| io::Error::other(format!("{error}；无法恢复原配置：{undo}")))?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn write_bytes(&self, bytes: &[u8]) -> io::Result<()> {
         let directory = self
             .path
             .parent()
@@ -742,7 +820,7 @@ impl ProfileStore {
                 Err(error) => return Err(error),
             }
         };
-        let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         let result = written.and_then(|()| fs::rename(&temp_path, &self.path));
         if result.is_err() {
@@ -1262,6 +1340,47 @@ mod tests {
     }
 
     #[test]
+    fn imported_curve_time_and_speed_limits_accept_endpoints() {
+        let mut json = serde_json::to_value(default_profile()).unwrap();
+        for (field, limit) in [
+            ("releaseDebounceMs", 300),
+            ("snapbackWindowMs", 150),
+            ("handshakeDelayMs", 60),
+            ("maxSpeedPxPerSec", 10_000),
+        ] {
+            json["leftStickCurve"][field] = limit.into();
+            serde_json::from_value::<AppProfile>(json.clone())
+                .unwrap()
+                .validate()
+                .unwrap();
+            json["leftStickCurve"][field] = (limit + 1).into();
+            assert!(serde_json::from_value::<AppProfile>(json.clone())
+                .unwrap()
+                .validate()
+                .is_err());
+            json["leftStickCurve"][field] = limit.into();
+        }
+        json["pages"][0]["slots"][0]["sensitivityScale"] = 1e300.into();
+        assert!(serde_json::from_value::<AppProfile>(json)
+            .unwrap()
+            .validate()
+            .is_err());
+    }
+
+    #[test]
+    fn failed_runtime_ack_restores_exact_file_or_absence() {
+        let dir = std::env::temp_dir().join(format!("xd-save-ack-{}", std::process::id()));
+        let store = ProfileStore::in_app_data(&dir);
+        let fail = || Err(io::Error::other("worker stopped"));
+        assert!(store.save_then(&default_profile(), fail).is_err());
+        assert!(!store.path.exists());
+        fs::write(&store.path, b"original bytes").unwrap();
+        assert!(store.save_then(&default_profile(), fail).is_err());
+        assert_eq!(fs::read(&store.path).unwrap(), b"original bytes");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn store_recovers_corruption_and_replaces_the_profile_on_save() {
         let dir = std::env::temp_dir().join(format!("elite2-profile-test-{}", std::process::id()));
         let store = ProfileStore::in_app_data(&dir);
@@ -1280,7 +1399,10 @@ mod tests {
         assert_eq!(store.load().unwrap().left_stick_curve.deadzone, 0.12);
         fs::write(&store.path, serde_json::to_vec(&custom).unwrap()).unwrap();
         assert_eq!(store.load().unwrap(), default);
-        fs::remove_file(&store.path).unwrap();
-        fs::remove_dir(dir).unwrap();
+        assert_eq!(
+            fs::read(dir.join("profile.recovery.0.json")).unwrap(),
+            b"{broken"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

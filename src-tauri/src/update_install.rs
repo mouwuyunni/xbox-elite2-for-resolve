@@ -17,6 +17,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 pub(crate) struct Candidate {
     update: Update,
+    public_key: PublicKey,
     verified_size: Arc<AtomicU64>,
 }
 pub(crate) type PendingUpdate = Mutex<Option<Candidate>>;
@@ -51,9 +52,6 @@ pub(crate) async fn signed_candidate(app: &AppHandle, latest: &str) -> Option<Ca
         .on_before_exit(move || {
             // install() runs on the Windows mutex owner's thread. This hook runs
             // after verification and extraction, immediately before ShellExecuteW.
-            if let Some(Ok(backend)) = owner.state::<BackendSlot>().get() {
-                backend.stop(&owner);
-            }
             release_session(&owner);
             let bytes = size.load(Ordering::Relaxed);
             report(&owner, "restarting", bytes, Some(bytes), None);
@@ -71,6 +69,7 @@ pub(crate) async fn signed_candidate(app: &AppHandle, latest: &str) -> Option<Ca
     )
     .then_some(Candidate {
         update,
+        public_key: key,
         verified_size,
     })
 }
@@ -113,6 +112,42 @@ fn report(
     );
 }
 
+const PACKAGE_LIMIT: usize = 256 * 1024 * 1024;
+
+async fn read_package(
+    response: reqwest::Response,
+    limit: usize,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
+    let mut response = response.error_for_status().map_err(|e| e.to_string())?;
+    let total = response.content_length();
+    if total.is_some_and(|n| n > limit as u64) {
+        return Err("更新包超过大小限制".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > limit - bytes.len() {
+            return Err("更新包超过大小限制".into());
+        }
+        bytes
+            .try_reserve(chunk.len())
+            .map_err(|_| "无法分配更新包缓冲区")?;
+        bytes.extend_from_slice(&chunk);
+        progress(bytes.len() as u64, total);
+    }
+    Ok(bytes)
+}
+
+fn verify_package(key: &PublicKey, encoded: &str, bytes: &[u8]) -> Result<(), String> {
+    let signature = Signature::decode(&decode_text(encoded).ok_or("签名编码无效")?)
+        .map_err(|e| e.to_string())?;
+    let mut verifier = key.verify_stream(&signature).map_err(|e| e.to_string())?;
+    verifier.update(bytes);
+    verifier
+        .finalize()
+        .map_err(|e| format!("更新包签名验证失败：{e}"))
+}
+
 #[tauri::command]
 pub(crate) async fn install_update(
     app: AppHandle,
@@ -123,28 +158,57 @@ pub(crate) async fn install_update(
     let mut downloaded = 0;
     let mut total = None;
     let result: Result<(), String> = async {
+        if app
+            .state::<crate::SessionSlot>()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+        {
+            return Err("当前实例已经交出输出权，请重新启动后检查更新".into());
+        }
         let candidate = pending
             .as_ref()
             .ok_or("请先检查更新并确认有可安装的签名包")?;
         report(&app, "downloading", 0, None, None);
-        let bytes = candidate
-            .update
-            .download(
-                |chunk, length| {
-                    downloaded += chunk as u64;
-                    total = length;
-                    report(&app, "downloading", downloaded, total, None);
-                },
-                || {},
-            )
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .user_agent(concat!("XD-Resolve/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let response = client
+            .get(candidate.update.download_url.clone())
+            .send()
             .await
             .map_err(|e| e.to_string())?;
+        let bytes = read_package(response, PACKAGE_LIMIT, |size, length| {
+            downloaded = size;
+            total = length;
+            report(&app, "downloading", size, length, None);
+        })
+        .await?;
+        verify_package(&candidate.public_key, &candidate.update.signature, &bytes)?;
         candidate.verified_size.store(downloaded, Ordering::Relaxed);
         report(&app, "installing", downloaded, total, None);
         let update = candidate.update.clone();
         let (sender, mut receiver) = channel(1);
+        let owner = app.clone();
         app.run_on_main_thread(move || {
-            let _ = sender.try_send(update.install(bytes).map_err(|e| e.to_string()));
+            let result = (|| {
+                let slot = owner.state::<BackendSlot>();
+                let backend = slot
+                    .get()
+                    .ok_or("映射引擎尚未就绪")?
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                backend.stop(&owner)?;
+                update.install(bytes).map_err(|e| {
+                    format!("安装失败：{e}。映射已停止，可重试安装或从托盘退出后重启。")
+                })
+            })();
+            let _ = sender.try_send(result);
         })
         .map_err(|e| e.to_string())?;
         receiver.recv().await.ok_or("安装线程已退出")?
@@ -173,6 +237,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn download_bounds_unknown_length_and_fails_on_stalled_body() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        fn fetch(headers: &str, body: &[u8], stall: bool) -> Result<Vec<u8>, String> {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::scope(|threads| {
+                threads.spawn(move || {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&socket);
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\n{headers}\r\n"
+                    )
+                    .unwrap();
+                    socket.write_all(body).unwrap();
+                    if stall {
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                });
+                tauri::async_runtime::block_on(async {
+                    let client = reqwest::Client::builder()
+                        .no_proxy()
+                        .read_timeout(Duration::from_millis(120))
+                        .timeout(Duration::from_secs(2))
+                        .build()
+                        .unwrap();
+                    let response = client
+                        .get(format!("http://{addr}/"))
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    read_package(response, 4, |_, _| {}).await
+                })
+            })
+        }
+        assert_eq!(fetch("", b"test", false).unwrap(), b"test");
+        assert!(fetch("", b"extra", false).unwrap_err().contains("大小"));
+        assert!(fetch("Content-Length: 5\r\n", b"extra", false)
+            .unwrap_err()
+            .contains("大小"));
+        assert!(fetch("Content-Length: 4\r\n", b"a", true).is_err());
+    }
+
+    #[test]
     fn auto_install_requires_the_displayed_version_and_matching_signer() {
         // Public test vector from tauri-plugin-updater, for the payload "test".
         let key =
@@ -187,6 +305,8 @@ mod tests {
             "trusted comment: timestamp:1791649051\tfile:payload\tversion:2.0.0\n",
             "DDq2CLOEl5cQmC2eJRHlnZPVViOZsu1CjpPKQoei4A/XBfkDqGO0B+QMrcrHgEQ5qV3mne75tdFWhJpqUXh9AA=="));
         let url = "https://github.com/mouwuyunni/xbox-elite2-for-resolve/releases/download/v2.0.0/app-setup.exe";
+        verify_package(&key, &signature, b"test").unwrap();
+        assert!(verify_package(&key, &signature, b"changed").is_err());
         assert!(can_auto_install("v2.0.0", "2.0.0", url, &key, &signature));
         assert!(!can_auto_install("v2.0.1", "2.0.0", url, &key, &signature));
         assert!(!can_auto_install(

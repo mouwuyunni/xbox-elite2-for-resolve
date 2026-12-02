@@ -96,15 +96,14 @@ pub(crate) fn response_ratio(magnitude: f64, config: &StickCurveConfig) -> f64 {
 pub(crate) fn curved_velocity(input: Vector, config: &StickCurveConfig, scale: f64) -> Vector {
     let normalized = normalize_deadzone(input, config.deadzone);
     let magnitude = normalized.magnitude();
+    let max_speed = (config.max_speed_px_per_sec * scale).min(10_000.0);
     if let Some(points) = config.control_points.as_deref().filter(|p| !p.is_empty()) {
         if magnitude == 0.0 {
             return Vector::ZERO;
         }
-        return normalized.scale(
-            interpolate(magnitude, points) / magnitude * config.max_speed_px_per_sec * scale,
-        );
+        return normalized.scale(interpolate(magnitude, points) / magnitude * max_speed);
     }
-    normalized.scale(magnitude.powf(config.exponent - 1.0) * config.max_speed_px_per_sec * scale)
+    normalized.scale(magnitude.powf(config.exponent - 1.0) * max_speed)
 }
 
 pub(crate) fn displacement(velocity: Vector, elapsed_ms: u64) -> Vector {
@@ -241,6 +240,25 @@ mod tests {
             let left = (p.y - interpolate(p.x - h, &points)) / h;
             let right = (interpolate(p.x + h, &points) - p.y) / h;
             assert!((left - right).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn high_combined_scale_preserves_neutral_and_caps_speed() {
+        let mut curve = StickCurveConfig {
+            max_speed_px_per_sec: 10_000.,
+            ..Default::default()
+        };
+        for points in [None, Some(vec![CurveControlPoint { x: 0.4, y: 0.7 }])] {
+            curve.control_points = points;
+            assert_eq!(
+                curved_velocity(Vector::ZERO, &curve, 16f64.powi(17)),
+                Vector::ZERO
+            );
+            assert_close(
+                curved_velocity(horizontal(1.), &curve, 16f64.powi(17)).x,
+                10_000.,
+            );
         }
     }
 

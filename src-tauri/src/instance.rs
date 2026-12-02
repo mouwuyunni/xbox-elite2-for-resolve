@@ -159,7 +159,8 @@ impl Session {
                 unsafe { SetEvent(native(&ready)) }.map_err(|e| e.to_string())?;
                 match unsafe { WaitForSingleObject(native(&mutex), 30_000) } {
                     WAIT_OBJECT_0 | WAIT_ABANDONED => {}
-                    WAIT_TIMEOUT => return Err("等待旧实例释放输出权超时".into()),
+                    // The parent keeps ownership if Windows refuses to release input.
+                    WAIT_TIMEOUT => return Ok(None),
                     _ => return Err(Error::from_win32().to_string()),
                 }
             } else {

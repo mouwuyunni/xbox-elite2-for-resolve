@@ -73,6 +73,7 @@ pub(crate) enum Action {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OrderedStep {
     pub step: MacroStep,
+    pub macro_id: u64,
     // Delayed holds belong to this physical press, including its layer lifetime.
     owner: Option<(String, u64)>,
 }
@@ -112,6 +113,8 @@ pub(crate) struct Machine {
     drag_lock: Option<DragLock>,
     mouse_held_by: Option<String>,
     now_ms: u64,
+    pub(crate) coordinate_revision: u64,
+    next_macro_id: u64,
     pub(crate) feedback: Option<Feedback>,
 }
 
@@ -134,6 +137,8 @@ impl Machine {
             drag_lock: None,
             mouse_held_by: None,
             now_ms: 0,
+            coordinate_revision: 0,
+            next_macro_id: 0,
             feedback: None,
         })
     }
@@ -201,6 +206,7 @@ impl Machine {
 
     // Dispatch reaches this action only after any pending old drag was stopped.
     pub(crate) fn activate_layout(&mut self, id: String) {
+        self.coordinate_revision = self.coordinate_revision.wrapping_add(1);
         self.profile.active_layout_id = id;
         self.profile.sync_layout();
         self.feedback = Some(Feedback::Slot { first: false });
@@ -219,6 +225,7 @@ impl Machine {
     }
 
     pub(crate) fn replace_profile(&mut self, profile: AppProfile) -> Vec<Action> {
+        self.calibration = None;
         let changed_layout = self.profile.active_layout_id != profile.active_layout_id;
         let actions = self.interrupt(SafetyReason::ProfileChanged);
         if changed_layout {
@@ -328,6 +335,20 @@ impl Machine {
             self.apply_effects(effects, &mut actions);
         }
         actions
+    }
+
+    /// Consume physical edges during takeover, preserving release and global controls.
+    pub(crate) fn pointer_button(&mut self, key: &str, down: bool, now_ms: u64) -> Vec<Action> {
+        if down
+            && !self
+                .triggers
+                .binding(&self.profile, key, self.cursor_mode)
+                .is_some_and(TriggerConfig::is_global)
+        {
+            self.triggers.press(key, now_ms, None);
+            return Vec::new();
+        }
+        self.button(key, down, now_ms)
     }
 
     pub(crate) fn button(&mut self, key: &str, down: bool, now_ms: u64) -> Vec<Action> {
@@ -513,6 +534,12 @@ impl Machine {
         }
     }
 
+    pub(crate) fn release_virtual_hold(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        self.release_cursor_button(&mut actions);
+        actions
+    }
+
     fn release_cursor_button(&mut self, actions: &mut Vec<Action>) {
         if self.mouse_held_by.take().is_some() {
             actions.push(Action::EndVirtualHold);
@@ -588,6 +615,8 @@ impl Machine {
             && steps
                 .iter()
                 .any(|s| matches!(s, MacroStep::Internal { .. }));
+        self.next_macro_id = self.next_macro_id.wrapping_add(1);
+        let macro_id = self.next_macro_id;
         let mut external = Vec::new();
         for step in steps {
             match step {
@@ -597,7 +626,11 @@ impl Machine {
                     }
                     let owner = held_by
                         .and_then(|key| self.triggers.press_id(key).map(|id| (key.to_owned(), id)));
-                    actions.push(Action::OrderedStep(OrderedStep { step, owner }));
+                    actions.push(Action::OrderedStep(OrderedStep {
+                        step,
+                        owner,
+                        macro_id,
+                    }));
                 }
                 MacroStep::Internal { command } if self.mapping_enabled() || step.is_global() => {
                     if !external.is_empty() {
@@ -679,6 +712,7 @@ impl Machine {
                         let next = layouts[wrap(index, layouts.len(), command == NextLayout)]
                             .id
                             .clone();
+                        self.release_cursor_button(actions);
                         self.stop_drag(actions);
                         self.cancel_repeat(StickBinding::Left, actions);
                         self.cancel_repeat(StickBinding::Right, actions);
@@ -768,6 +802,8 @@ impl Machine {
     }
 
     fn stop_drag_for_stick(&mut self, stick: StickBinding, actions: &mut Vec<Action>) {
+        self.coordinate_revision = self.coordinate_revision.wrapping_add(1);
+        self.release_cursor_button(actions);
         self.cancel_repeat(stick, actions);
         if self
             .drag_lock
@@ -887,6 +923,28 @@ mod tests {
         assert!(machine.set_connected(true).is_empty());
         assert_eq!(machine.mode(), MachineMode::AnchorMode);
         machine
+    }
+
+    #[test]
+    fn replacing_profile_invalidates_pick_even_when_target_id_is_reused() {
+        let mut machine = running(calibrated_profile());
+        machine.start_calibration("primary_lift".into(), "Lift".into());
+        machine.replace_profile(calibrated_profile());
+        assert_eq!(machine.mode(), MachineMode::AnchorMode);
+        assert!(machine.pick_coordinate(point(0.4, 0.5), 640, 480).is_none());
+    }
+
+    #[test]
+    fn manual_takeover_consumes_press_until_a_fresh_edge() {
+        let mut machine = running(calibrated_profile());
+        assert!(machine.pointer_button("B", true, 4).is_empty());
+        assert!(machine.button("B", true, 8).is_empty());
+        assert!(machine.button("B", false, 12).is_empty());
+        assert_eq!(machine.button("B", true, 16), [chord(&["Ctrl", "Z"])]);
+        assert_eq!(
+            machine.pointer_button("MENU", true, 20),
+            [Action::OpenMainWindow]
+        );
     }
 
     #[test]

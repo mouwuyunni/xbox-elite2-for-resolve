@@ -1,4 +1,5 @@
 mod physical;
+pub(crate) const INPUT_TAG: u32 = 0x58445253;
 #[cfg(test)]
 mod window_tests;
 
@@ -72,6 +73,36 @@ impl Target {
                 GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32,
                 GetWindow(self.hwnd, GW_OWNER).is_ok(),
             )
+        }
+    }
+
+    fn is_fullscreen_viewer(self) -> bool {
+        use windows::Win32::{
+            Graphics::Gdi::{
+                GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+            },
+            UI::WindowsAndMessaging::{GetWindowRect, WS_DISABLED},
+        };
+        let mut class = [0u16; 128];
+        let mut rect = RECT::default();
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let len = GetClassNameW(self.hwnd, &mut class) as usize;
+            let style = GetWindowLongW(self.hwnd, GWL_STYLE) as u32;
+            let extended = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
+            String::from_utf16_lossy(&class[..len]) != "#32770"
+                && extended & WS_EX_TOOLWINDOW.0 == 0
+                && style & (WS_CAPTION.0 | WS_DISABLED.0) == 0
+                && GetWindowRect(self.hwnd, &mut rect).is_ok()
+                && GetMonitorInfoW(
+                    MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST),
+                    &mut monitor,
+                )
+                .as_bool()
+                && rect == monitor.rcMonitor
         }
     }
 
@@ -225,6 +256,7 @@ pub(crate) struct FocusTracker {
     observed: Option<Target>,
     resolve: Option<Target>,
     mismatch: bool,
+    pub(crate) fullscreen_viewer: bool,
     next_background_check_ms: u64,
 }
 
@@ -236,6 +268,7 @@ impl FocusTracker {
             resolve: None,
             mismatch: false,
             next_background_check_ms: 0,
+            fullscreen_viewer: false,
         })
     }
 
@@ -246,7 +279,11 @@ impl FocusTracker {
             self.resolve = None;
             if let Some(target) = active {
                 if let Some(process) = open_process(target.pid).ok().filter(is_resolve_process) {
-                    self.resolve = Some(target);
+                    let editor = target.is_editing_frame();
+                    self.fullscreen_viewer = !editor && target.is_fullscreen_viewer();
+                    if editor || self.fullscreen_viewer {
+                        self.resolve = Some(target);
+                    }
                     self.mismatch = integrity_level(HANDLE(process.as_raw_handle()))
                         .map_or(true, |level| level > self.own_integrity);
                 }

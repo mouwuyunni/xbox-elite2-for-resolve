@@ -49,7 +49,13 @@ pub(super) trait DragOutput {
     fn press_at(&self, target: Target, anchor: POINT, button: MouseButton) -> OutputResult<()>;
     fn release(&self, target: Target, button: MouseButton) -> OutputResult<()>;
     fn move_pixels(&self, target: Target, dx: i32, dy: i32) -> OutputResult<()>;
-    fn at_edge(&self, target: Target, anchor: POINT, margin: u32) -> OutputResult<bool>;
+    fn at_edge(
+        &self,
+        target: Target,
+        anchor: POINT,
+        margin: u32,
+        delta: Vector,
+    ) -> OutputResult<bool>;
 }
 
 impl DragOutput for InputSafety {
@@ -81,7 +87,13 @@ impl DragOutput for InputSafety {
         self.move_relative(target, true, dx, dy)
     }
 
-    fn at_edge(&self, target: Target, anchor: POINT, margin: u32) -> OutputResult<bool> {
+    fn at_edge(
+        &self,
+        target: Target,
+        anchor: POINT,
+        margin: u32,
+        delta: Vector,
+    ) -> OutputResult<bool> {
         let cursor = cursor_position().ok_or_else(|| failure("无法读取拖拽光标"))?;
         let client = target
             .client_rect()
@@ -96,8 +108,30 @@ impl DragOutput for InputSafety {
         if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
             return Err(failure("无法读取拖拽显示器工作区"));
         }
+        if no_outward_travel(client, info.rcWork, cursor, anchor, delta) {
+            return Err(OutputError::AnchorAtEdge);
+        }
         Ok(reached_edge(client, info.rcWork, cursor, anchor, margin))
     }
+}
+
+fn no_outward_travel(
+    client: RECT,
+    work: RECT,
+    cursor: POINT,
+    anchor: POINT,
+    delta: Vector,
+) -> bool {
+    let x_blocked = delta.x == 0.0
+        || (cursor.x == anchor.x
+            && ((delta.x < 0.0 && anchor.x <= client.left.max(work.left))
+                || (delta.x > 0.0 && anchor.x >= client.right.min(work.right).saturating_sub(1))));
+    let y_blocked = delta.y == 0.0
+        || (cursor.y == anchor.y
+            && ((delta.y < 0.0 && anchor.y <= client.top.max(work.top))
+                || (delta.y > 0.0
+                    && anchor.y >= client.bottom.min(work.bottom).saturating_sub(1))));
+    delta != Vector::ZERO && x_blocked && y_blocked
 }
 
 fn reached_edge(client: RECT, work: RECT, cursor: POINT, anchor: POINT, margin: u32) -> bool {
@@ -119,7 +153,9 @@ fn reached_edge(client: RECT, work: RECT, cursor: POINT, anchor: POINT, margin: 
     distances(cursor)
         .into_iter()
         .zip(distances(anchor))
-        .any(|(now, start)| now < margin && (start >= margin || start - now >= 8))
+        .any(|(now, start)| {
+            now < margin && (start >= margin || start - now >= 8 || (now <= 0 && start > now))
+        })
 }
 
 impl Drag {
@@ -196,7 +232,12 @@ impl Drag {
             return Ok(Vector::ZERO);
         }
         if self.request.recenter.enabled
-            && output.at_edge(self.target, anchor, self.request.recenter.edge_margin_px)?
+            && output.at_edge(
+                self.target,
+                anchor,
+                self.request.recenter.edge_margin_px,
+                delta,
+            )?
         {
             output.release(self.target, self.request.button)?;
             self.phase = DragPhase::WarpAt(now + POLL_INTERVAL);
@@ -271,7 +312,7 @@ mod tests {
             self.events.borrow_mut().push("move");
             Ok(())
         }
-        fn at_edge(&self, _: Target, anchor: POINT, margin: u32) -> OutputResult<bool> {
+        fn at_edge(&self, _: Target, anchor: POINT, margin: u32, _: Vector) -> OutputResult<bool> {
             assert_eq!((anchor, margin), (ANCHOR, 24));
             Ok(self.edge.get())
         }
@@ -350,6 +391,60 @@ mod tests {
             near,
             24
         ));
+    }
+
+    #[test]
+    fn anchors_inside_last_seven_pixels_regrip_on_actual_edge() {
+        let work = RECT {
+            left: -100,
+            right: 100,
+            top: 0,
+            bottom: 100,
+        };
+        for inset in 1..8 {
+            for (anchor, edge) in [
+                (
+                    POINT {
+                        x: -100 + inset,
+                        y: 50,
+                    },
+                    POINT { x: -100, y: 50 },
+                ),
+                (
+                    POINT {
+                        x: 99 - inset,
+                        y: 50,
+                    },
+                    POINT { x: 99, y: 50 },
+                ),
+                (POINT { x: 0, y: inset }, POINT { x: 0, y: 0 }),
+                (
+                    POINT {
+                        x: 0,
+                        y: 99 - inset,
+                    },
+                    POINT { x: 0, y: 99 },
+                ),
+            ] {
+                assert!(reached_edge(work, work, edge, anchor, 24));
+                assert!(!reached_edge(work, work, anchor, anchor, 24));
+            }
+        }
+        let anchor = POINT { x: -100, y: 50 };
+        assert!(no_outward_travel(
+            work,
+            work,
+            anchor,
+            anchor,
+            Vector { x: -1., y: 0. }
+        ));
+        for delta in [
+            Vector::ZERO,
+            Vector { x: 1., y: 0. },
+            Vector { x: 0., y: 2. },
+        ] {
+            assert!(!no_outward_travel(work, work, anchor, anchor, delta));
+        }
     }
 
     #[test]

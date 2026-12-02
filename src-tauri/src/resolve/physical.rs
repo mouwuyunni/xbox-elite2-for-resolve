@@ -24,11 +24,17 @@ use super::window_pid;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ForegroundChanges {
+    first_hwnd: Option<HWND>,
+    multiple_windows: bool,
     first_pid: Option<u32>,
     multiple: bool,
 }
 
 impl ForegroundChanges {
+    pub(crate) fn visited_other_window(self, hwnd: HWND) -> bool {
+        self.multiple_windows || self.first_hwnd.is_some_and(|first| first != hwnd)
+    }
+
     pub(crate) fn left_process(self, pid: u32) -> bool {
         self.multiple || self.first_pid.is_some_and(|first| first != pid)
     }
@@ -36,7 +42,7 @@ impl ForegroundChanges {
 
 thread_local! {
     static CHANGES: Cell<ForegroundChanges> = const { Cell::new(ForegroundChanges {
-        first_pid: None, multiple: false,
+        first_pid: None, multiple: false, first_hwnd: None, multiple_windows: false,
     }) };
 }
 
@@ -53,6 +59,8 @@ unsafe extern "system" fn foreground_changed(
     let _ = CHANGES.try_with(|changes| {
         let previous = changes.get();
         changes.set(ForegroundChanges {
+            first_hwnd: previous.first_hwnd.or(Some(hwnd)),
+            multiple_windows: previous.visited_other_window(hwnd),
             first_pid: previous.first_pid.or(Some(pid)),
             multiple: previous.left_process(pid),
         });
@@ -151,21 +159,29 @@ fn read_raw(msg: &MSG, events: &mut PhysicalEvents) {
             size_of::<RAWINPUTHEADER>() as u32,
         )
     };
-    if bytes == u32::MAX
-        || bytes < size_of::<RAWINPUTHEADER>() as u32
-        || input.header.hDevice.0.is_null()
-    {
+    if bytes == u32::MAX || bytes < size_of::<RAWINPUTHEADER>() as u32 {
         return;
     }
+    collect_input(&input, msg.pt, events);
+}
+
+fn collect_input(input: &RAWINPUT, point: POINT, events: &mut PhysicalEvents) {
     if input.header.dwType == RIM_TYPEMOUSE.0 {
         let mouse = unsafe { input.data.mouse };
+        // Precision touchpads may have no hDevice. Exclude our tagged injections.
+        if mouse.ulExtraInformation == super::INPUT_TAG {
+            return;
+        }
         events.moved |= mouse.lLastX != 0 || mouse.lLastY != 0;
         let flags = u32::from(unsafe { mouse.Anonymous.Anonymous.usButtonFlags });
         if flags & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
-            events.left_click.get_or_insert(msg.pt);
+            events.left_click.get_or_insert(point);
         }
     } else if input.header.dwType == RIM_TYPEKEYBOARD.0 {
         let key = unsafe { input.data.keyboard };
+        if key.ExtraInformation == super::INPUT_TAG {
+            return;
+        }
         events.escape |= key.VKey == VK_ESCAPE.0 && u32::from(key.Flags) & RI_KEY_BREAK == 0;
     }
 }
@@ -185,5 +201,27 @@ impl Drop for PhysicalInput {
             }
             let _ = DestroyWindow(self.hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touchpad_with_null_handle_counts_and_our_mouse_packets_do_not() {
+        let mut packet = RAWINPUT::default();
+        packet.header.dwType = RIM_TYPEMOUSE.0;
+        packet.data.mouse.lLastX = 1;
+        packet.data.mouse.Anonymous.Anonymous.usButtonFlags = RI_MOUSE_LEFT_BUTTON_DOWN as u16;
+        let point = POINT { x: 12, y: 23 };
+        let mut events = PhysicalEvents::default();
+        collect_input(&packet, point, &mut events);
+        assert!(events.moved);
+        assert_eq!(events.left_click, Some(point));
+        packet.data.mouse.ulExtraInformation = super::super::INPUT_TAG;
+        let mut events = PhysicalEvents::default();
+        collect_input(&packet, point, &mut events);
+        assert!(!events.moved && events.left_click.is_none());
     }
 }

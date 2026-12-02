@@ -65,7 +65,26 @@ pub fn run() {
                     diagnostics::record(&handle, &format!("watchdog {}", event.payload()));
                 });
                 let store = ProfileStore::in_app_data(data_dir);
-                let profile = store.load()?;
+                let (profile, notice) = store.load_with_notice()?;
+                if let Some(notice) = notice {
+                    diagnostics::record(app.handle(), &notice);
+                    unsafe {
+                        use windows::{
+                            core::{w, HSTRING},
+                            Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING},
+                        };
+                        let _ = MessageBoxW(
+                            None,
+                            &HSTRING::from(notice),
+                            w!("XD Resolve 配置恢复"),
+                            MB_ICONWARNING,
+                        );
+                    }
+                } else if let Err(error) =
+                    startup::save_with_registration(profile.startup.unwrap_or_default(), || Ok(()))
+                {
+                    diagnostics::record(app.handle(), &format!("登录启动项同步失败：{error}"));
+                }
                 let hidden = profile.startup.unwrap_or_default().start_minimized_to_tray
                     || std::env::args_os().skip(1).any(|arg| arg == "--minimized");
                 let overlays = OverlayWindows::configure(app)?;
@@ -111,14 +130,18 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to build XD Resolve")
         .run(move |app, event| {
-            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-                if let Some(slot) = app.try_state::<BackendSlot>() {
-                    if let Some(Ok(backend)) = slot.get() {
-                        backend.stop(app);
+            if let RunEvent::ExitRequested { ref api, .. } = event {
+                if let Some(Ok(backend)) = app.state::<BackendSlot>().get() {
+                    if let Err(message) = backend.stop(app) {
+                        api.prevent_exit();
+                        diagnostics::record(app, &message);
+                        windows_ui::show_main(app);
                     }
                 }
-            }
-            if matches!(event, RunEvent::Exit) {
+            } else if matches!(event, RunEvent::Exit) {
+                if let Some(Ok(backend)) = app.state::<BackendSlot>().get() {
+                    let _ = backend.stop(app);
+                }
                 release_session(app);
             }
         });

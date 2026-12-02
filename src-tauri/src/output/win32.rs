@@ -28,6 +28,7 @@ use crate::{
 pub(crate) enum OutputError {
     FocusChanged,
     PointerMiss,
+    AnchorAtEdge,
     Stopped,
     Failed(String),
 }
@@ -91,6 +92,7 @@ impl ScanCode {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
+                    dwExtraInfo: crate::resolve::INPUT_TAG as usize,
                     wScan: self.code,
                     dwFlags: flags,
                     ..Default::default()
@@ -125,51 +127,101 @@ impl InputSafety {
     // Panic can run on the worker while it owns the gate. The atomic ledger stays readable.
     // If a different thread is injecting at the same time, it releases again after the call.
     pub(crate) fn shutdown(&self) -> bool {
-        if self.stopped.swap(true, Ordering::SeqCst) {
-            return !self.releases_pending();
+        self.shutdown_with(send)
+    }
+
+    fn shutdown_with(&self, output: impl FnOnce(&[INPUT]) -> usize) -> bool {
+        if !self.stopped.swap(true, Ordering::SeqCst) {
+            self.buttons.fetch_or(3, Ordering::SeqCst);
+            self.retry_release.store(true, Ordering::SeqCst);
         }
-        let _gate = self.gate.try_lock();
-        self.release_unchecked()
+        if !self.releases_pending() {
+            return true;
+        }
+        // Never block the panic hook on a mutex held by the panicking thread.
+        match self.gate.try_lock() {
+            Ok(_guard) => self.release_with(output, true),
+            Err(std::sync::TryLockError::Poisoned(_guard)) => self.release_with(output, true),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.release_with(output, false);
+                false
+            }
+        }
+    }
+
+    pub(crate) fn finish_shutdown(&self) -> bool {
+        self.finish_shutdown_with(send, std::thread::sleep)
+    }
+
+    fn finish_shutdown_with(
+        &self,
+        mut output: impl FnMut(&[INPUT]) -> usize,
+        wait: impl Fn(Duration),
+    ) -> bool {
+        for attempt in 0..8 {
+            if self.shutdown_with(&mut output) {
+                return true;
+            }
+            if attempt < 7 {
+                wait(Duration::from_millis(12));
+            }
+        }
+        false
     }
 
     pub(crate) fn release_all(&self) -> bool {
         let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        if !self.releases_pending() {
+            self.buttons.fetch_or(3, Ordering::SeqCst);
+        }
         self.release_unchecked()
     }
 
     fn release_unchecked(&self) -> bool {
+        self.release_with(send, true)
+    }
+
+    fn release_with(&self, output: impl FnOnce(&[INPUT]) -> usize, acknowledge: bool) -> bool {
         let mut inputs = [INPUT::default(); 514];
-        let mut codes = [0; 512];
-        inputs[0] = button_input(MouseButton::Left, false);
-        inputs[1] = button_input(MouseButton::Middle, false);
-        let mut count = 2;
+        let mut codes = [0usize; 514];
+        let mut count = 0;
+        let buttons = self.buttons.load(Ordering::SeqCst);
+        for button in [MouseButton::Left, MouseButton::Middle] {
+            let bit = button_bit(button);
+            if buttons & bit != 0 {
+                inputs[count] = button_input(button, false);
+                codes[count] = 512 + usize::from(bit);
+                count += 1;
+            }
+        }
         for (word_index, word) in self.keys.iter().enumerate() {
             let mut bits = word.load(Ordering::SeqCst);
             while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                let index = word_index * 64 + bit;
-                codes[count - 2] = index;
+                let index = word_index * 64 + bits.trailing_zeros() as usize;
                 inputs[count] = ScanCode::from_index(index).input(false);
+                codes[count] = index;
                 count += 1;
                 bits &= bits - 1;
             }
         }
-
-        let inserted = send(&inputs[..count]);
-        if inserted > 0 {
-            self.buttons
-                .fetch_and(!button_bit(MouseButton::Left), Ordering::SeqCst);
+        let inserted = if count == 0 {
+            0
+        } else {
+            output(&inputs[..count])
+        };
+        if acknowledge {
+            for &code in &codes[..inserted] {
+                if code < 512 {
+                    self.update_key(code, false);
+                } else {
+                    self.buttons
+                        .fetch_and(!((code - 512) as u8), Ordering::SeqCst);
+                }
+            }
+            self.retry_release
+                .store(inserted != count, Ordering::SeqCst);
         }
-        if inserted > 1 {
-            self.buttons
-                .fetch_and(!button_bit(MouseButton::Middle), Ordering::SeqCst);
-        }
-        for &index in &codes[..inserted.saturating_sub(2)] {
-            self.update_key(index, false);
-        }
-        let released = inserted == count;
-        self.retry_release.store(!released, Ordering::SeqCst);
-        released
+        acknowledge && inserted == count
     }
 
     fn update_key(&self, index: usize, down: bool) {
@@ -232,7 +284,7 @@ impl InputSafety {
     }
 
     fn key(&self, target: Target, code: ScanCode, down: bool) -> OutputResult<()> {
-        self.inject(target, false, code.input(down), Tracked::Key(code, down))
+        self.inject(target, true, code.input(down), Tracked::Key(code, down))
     }
 
     fn button(
@@ -318,6 +370,7 @@ fn mouse_input(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, mouse_data: u32) -> I
             mi: MOUSEINPUT {
                 dx,
                 dy,
+                dwExtraInfo: crate::resolve::INPUT_TAG as usize,
                 mouseData: mouse_data,
                 dwFlags: flags,
                 ..Default::default()
@@ -373,7 +426,7 @@ enum Stage {
     },
     CloseHold(String),
     FinishHold,
-    CommitChord,
+    CommitChord(Vec<ScanCode>),
     Key(ScanCode, bool),
     Wait(Duration),
     Click(RelativePoint, MouseButton),
@@ -394,6 +447,8 @@ pub(crate) use drag::DragRequest;
 struct HeldEffect {
     key: String,
     applied: bool,
+    opening_complete: bool,
+    committed_chords: Vec<Vec<ScanCode>>,
     inverse: VecDeque<MacroStep>,
 }
 
@@ -521,15 +576,43 @@ impl Executor {
     }
 
     pub(crate) fn finish_hold(&mut self) {
+        // The last primary DOWN commits the whole opening even if modifier UP or a
+        // trailing wait is still queued. A fully applied custom inverse can differ.
+        let boundary = self
+            .queue
+            .iter()
+            .rposition(|stage| matches!(stage, Stage::BeginHold { .. } | Stage::CloseHold(_)));
+        if let Some(start) = boundary.filter(|&i| matches!(self.queue[i], Stage::BeginHold { .. }))
+        {
+            if let Some(last) = (start + 1..self.queue.len()).rfind(|&i| {
+                matches!(
+                    self.queue[i],
+                    Stage::CommitChord(_)
+                        | Stage::Click(..)
+                        | Stage::Scroll(_)
+                        | Stage::Ordered(_)
+                        | Stage::StartVirtualHold
+                        | Stage::Button(_, true)
+                )
+            }) {
+                self.queue.insert(last + 1, Stage::FinishHold);
+                return;
+            }
+        }
         self.queue.push_back(Stage::FinishHold);
     }
 
-    fn commit_effect(&mut self, chord: bool) {
+    fn commit_effect(&mut self, chord: Option<Vec<ScanCode>>) {
         if let Some((index, phase)) = self.recording {
             let hold = &mut self.holds[index];
             match phase {
-                HoldPhase::Opening => hold.applied = true,
-                HoldPhase::Closing if chord => {
+                HoldPhase::Opening => {
+                    hold.applied = true;
+                    if let Some(codes) = chord {
+                        hold.committed_chords.push(codes);
+                    }
+                }
+                HoldPhase::Closing if chord.is_some() => {
                     // Mark the inverse at primary DOWN, before either key is released.
                     if let Some(i) = hold
                         .inverse
@@ -583,6 +666,10 @@ impl Executor {
         Ok(())
     }
 
+    pub(crate) fn has_hold(&self) -> bool {
+        !self.holds.is_empty()
+    }
+
     pub(crate) fn restoring(&self) -> bool {
         self.recovering_only
     }
@@ -616,6 +703,29 @@ impl Executor {
     fn cancel_pending(&mut self, restore: bool) {
         self.discard();
         self.recording = None;
+        for hold in &mut self.holds {
+            if restore && !hold.opening_complete {
+                // An incomplete arbitrary macro has no general inverse. Only replay matching
+                // toggle chords, once per actual primary DOWN, in configured exit order.
+                hold.inverse.retain(|step| {
+                    let MacroStep::KeyChord { keys } = step else {
+                        return false;
+                    };
+                    let Ok((mods, keys)) = chord_codes(keys) else {
+                        return false;
+                    };
+                    let mut codes: Vec<_> = mods.into_iter().chain(keys).collect();
+                    codes.sort_by_key(|c| c.index());
+                    if let Some(i) = hold.committed_chords.iter().position(|sent| *sent == codes) {
+                        hold.committed_chords.remove(i);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                hold.opening_complete = true;
+            }
+        }
         self.holds.retain(|hold| {
             restore
                 && hold.applied
@@ -642,6 +752,26 @@ impl Executor {
         self.recovering_only = true;
     }
 
+    pub(crate) fn invalidate_points(&mut self, current_macro: Option<u64>) {
+        for queue in [&mut self.queue, &mut self.continuation] {
+            queue.retain(|stage| match stage {
+                Stage::Click(..) => false,
+                Stage::Ordered(step)
+                    if matches!(
+                        step.step,
+                        MacroStep::ClickPoint { .. }
+                            | MacroStep::Internal {
+                                command: crate::state::profile::InternalCommand::ResetActiveSlot
+                            }
+                    ) =>
+                {
+                    Some(step.macro_id) == current_macro
+                }
+                _ => true,
+            });
+        }
+    }
+
     pub(crate) fn clear_virtual_motion(&mut self) {
         self.virtual_motion = FractionalMotion::default();
     }
@@ -664,7 +794,7 @@ impl Executor {
     pub(crate) fn move_virtual(&mut self, target: Target, delta: Vector) -> OutputResult<Vector> {
         let (x, y) = self.virtual_motion.push(delta);
         if x != 0 || y != 0 {
-            self.safety.move_relative(target, false, x, y)?;
+            self.safety.move_relative(target, true, x, y)?;
         }
         Ok(Vector {
             x: f64::from(x),
@@ -684,7 +814,7 @@ impl Executor {
             safety.key(target, code, down)
         })?;
         if matches!(progress, Progress::Ordered(_)) {
-            safety.checked_target(target.ok_or(OutputError::FocusChanged)?, false)?;
+            safety.checked_target(target.ok_or(OutputError::FocusChanged)?, true)?;
         }
         Ok(progress)
     }
@@ -716,6 +846,8 @@ impl Executor {
                     self.holds.push(HeldEffect {
                         key,
                         applied,
+                        opening_complete: applied,
+                        committed_chords: Vec::new(),
                         inverse: inverse
                             .into_iter()
                             .filter(|step| {
@@ -732,12 +864,14 @@ impl Executor {
                         .rposition(|hold| hold.key == key)
                         .map(|i| (i, HoldPhase::Closing));
                 }
-                Stage::FinishHold => {
-                    if let Some((i, HoldPhase::Closing)) = self.recording.take() {
+                Stage::FinishHold => match self.recording.take() {
+                    Some((i, HoldPhase::Closing)) => {
                         self.holds.remove(i);
                     }
-                }
-                Stage::CommitChord => self.commit_effect(true),
+                    Some((i, HoldPhase::Opening)) => self.holds[i].opening_complete = true,
+                    None => {}
+                },
+                Stage::CommitChord(codes) => self.commit_effect(Some(codes)),
                 Stage::Key(code, down) => key_output(target, code, down)?,
                 Stage::Wait(duration) => {
                     if !duration.is_zero() {
@@ -747,11 +881,11 @@ impl Executor {
                 }
                 Stage::Click(pos, button) => {
                     self.click_point(target, pos, button)?;
-                    self.commit_effect(false);
+                    self.commit_effect(None);
                 }
                 Stage::Scroll(delta) => {
                     self.safety.scroll(target, delta)?;
-                    self.commit_effect(false);
+                    self.commit_effect(None);
                 }
                 Stage::Ordered(step) => {
                     std::mem::swap(&mut self.continuation, &mut self.queue);
@@ -759,14 +893,14 @@ impl Executor {
                 }
                 Stage::StartVirtualHold => {
                     self.safety.button(target, false, MouseButton::Left, true)?;
-                    self.commit_effect(false);
+                    self.commit_effect(None);
                     self.virtual_button = Some(target);
                     return Ok(Progress::VirtualButtonChanged);
                 }
                 Stage::Button(button, down) => {
                     self.safety.button(target, false, button, down)?;
                     if down {
-                        self.commit_effect(false);
+                        self.commit_effect(None);
                     }
                     if button == MouseButton::Left {
                         self.virtual_button = down.then_some(target);
@@ -851,7 +985,9 @@ fn append_chord(queue: &mut VecDeque<Stage>, keys: &[String]) -> OutputResult<()
     for &scan in &primary {
         queue.push_back(Stage::Key(scan, true));
     }
-    queue.push_back(Stage::CommitChord);
+    let mut codes: Vec<_> = modifiers.iter().chain(&primary).copied().collect();
+    codes.sort_by_key(|c| c.index());
+    queue.push_back(Stage::CommitChord(codes));
     queue.push_back(Stage::Wait(Duration::from_millis(15)));
     for &scan in primary.iter().rev().chain(modifiers.iter().rev()) {
         queue.push_back(Stage::Key(scan, false));
@@ -1024,6 +1160,173 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_refuses_handoff_until_all_releases_are_acknowledged() {
+        let safety = InputSafety::default();
+        safety.update_key(29, true);
+        let mut attempts = 0;
+        assert!(!safety.finish_shutdown_with(
+            |inputs| {
+                attempts += 1;
+                if attempts == 1 {
+                    assert_eq!(inputs.len(), 3);
+                    2
+                } else {
+                    assert_eq!(inputs.len(), 1);
+                    0
+                }
+            },
+            |_| {}
+        ));
+        assert_eq!(attempts, 8);
+        assert!(safety.stopped() && safety.releases_pending());
+        let gate = safety.gate.lock().unwrap();
+        assert!(!safety.shutdown_with(|inputs| inputs.len()));
+        drop(gate);
+        assert!(safety.finish_shutdown_with(
+            |inputs| {
+                assert_eq!(inputs.len(), 1);
+                1
+            },
+            |_| {}
+        ));
+        assert!(safety.finish_shutdown_with(|_| panic!("duplicate release"), |_| {}));
+    }
+
+    #[test]
+    fn partial_windows_releases_preserve_only_unsent_debt() {
+        let safety = InputSafety::default();
+        safety.buttons.store(3, Ordering::SeqCst);
+        safety.update_key(29, true); // Ctrl
+        safety.update_key(256 + 77, true); // Right
+        assert!(!safety.release_with(
+            |batch| {
+                assert_eq!(batch.len(), 4);
+                1
+            },
+            true
+        ));
+        assert!(safety.releases_pending());
+        assert!(!safety.release_with(
+            |batch| {
+                assert_eq!(batch.len(), 3);
+                0
+            },
+            true
+        ));
+        // An unlocked panic sweep may send UP but cannot acknowledge an in-flight injection.
+        assert!(!safety.release_with(|batch| batch.len(), false));
+        assert!(!safety.release_with(
+            |batch| {
+                assert_eq!(batch.len(), 3);
+                2
+            },
+            true
+        ));
+        assert!(safety.release_with(
+            |batch| {
+                assert_eq!(batch.len(), 1);
+                let key = unsafe { batch[0].Anonymous.ki };
+                assert_eq!(key.wScan, 77);
+                assert!(key
+                    .dwFlags
+                    .contains(KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+                1
+            },
+            true
+        ));
+        assert!(!safety.releases_pending());
+    }
+
+    #[test]
+    fn interrupted_partial_hold_only_undoes_the_committed_toggle() {
+        let mut p = Playback::new();
+        let chord = |name: &str| MacroStep::KeyChord {
+            keys: vec!["Ctrl".into(), name.into()],
+        };
+        let mut profile = crate::state::profile::default_profile();
+        profile.bindings.insert(
+            "B".into(),
+            crate::state::profile::TriggerConfig::MomentaryToggle {
+                on_press: vec![chord("F"), MacroStep::Wait { ms: 100 }, chord("D")],
+                on_release: vec![chord("D"), chord("F")],
+            },
+        );
+        p.machine.replace_profile(profile);
+        p.button("B", true, 0);
+        p.run(10);
+        p.run(25);
+        p.interrupt(50);
+        for ms in [60, 75, 100, 200] {
+            p.run(ms);
+        }
+        assert_eq!(p.primary_downs, [0x21, 0x21]);
+        assert!(p.out.holds.is_empty());
+    }
+
+    #[test]
+    fn final_opening_down_commits_a_different_exit_shortcut_before_key_up() {
+        let mut p = Playback::new();
+        let chord = |name: &str| MacroStep::KeyChord {
+            keys: vec![name.into()],
+        };
+        let mut profile = crate::state::profile::default_profile();
+        profile.bindings.insert(
+            "B".into(),
+            crate::state::profile::TriggerConfig::MomentaryToggle {
+                on_press: vec![chord("F"), MacroStep::Wait { ms: 100 }],
+                on_release: vec![chord("Escape")],
+            },
+        );
+        p.machine.replace_profile(profile);
+        p.button("B", true, 0);
+        p.interrupt(1);
+        p.run(16);
+        assert_eq!(p.primary_downs, [0x21, 0x01]);
+    }
+
+    #[test]
+    fn coordinate_switch_removes_stale_clicks_from_both_queues() {
+        use crate::state::profile::{InternalCommand, TriggerConfig};
+        let click = MacroStep::ClickPoint {
+            pos: RelativePoint {
+                rel_x: 0.5,
+                rel_y: 0.5,
+            },
+            button: MouseButton::Left,
+        };
+        let mut p = Playback::new();
+        let mut profile = crate::state::profile::default_profile();
+        profile.bindings.insert(
+            "B".into(),
+            TriggerConfig::Instant {
+                action: vec![
+                    MacroStep::Internal {
+                        command: InternalCommand::NextLayout,
+                    },
+                    click.clone(),
+                ],
+            },
+        );
+        p.machine.replace_profile(profile);
+        let actions = p.machine.button("B", true, 1);
+        p.queue(actions);
+        let Stage::Ordered(ref switch) = p.out.queue[0] else {
+            panic!("missing switch")
+        };
+        let current_id = switch.macro_id;
+        p.out.continuation = std::mem::take(&mut p.out.queue);
+        p.out.macro_steps(vec![click]).unwrap();
+        p.out.invalidate_points(Some(current_id));
+        assert!(p.out.queue.is_empty());
+        assert_eq!(p.out.continuation.len(), 2);
+        p.out.invalidate_points(None);
+        assert_eq!(p.out.continuation.len(), 1);
+        assert!(
+            matches!(p.out.continuation[0],Stage::Ordered(ref step) if matches!(step.step, MacroStep::Internal{..}))
+        );
+    }
+
+    #[test]
     fn mixed_macro_respects_chord_wait_and_internal_boundaries() {
         use crate::state::profile::{default_profile, InternalCommand, TriggerConfig};
         let mut p = Playback::new();
@@ -1154,7 +1457,7 @@ mod tests {
         assert!(
             matches!(&stages[..], [
             Stage::Key(ctrl, true), Stage::Wait(first), Stage::Key(home, true),
-            Stage::CommitChord, Stage::Wait(second), Stage::Key(home_up, false), Stage::Key(ctrl_up, false),
+            Stage::CommitChord(_), Stage::Wait(second), Stage::Key(home_up, false), Stage::Key(ctrl_up, false),
         ] if ctrl == ctrl_up && home == home_up && !ctrl.extended && home.extended
             && first.as_millis() == 10 && second.as_millis() == 15),
             "{stages:?}"
