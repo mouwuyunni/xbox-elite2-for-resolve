@@ -10,6 +10,7 @@ import {
   IconHistory,
   IconMenuCollapse,
   IconRefresh,
+  IconSparkles,
 } from "../../components/Icons";
 
 export type MainViewId = "dashboard" | "calibration" | "tuning" | "bindings";
@@ -60,6 +61,7 @@ interface NavRailProps {
   onQuickCalibrate: () => void;
   onCheckUpdate: () => void;
   onOpenChangelog: () => void;
+  onOpenOnboarding: () => void;
 }
 
 export function NavRail({
@@ -74,6 +76,7 @@ export function NavRail({
   onQuickCalibrate,
   onCheckUpdate,
   onOpenChangelog,
+  onOpenOnboarding,
 }: NavRailProps) {
   const hasUpdate = updateResult?.status === "update_available";
 
@@ -265,9 +268,18 @@ export function NavRail({
             >
               <IconHistory className="h-3.5 w-3.5" />
             </button>
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              title="上手与背键引导"
+              style={{ color: "var(--m3-text-subtle)" }}
+              className="m3-morph-pill flex h-7 w-7 items-center justify-center hover:opacity-80"
+            >
+              <IconSparkles className="h-3.5 w-3.5" />
+            </button>
           </>
         ) : (
-          <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <span
@@ -329,6 +341,22 @@ export function NavRail({
                     : "检查更新"}
               </span>
             </motion.button>
+
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              style={{
+                backgroundColor: "var(--m3-surface-recessed)",
+                color: "var(--m3-text-muted)",
+              }}
+              className="m3-morph-pill flex w-full items-center justify-center gap-1.5 py-1.5 text-[11.5px] font-semibold transition-opacity hover:opacity-85"
+            >
+              <IconSparkles
+                style={{ color: "var(--m3-primary)" }}
+                className="h-3.5 w-3.5"
+              />
+              <span>上手与背键引导</span>
+            </button>
           </div>
         )}
       </div>

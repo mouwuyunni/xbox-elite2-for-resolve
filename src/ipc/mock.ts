@@ -6,6 +6,7 @@ import {
   syncProfileLayouts,
 } from "./defaultProfile";
 import { evaluateStickCurve } from "../windows/main/views/curveMath";
+import { isMockMode } from "./runtime";
 import { validateAppProfile } from "./validateProfile";
 import type {
   AppProfile,
@@ -492,4 +493,34 @@ class MockBackendEngine {
   }
 }
 
-export const mockBackend = new MockBackendEngine();
+let mockBackendInstance: MockBackendEngine | null = null;
+
+export function hasMockBackendInstance(): boolean {
+  return mockBackendInstance !== null;
+}
+
+/**
+ * Lazily instantiates MockBackendEngine ONLY when running in mock mode.
+ * In real Tauri runtime (`isMockMode() === false`), no default profile clone
+ * or BroadcastChannel is ever created.
+ */
+export function getMockBackend(): MockBackendEngine {
+  if (!isMockMode()) {
+    throw new Error("MockBackendEngine is unavailable outside mock mode");
+  }
+  if (!mockBackendInstance) {
+    mockBackendInstance = new MockBackendEngine();
+  }
+  return mockBackendInstance;
+}
+
+export const mockBackend: MockBackendEngine = new Proxy(
+  {} as MockBackendEngine,
+  {
+    get(_target, prop, receiver) {
+      const instance = getMockBackend();
+      const value = Reflect.get(instance, prop, receiver);
+      return typeof value === "function" ? value.bind(instance) : value;
+    },
+  }
+);

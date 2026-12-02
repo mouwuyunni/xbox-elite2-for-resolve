@@ -1,5 +1,12 @@
-import { useEffect, useState, type CSSProperties } from "react";
-import type { InternalCommand, MacroStep, MouseButton } from "../../../../ipc";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import type {
+  InternalCommand,
+  MacroStep,
+  MouseButton,
+  RelativePoint,
+} from "../../../../ipc";
+import { IconCrosshair } from "../../../../components/Icons";
+import type { SlotCoordPreset } from "../../calibrationUtils";
 import {
   INTERNAL_COMMAND_OPTIONS,
   keyboardEventToChord,
@@ -11,11 +18,23 @@ import {
   splitChordKeys,
 } from "./bindingUtils";
 
+export interface MacroCoordPickSupport {
+  editorId: string;
+  activePickKey: string | null;
+  slotCoordPresets: SlotCoordPreset[];
+  onStartCoordPick: (
+    pickKey: string,
+    onPicked: (pos: RelativePoint) => void
+  ) => void;
+  onCancelCoordPick: () => void;
+}
+
 interface MacroStepEditorProps {
   title: string;
   hint?: string;
   steps: MacroStep[];
   onChange: (next: MacroStep[]) => void;
+  coordPick?: MacroCoordPickSupport;
 }
 
 const STEP_TYPE_LABELS: Record<MacroStep["type"], string> = {
@@ -143,8 +162,22 @@ export function MacroStepEditor({
   hint,
   steps,
   onChange,
+  coordPick,
 }: MacroStepEditorProps) {
   const [capturingIndex, setCapturingIndex] = useState<number | null>(null);
+  const stepsRef = useRef(steps);
+  stepsRef.current = steps;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const cancelIfEditorPicking = () => {
+    if (
+      coordPick?.activePickKey &&
+      coordPick.activePickKey.startsWith(`${coordPick.editorId}:`)
+    ) {
+      coordPick.onCancelCoordPick();
+    }
+  };
 
   useEffect(() => {
     if (capturingIndex === null) return;
@@ -173,12 +206,14 @@ export function MacroStepEditor({
 
   const removeStep = (index: number) => {
     if (capturingIndex === index) setCapturingIndex(null);
+    cancelIfEditorPicking();
     onChange(steps.filter((_, i) => i !== index));
   };
 
   const moveStep = (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= steps.length) return;
+    cancelIfEditorPicking();
     const next = [...steps];
     const [item] = next.splice(index, 1);
     next.splice(target, 0, item);
@@ -254,9 +289,10 @@ export function MacroStepEditor({
                   </span>
                   <select
                     value={step.type}
-                    onChange={(e) =>
-                      updateStep(index, createDefaultStep(e.target.value as MacroStep["type"]))
-                    }
+                    onChange={(e) => {
+                      cancelIfEditorPicking();
+                      updateStep(index, createDefaultStep(e.target.value as MacroStep["type"]));
+                    }}
                     style={{
                       backgroundColor: "var(--m3-surface-recessed)",
                       color: "var(--m3-text)",
@@ -438,67 +474,176 @@ export function MacroStepEditor({
                 </div>
               )}
 
-              {step.type === "clickPoint" && (
-                <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-                  <label className="flex items-center gap-1">
-                    <span style={{ color: "var(--m3-text-subtle)" }}>X</span>
-                    <BufferedNumberInput
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={step.pos.relX}
-                      onChange={(relX) =>
-                        updateStep(index, {
-                          ...step,
-                          pos: { ...step.pos, relX },
-                        })
-                      }
-                      style={{
-                        backgroundColor: "var(--m3-surface-recessed)",
-                        color: "var(--m3-text)",
-                      }}
-                      className="w-[72px] rounded-[10px] px-2 py-1 font-mono outline-none"
-                    />
-                  </label>
-                  <label className="flex items-center gap-1">
-                    <span style={{ color: "var(--m3-text-subtle)" }}>Y</span>
-                    <BufferedNumberInput
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={step.pos.relY}
-                      onChange={(relY) =>
-                        updateStep(index, {
-                          ...step,
-                          pos: { ...step.pos, relY },
-                        })
-                      }
-                      style={{
-                        backgroundColor: "var(--m3-surface-recessed)",
-                        color: "var(--m3-text)",
-                      }}
-                      className="w-[72px] rounded-[10px] px-2 py-1 font-mono outline-none"
-                    />
-                  </label>
-                  <select
-                    value={step.button}
-                    onChange={(e) =>
-                      updateStep(index, {
-                        ...step,
-                        button: e.target.value as MouseButton,
-                      })
-                    }
-                    style={{
-                      backgroundColor: "var(--m3-surface-recessed)",
-                      color: "var(--m3-text)",
-                    }}
-                    className="rounded-[10px] px-2.5 py-1 font-semibold outline-none"
-                  >
-                    <option value="left">鼠标左键</option>
-                    <option value="middle">鼠标中键</option>
-                  </select>
-                </div>
-              )}
+              {step.type === "clickPoint" && (() => {
+                const stepPickKey = coordPick
+                  ? `${coordPick.editorId}:${index}`
+                  : null;
+                const isPickingThis = Boolean(
+                  stepPickKey && coordPick?.activePickKey === stepPickKey
+                );
+                const presets = coordPick?.slotCoordPresets ?? [];
+
+                return (
+                  <div className="flex flex-col gap-2 text-[11.5px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="flex items-center gap-1">
+                        <span style={{ color: "var(--m3-text-subtle)" }}>X</span>
+                        <BufferedNumberInput
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={step.pos.relX}
+                          onChange={(relX) =>
+                            updateStep(index, {
+                              ...step,
+                              pos: { ...step.pos, relX },
+                            })
+                          }
+                          style={{
+                            backgroundColor: "var(--m3-surface-recessed)",
+                            color: "var(--m3-text)",
+                          }}
+                          className="w-[74px] rounded-[10px] px-2 py-1 font-mono outline-none"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1">
+                        <span style={{ color: "var(--m3-text-subtle)" }}>Y</span>
+                        <BufferedNumberInput
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={step.pos.relY}
+                          onChange={(relY) =>
+                            updateStep(index, {
+                              ...step,
+                              pos: { ...step.pos, relY },
+                            })
+                          }
+                          style={{
+                            backgroundColor: "var(--m3-surface-recessed)",
+                            color: "var(--m3-text)",
+                          }}
+                          className="w-[74px] rounded-[10px] px-2 py-1 font-mono outline-none"
+                        />
+                      </label>
+                      <select
+                        value={step.button}
+                        onChange={(e) =>
+                          updateStep(index, {
+                            ...step,
+                            button: e.target.value as MouseButton,
+                          })
+                        }
+                        style={{
+                          backgroundColor: "var(--m3-surface-recessed)",
+                          color: "var(--m3-text)",
+                        }}
+                        className="rounded-[10px] px-2.5 py-1 font-semibold outline-none"
+                      >
+                        <option value="left">鼠标左键</option>
+                        <option value="middle">鼠标中键</option>
+                      </select>
+
+                      {coordPick && stepPickKey && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isPickingThis) {
+                              coordPick.onCancelCoordPick();
+                              return;
+                            }
+                            coordPick.onStartCoordPick(stepPickKey, (pickedPos) => {
+                              const latest = stepsRef.current;
+                              const currentStep = latest[index];
+                              if (!currentStep || currentStep.type !== "clickPoint") {
+                                return;
+                              }
+                              onChangeRef.current(
+                                latest.map((s, i) =>
+                                  i === index && s.type === "clickPoint"
+                                    ? {
+                                        ...s,
+                                        pos: {
+                                          relX: pickedPos.relX,
+                                          relY: pickedPos.relY,
+                                        },
+                                      }
+                                    : s
+                                )
+                              );
+                            });
+                          }}
+                          style={
+                            isPickingThis
+                              ? {
+                                  backgroundColor: "var(--m3-primary)",
+                                  color: "var(--m3-on-primary)",
+                                }
+                              : {
+                                  backgroundColor: "var(--m3-primary-container)",
+                                  color: "var(--m3-on-primary-container)",
+                                }
+                          }
+                          className="m3-morph-pill inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold"
+                        >
+                          <IconCrosshair
+                            className={`h-3 w-3 ${isPickingThis ? "animate-pulse" : ""}`}
+                          />
+                          <span>
+                            {isPickingThis ? "等待点击 Resolve (取消)" : "屏幕拾取"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {coordPick && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const preset = presets.find((p) => p.id === e.target.value);
+                            if (!preset) return;
+                            updateStep(index, {
+                              ...step,
+                              pos: {
+                                relX: preset.pos.relX,
+                                relY: preset.pos.relY,
+                              },
+                            });
+                          }}
+                          style={{
+                            backgroundColor: "var(--m3-surface-recessed)",
+                            color:
+                              presets.length > 0
+                                ? "var(--m3-text)"
+                                : "var(--m3-text-subtle)",
+                          }}
+                          className="min-w-[220px] flex-1 rounded-[10px] px-2.5 py-1 text-[11px] font-medium outline-none"
+                        >
+                          <option value="">
+                            {presets.length > 0
+                              ? "复用当前布局已标定槽位坐标..."
+                              : "当前布局暂无已标定槽位坐标"}
+                          </option>
+                          {presets.map((preset) => (
+                            <option key={preset.id} value={preset.id}>
+                              {preset.label} ({(preset.pos.relX * 100).toFixed(1)}%,{" "}
+                              {(preset.pos.relY * 100).toFixed(1)}%)
+                            </option>
+                          ))}
+                        </select>
+                        <span
+                          style={{ color: "var(--m3-text-subtle)" }}
+                          className="font-mono text-[10.5px]"
+                        >
+                          ({(step.pos.relX * 100).toFixed(1)}%,{" "}
+                          {(step.pos.relY * 100).toFixed(1)}%)
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           ))}
         </div>

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { syncProfileLayouts } from "./defaultProfile";
-import { mockBackend } from "./mock";
+import { getMockBackend } from "./mock";
+import { isMockMode, isTauriRuntime } from "./runtime";
 import type {
   AppProfile,
   CoordPickResult,
@@ -16,22 +17,7 @@ import type {
   WatchdogAlert,
 } from "./types";
 
-declare global {
-  interface Window {
-    __TAURI_INTERNALS__?: unknown;
-  }
-}
-
-export function isTauriRuntime(): boolean {
-  if (typeof window === "undefined") return false;
-  const search = new URLSearchParams(window.location.search);
-  if (search.get("mock") === "1") return false;
-  return typeof window.__TAURI_INTERNALS__ !== "undefined";
-}
-
-export function isMockMode(): boolean {
-  return !isTauriRuntime();
-}
+export { isMockMode, isTauriRuntime };
 
 export const INITIAL_RUNTIME_STATE: RuntimeState = {
   mode: "idle",
@@ -60,7 +46,7 @@ function enqueueTelemetryToggle(enabled: boolean): Promise<void> {
     .then(async () => {
       if (lastCommittedTelemetry === enabled) return;
       if (isMockMode()) {
-        await mockBackend.setTelemetryEnabled(enabled);
+        await getMockBackend().setTelemetryEnabled(enabled);
       } else {
         await invoke<void>("set_telemetry_enabled", { enabled });
       }
@@ -71,37 +57,37 @@ function enqueueTelemetryToggle(enabled: boolean): Promise<void> {
 
 export const ipc = {
   async getRuntimeState(): Promise<RuntimeState> {
-    if (isMockMode()) return mockBackend.getRuntimeState();
+    if (isMockMode()) return getMockBackend().getRuntimeState();
     return invoke<RuntimeState>("get_runtime_state");
   },
 
   async getProfile(): Promise<AppProfile> {
-    if (isMockMode()) return mockBackend.getProfile();
+    if (isMockMode()) return getMockBackend().getProfile();
     return invoke<AppProfile>("get_profile");
   },
 
   async saveProfile(profile: AppProfile): Promise<void> {
-    if (isMockMode()) return mockBackend.saveProfile(profile);
+    if (isMockMode()) return getMockBackend().saveProfile(profile);
     return invoke<void>("save_profile", { profile });
   },
 
   async resetDefaultProfile(): Promise<AppProfile> {
-    if (isMockMode()) return mockBackend.resetDefaultProfile();
+    if (isMockMode()) return getMockBackend().resetDefaultProfile();
     return invoke<AppProfile>("reset_default_profile");
   },
 
   async setSuspended(suspended: boolean): Promise<void> {
-    if (isMockMode()) return mockBackend.setSuspended(suspended);
+    if (isMockMode()) return getMockBackend().setSuspended(suspended);
     return invoke<void>("set_suspended", { suspended });
   },
 
   async startCoordPick(targetId: string, label: string): Promise<void> {
-    if (isMockMode()) return mockBackend.startCoordPick(targetId, label);
+    if (isMockMode()) return getMockBackend().startCoordPick(targetId, label);
     return invoke<void>("start_coord_pick", { targetId, label });
   },
 
   async cancelCoordPick(): Promise<void> {
-    if (isMockMode()) return mockBackend.cancelCoordPick();
+    if (isMockMode()) return getMockBackend().cancelCoordPick();
     return invoke<void>("cancel_coord_pick");
   },
 
@@ -110,7 +96,7 @@ export const ipc = {
   },
 
   async restartAsAdmin(): Promise<void> {
-    if (isMockMode()) return mockBackend.restartAsAdmin();
+    if (isMockMode()) return getMockBackend().restartAsAdmin();
     return invoke<void>("restart_as_admin");
   },
 
@@ -166,7 +152,7 @@ export const ipc = {
     handler: (payload: IpcEventMap[K]) => void
   ): Promise<UnlistenFn> {
     if (isMockMode()) {
-      return mockBackend.subscribe(event, handler);
+      return getMockBackend().subscribe(event, handler);
     }
     const unlisten = await listen<IpcEventMap[K]>(event, (ev) => {
       handler(ev.payload);

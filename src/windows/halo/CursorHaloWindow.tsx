@@ -1,7 +1,13 @@
+import { lazy, Suspense } from "react";
 import { motion } from "framer-motion";
 import { isMockMode, useRuntimeState, type RuntimeState } from "../../ipc";
 import { SPRING_HALO } from "../../styles";
-import { MockControlBar } from "../../components/MockControlBar";
+
+const LazyMockControlBar = lazy(() =>
+  import("../../components/MockControlBar").then((m) => ({
+    default: m.MockControlBar,
+  }))
+);
 
 interface CursorHaloGraphicProps {
   state: RuntimeState;
@@ -116,7 +122,12 @@ export function CursorHaloWindow() {
   const preview = isMockMode();
 
   if (!preview) {
-    // Real Tauri 64x64px transparent click-through overlay
+    // Real Tauri 64x64px transparent click-through overlay:
+    // Avoid mounting the repeat: Infinity breathing graphic when not in cursor mode
+    // so the hidden overlay window produces zero background rAF wakeups.
+    if (state.mode !== "cursor") {
+      return null;
+    }
     return (
       <div className="flex h-full w-full items-center justify-center overflow-hidden bg-transparent">
         <CursorHaloGraphic state={state} />
@@ -132,7 +143,9 @@ export function CursorHaloWindow() {
       <div className="flex h-[64px] w-[64px] items-center justify-center rounded-[16px] bg-[#16171A] outline-1 outline-dashed outline-[#282A2E]">
         <CursorHaloGraphic state={state} />
       </div>
-      <MockControlBar windowLabel="cursor-halo" state={state} />
+      <Suspense fallback={null}>
+        <LazyMockControlBar windowLabel="cursor-halo" state={state} />
+      </Suspense>
     </div>
   );
 }

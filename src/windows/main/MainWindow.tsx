@@ -37,6 +37,7 @@ import { useCalibrationSession } from "./useCalibrationSession";
 import {
   createLayoutPreset,
   deleteLayoutPreset,
+  renameLayoutPreset,
   switchActiveLayout,
 } from "./calibrationUtils";
 import { DashboardView } from "./views/DashboardView";
@@ -206,7 +207,7 @@ export function MainWindow() {
 
   const commitNavigate = useCallback(
     (target: MainViewId) => {
-      if (activeView === "calibration" && target !== "calibration") {
+      if (target !== activeView) {
         ensureCalibrationExited(false);
       }
       setPendingNavView(null);
@@ -323,6 +324,21 @@ export function MainWindow() {
     [handleSaveProfile, pushToast]
   );
 
+  const handleRenameLayout = useCallback(
+    (layoutId: string, newName: string) => {
+      const current = profileRef.current;
+      if (!current) return;
+      const renamed = renameLayoutPreset(current, layoutId, newName);
+      if (!renamed) return;
+      void handleSaveProfile(
+        renamed.nextProfile,
+        `已重命名布局：${renamed.newName}`,
+        `原名称：${renamed.oldName}`
+      );
+    },
+    [handleSaveProfile]
+  );
+
   useEffect(() => {
     if (!profile || onboardingCheckedRef.current) return;
     onboardingCheckedRef.current = true;
@@ -354,8 +370,8 @@ export function MainWindow() {
 
   const handleOnboardingStartCalibration = useCallback(() => {
     dismissOnboarding();
-    commitNavigate("calibration");
-  }, [dismissOnboarding, commitNavigate]);
+    requestSelectView("calibration");
+  }, [dismissOnboarding, requestSelectView]);
 
   useEffect(() => {
     let disposed = false;
@@ -564,6 +580,10 @@ export function MainWindow() {
             ensureCalibrationExited(true);
             setUpdateModalOpen(true);
           }}
+          onOpenOnboarding={() => {
+            ensureCalibrationExited(true);
+            setOnboardingOpen(true);
+          }}
         />
 
         <main
@@ -726,6 +746,7 @@ export function MainWindow() {
                     onChangeSlotScale={calibration.changeSlotScale}
                     onSwitchLayout={handleSwitchLayout}
                     onCreateLayout={handleCreateLayout}
+                    onRenameLayout={handleRenameLayout}
                     onDeleteLayout={handleDeleteLayout}
                   />
                 )}
@@ -741,6 +762,7 @@ export function MainWindow() {
                 {activeView === "bindings" && (
                   <BindingsView
                     profile={profile}
+                    runtimeMode={state.mode}
                     saving={saving}
                     onSaveProfile={(next, title) => handleSaveProfile(next, title)}
                     onDirtyStateChange={setViewDirty}

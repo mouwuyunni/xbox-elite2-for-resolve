@@ -23,6 +23,8 @@ import {
   BufferedNumberInput,
   StandaloneKeyChordPicker,
 } from "./MacroStepEditor";
+import { formatSlotSensitivityScale } from "../../calibrationUtils";
+import { SlotSensitivityControl } from "../../SlotSensitivityControl";
 
 interface SlotManagerSectionProps {
   profile: AppProfile;
@@ -467,6 +469,18 @@ function SlotRow({
               {slot.calibrated !== false ? "已标定" : "待标定"}
             </span>
           )}
+          {slot.sensitivityScale !== undefined &&
+            Math.abs(slot.sensitivityScale - 1) >= 0.005 && (
+              <span
+                style={{
+                  backgroundColor: "var(--m3-tertiary-container)",
+                  color: "var(--m3-on-tertiary-container)",
+                }}
+                className="rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold"
+              >
+                {formatSlotSensitivityScale(slot.sensitivityScale)}
+              </span>
+            )}
           <span
             style={{ color: "var(--m3-text-subtle)" }}
             className="font-mono text-[10.5px]"
@@ -638,6 +652,12 @@ function SlotRow({
               </label>
             )}
           </div>
+
+          <SlotSensitivityControl
+            scale={slot.sensitivityScale}
+            commitMode="immediate"
+            onCommit={(nextScale) => onUpdate({ sensitivityScale: nextScale })}
+          />
 
           {slot.kind === "key_repeat_1d" && (
             <div className="flex flex-col gap-3">

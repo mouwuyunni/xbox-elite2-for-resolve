@@ -19,6 +19,7 @@ import {
   IconClose,
   IconCopy,
   IconCrosshair,
+  IconEdit,
   IconSparkles,
 } from "../../../components/Icons";
 import {
@@ -27,6 +28,7 @@ import {
   type CoordField,
   type PendingCoordPick,
 } from "../calibrationUtils";
+import { SlotSensitivityControl } from "../SlotSensitivityControl";
 
 interface CalibrationViewProps {
   state: RuntimeState;
@@ -42,6 +44,7 @@ interface CalibrationViewProps {
   onChangeSlotScale: (slot: AnchorSlot, scale: number | undefined) => void;
   onSwitchLayout: (layoutId: string) => void;
   onCreateLayout: (name: string, copyCurrent: boolean) => void;
+  onRenameLayout: (layoutId: string, newName: string) => void;
   onDeleteLayout: (layoutId: string) => void;
 }
 
@@ -71,6 +74,7 @@ export function CalibrationView({
   onChangeSlotScale,
   onSwitchLayout,
   onCreateLayout,
+  onRenameLayout,
   onDeleteLayout,
 }: CalibrationViewProps) {
   const [selectedPageId, setSelectedPageId] = useState<string>("all");
@@ -78,6 +82,9 @@ export function CalibrationView({
   const [newLayoutName, setNewLayoutName] = useState("");
   const [copyCurrentCoords, setCopyCurrentCoords] = useState(true);
   const [confirmDeleteLayoutId, setConfirmDeleteLayoutId] = useState<string | null>(null);
+  const [renamingLayoutId, setRenamingLayoutId] = useState<string | null>(null);
+  const [renameLayoutValue, setRenameLayoutValue] = useState("");
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   const isCalibrating = state.mode === "calibrating";
   const mock = isMockMode();
@@ -92,6 +99,43 @@ export function CalibrationView({
     setCreatingLayout(false);
   };
 
+  const startRenamingLayout = (layoutId: string, currentName: string) => {
+    if (renamingLayoutId === layoutId) {
+      setRenamingLayoutId(null);
+      setRenameLayoutValue("");
+      setRenameError(null);
+      return;
+    }
+    setConfirmDeleteLayoutId(null);
+    setCreatingLayout(false);
+    setRenamingLayoutId(layoutId);
+    setRenameLayoutValue(currentName);
+    setRenameError(null);
+  };
+
+  const handleRenameSubmit = () => {
+    if (!renamingLayoutId) return;
+    const trimmed = renameLayoutValue.trim();
+    if (!trimmed) {
+      setRenameError("布局名称不能为空");
+      return;
+    }
+    const target = layouts.find((l) => l.id === renamingLayoutId);
+    if (!target) {
+      setRenamingLayoutId(null);
+      return;
+    }
+    if (trimmed === target.name) {
+      setRenamingLayoutId(null);
+      setRenameError(null);
+      return;
+    }
+    onRenameLayout(renamingLayoutId, trimmed);
+    setRenamingLayoutId(null);
+    setRenameLayoutValue("");
+    setRenameError(null);
+  };
+
   const pages = profile?.pages ?? [];
 
   useEffect(() => {
@@ -104,7 +148,12 @@ export function CalibrationView({
     if (confirmDeleteLayoutId && !layouts.some((l) => l.id === confirmDeleteLayoutId)) {
       setConfirmDeleteLayoutId(null);
     }
-  }, [layouts, confirmDeleteLayoutId]);
+    if (renamingLayoutId && !layouts.some((l) => l.id === renamingLayoutId)) {
+      setRenamingLayoutId(null);
+      setRenameLayoutValue("");
+      setRenameError(null);
+    }
+  }, [layouts, confirmDeleteLayoutId, renamingLayoutId]);
 
   const visiblePages = useMemo(
     () =>
@@ -226,18 +275,37 @@ export function CalibrationView({
                         {counts.done}/{counts.total}
                       </span>
                     </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      title={`重命名布局「${layout.name}」`}
+                      onClick={() => startRenamingLayout(layout.id, layout.name)}
+                      style={
+                        renamingLayoutId === layout.id
+                          ? {
+                              backgroundColor: "var(--m3-primary-container)",
+                              color: "var(--m3-on-primary-container)",
+                            }
+                          : { color: "var(--m3-text-subtle)" }
+                      }
+                      className="ml-0.5 flex h-5 w-5 items-center justify-center rounded-full opacity-70 transition-colors hover:opacity-100 disabled:opacity-40"
+                    >
+                      <IconEdit className="h-2.5 w-2.5" />
+                    </button>
                     {layouts.length > 1 && layout.id !== "default" && (
                       <button
                         type="button"
                         disabled={saving}
                         title={`删除布局「${layout.name}」`}
-                        onClick={() =>
+                        onClick={() => {
+                          setRenamingLayoutId(null);
+                          setRenameError(null);
                           setConfirmDeleteLayoutId((prev) =>
                             prev === layout.id ? null : layout.id
-                          )
-                        }
+                          );
+                        }}
                         style={{ color: "var(--m3-text-subtle)" }}
-                        className="ml-0.5 flex h-5 w-5 items-center justify-center rounded-full opacity-65 transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626] hover:opacity-100"
+                        className="flex h-5 w-5 items-center justify-center rounded-full opacity-65 transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626] hover:opacity-100"
                       >
                         <IconClose className="h-2.5 w-2.5" />
                       </button>
@@ -250,7 +318,12 @@ export function CalibrationView({
             <button
               type="button"
               disabled={saving}
-              onClick={() => setCreatingLayout((prev) => !prev)}
+              onClick={() => {
+                setRenamingLayoutId(null);
+                setRenameError(null);
+                setConfirmDeleteLayoutId(null);
+                setCreatingLayout((prev) => !prev);
+              }}
               style={{
                 backgroundColor: "var(--m3-tertiary-container)",
                 color: "var(--m3-on-tertiary-container)",
@@ -260,6 +333,91 @@ export function CalibrationView({
               {creatingLayout ? "收起" : "+ 新建布局"}
             </button>
           </div>
+
+          <AnimatePresence>
+            {renamingLayoutId && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={SPRING_EXPRESSIVE}
+                className="overflow-hidden"
+              >
+                <div className="flex flex-col gap-1.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      style={{ color: "var(--m3-text-muted)" }}
+                      className="text-[11.5px] font-semibold"
+                    >
+                      重命名「
+                      {layouts.find((l) => l.id === renamingLayoutId)?.name ??
+                        renamingLayoutId}
+                      」
+                    </span>
+                    <input
+                      type="text"
+                      autoFocus
+                      value={renameLayoutValue}
+                      onChange={(e) => {
+                        setRenameLayoutValue(e.target.value);
+                        if (renameError) setRenameError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleRenameSubmit();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setRenamingLayoutId(null);
+                          setRenameError(null);
+                        }
+                      }}
+                      placeholder="输入新的布局名称"
+                      style={{
+                        backgroundColor: "var(--m3-surface-card)",
+                        color: "var(--m3-text)",
+                      }}
+                      className="min-w-[180px] flex-1 rounded-full px-3.5 py-1.5 text-[12px] outline-none placeholder:opacity-55"
+                    />
+                    <button
+                      type="button"
+                      disabled={!renameLayoutValue.trim() || saving}
+                      onClick={handleRenameSubmit}
+                      style={{
+                        backgroundColor: "var(--m3-primary)",
+                        color: "var(--m3-on-primary)",
+                      }}
+                      className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
+                    >
+                      保存名称
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingLayoutId(null);
+                        setRenameError(null);
+                      }}
+                      style={{
+                        backgroundColor: "var(--m3-surface-card)",
+                        color: "var(--m3-text-muted)",
+                      }}
+                      className="m3-morph-pill px-3 py-1.5 text-[11.5px] font-medium"
+                    >
+                      取消
+                    </button>
+                  </div>
+                  {renameError && (
+                    <div
+                      style={{ color: "var(--m3-danger-text)" }}
+                      className="text-[11px] font-semibold"
+                    >
+                      {renameError}
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <AnimatePresence>
             {confirmDeleteLayoutId && (
@@ -731,50 +889,15 @@ export function CalibrationView({
                       )}
 
                       {/* Per-slot sensitivity scale fine-tune */}
-                      <div
-                        style={{ backgroundColor: "var(--m3-surface-card)" }}
-                        className="flex items-center justify-between gap-2 rounded-[14px] px-3 py-1.5"
-                      >
-                        <span
-                          style={{ color: "var(--m3-text-subtle)" }}
-                          className="text-[10.5px] font-medium"
-                        >
-                          单槽位灵敏度
-                        </span>
-                        <div className="flex items-center gap-1">
-                          {[0.6, 1.0, 1.4].map((preset) => {
-                            const current = slot.sensitivityScale ?? 1.0;
-                            const active = Math.abs(current - preset) < 0.01;
-                            return (
-                              <button
-                                key={preset}
-                                type="button"
-                                disabled={saving}
-                                onClick={() =>
-                                  onChangeSlotScale(
-                                    slot,
-                                    preset === 1.0 ? undefined : preset
-                                  )
-                                }
-                                style={
-                                  active
-                                    ? {
-                                        backgroundColor: "var(--m3-primary)",
-                                        color: "var(--m3-on-primary)",
-                                      }
-                                    : {
-                                        backgroundColor: "var(--m3-surface-recessed)",
-                                        color: "var(--m3-text-muted)",
-                                      }
-                                }
-                                className="rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors"
-                              >
-                                {preset.toFixed(1)}×
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                      <SlotSensitivityControl
+                        scale={slot.sensitivityScale}
+                        disabled={saving}
+                        commitMode="release"
+                        compact
+                        onCommit={(nextScale) =>
+                          onChangeSlotScale(slot, nextScale)
+                        }
+                      />
                     </div>
                   );
                 })}

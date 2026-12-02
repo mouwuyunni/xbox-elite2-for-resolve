@@ -16,6 +16,9 @@ import {
   clearSlotCoordinate,
   COORD_FIELD_META,
   encodePickTarget,
+  formatSlotSensitivityScale,
+  isMacroPickTarget,
+  normalizeSlotSensitivityEdit,
   updateSlotSensitivityScale,
   type CoordField,
   type PendingCoordPick,
@@ -168,6 +171,9 @@ export function useCalibrationSession({
 
   const handleCoordPicked = useCallback(
     (result: CoordPickResult) => {
+      if (isMacroPickTarget(result.targetId)) {
+        return;
+      }
       const activeSession = sessionIdRef.current;
       const current = profileRef.current;
       if (!current) return;
@@ -223,8 +229,10 @@ export function useCalibrationSession({
   }, [state.mode, resetSessionLocal]);
 
   // Allow ESC while main window is focused to cancel calibration cleanly
+  // (Skip macro_pick:: sessions so BindingEditModal handles ESC exclusively without closing.)
   useEffect(() => {
     if (state.mode !== "calibrating") return;
+    if (pendingPick === null && isMacroPickTarget(state.activeSlotId)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -233,7 +241,7 @@ export function useCalibrationSession({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.mode, cancelPick]);
+  }, [state.mode, state.activeSlotId, pendingPick, cancelPick]);
 
   // Clean up any pending advance timer on unmount
   useEffect(() => () => clearScheduledAdvance(), [clearScheduledAdvance]);
@@ -270,8 +278,12 @@ export function useCalibrationSession({
     (slot: AnchorSlot, scale: number | undefined) => {
       const current = profileRef.current;
       if (!current) return;
-      const next = updateSlotSensitivityScale(current, slot.id, scale);
-      const display = scale === undefined ? "1.0× (默认)" : `${scale.toFixed(1)}×`;
+      const normalized = normalizeSlotSensitivityEdit(scale);
+      const next = updateSlotSensitivityScale(current, slot.id, normalized);
+      const display =
+        normalized === undefined
+          ? "1.0× (默认)"
+          : formatSlotSensitivityScale(normalized);
       void saveProfile(next, `${slot.label} 灵敏度已调整为 ${display}`);
     },
     [saveProfile]

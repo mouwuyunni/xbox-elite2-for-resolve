@@ -1,15 +1,28 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import type { HoldLayerConfig, TriggerConfig } from "../../../../ipc";
+import {
+  ipc,
+  isMockMode,
+  mockBackend,
+  useCoordPicked,
+  type HoldLayerConfig,
+  type RelativePoint,
+  type RuntimeMode,
+  type TriggerConfig,
+} from "../../../../ipc";
 import { SPRING_EXPRESSIVE, SPRING_SNAPPY } from "../../../../styles";
-import { IconClose } from "../../../../components/Icons";
+import { IconClose, IconCrosshair } from "../../../../components/Icons";
+import {
+  MACRO_PICK_PREFIX,
+  type SlotCoordPreset,
+} from "../../calibrationUtils";
 import {
   createDefaultHoldLayerConfig,
   createDefaultTrigger,
   PADDLE_HINTS,
   XINPUT_BUTTON_CATALOG,
 } from "./bindingUtils";
-import { MacroStepEditor } from "./MacroStepEditor";
+import { MacroStepEditor, type MacroCoordPickSupport } from "./MacroStepEditor";
 
 export interface BindingEditModalProps {
   open: boolean;
@@ -18,6 +31,8 @@ export interface BindingEditModalProps {
   allowHoldLayer: boolean;
   availableButtons: string[];
   usedLayerIds?: ReadonlySet<string>;
+  runtimeMode?: RuntimeMode;
+  slotCoordPresets?: SlotCoordPreset[];
   initialKey: string;
   initialTrigger: TriggerConfig;
   onApply: (buttonKey: string, trigger: TriggerConfig) => void;
@@ -32,6 +47,13 @@ const TRIGGER_TYPES: Array<{ id: TriggerConfig["type"]; label: string }> = [
   { id: "hold_layer", label: "按住修饰层" },
 ];
 
+interface ActiveMacroPick {
+  pickKey: string;
+  targetId: string;
+  onPicked: (pos: RelativePoint) => void;
+  sawCalibrating: boolean;
+}
+
 export function BindingEditModal({
   open,
   mode,
@@ -39,6 +61,8 @@ export function BindingEditModal({
   allowHoldLayer,
   availableButtons,
   usedLayerIds,
+  runtimeMode = "idle",
+  slotCoordPresets = [],
   initialKey,
   initialTrigger,
   onApply,
@@ -48,10 +72,111 @@ export function BindingEditModal({
   const [buttonKey, setButtonKey] = useState(initialKey);
   const [trigger, setTrigger] = useState<TriggerConfig>(initialTrigger);
   const [error, setError] = useState<string | null>(null);
+  const [activePickKey, setActivePickKey] = useState<string | null>(null);
+  const [pickError, setPickError] = useState<string | null>(null);
+
   const savedHoldLayerRef = useRef<HoldLayerConfig | undefined>(undefined);
+  const activePickRef = useRef<ActiveMacroPick | null>(null);
+  const pickSeqRef = useRef(0);
+  const pickSessionRef = useRef(0);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const runtimeModeRef = useRef<RuntimeMode>(runtimeMode);
+  runtimeModeRef.current = runtimeMode;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const isWaitingResolvePick =
+    runtimeMode === "calibrating" || activePickKey !== null;
+  const isWaitingResolvePickRef = useRef(isWaitingResolvePick);
+  isWaitingResolvePickRef.current = isWaitingResolvePick;
+
+  const handleCancelCoordPick = useCallback(async () => {
+    const hadLocalPick = activePickRef.current !== null;
+    pickSessionRef.current += 1;
+    activePickRef.current = null;
+    setActivePickKey(null);
+    setPickError(null);
+    if (hadLocalPick || runtimeModeRef.current === "calibrating") {
+      try {
+        await ipc.cancelCoordPick();
+      } catch {
+        // Ignore if backend already exited calibrating
+      }
+    }
+  }, []);
+
+  const handleStartCoordPick = useCallback(
+    async (pickKey: string, onPicked: (pos: RelativePoint) => void) => {
+      const session = ++pickSessionRef.current;
+      const targetId = `${MACRO_PICK_PREFIX}${Date.now().toString(36)}_${++pickSeqRef.current}`;
+      setPickError(null);
+      activePickRef.current = {
+        pickKey,
+        targetId,
+        onPicked,
+        sawCalibrating: runtimeModeRef.current === "calibrating",
+      };
+      setActivePickKey(pickKey);
+      try {
+        await ipc.startCoordPick(targetId, "宏步骤 · 点击坐标");
+        if (pickSessionRef.current !== session || !openRef.current) {
+          void ipc.cancelCoordPick().catch(() => {});
+          return;
+        }
+      } catch (err) {
+        if (pickSessionRef.current !== session) return;
+        activePickRef.current = null;
+        setActivePickKey(null);
+        setPickError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    []
+  );
+
+  const handleRequestClose = useCallback(() => {
+    if (
+      activePickRef.current !== null ||
+      runtimeModeRef.current === "calibrating"
+    ) {
+      void handleCancelCoordPick();
+    }
+    onCloseRef.current();
+  }, [handleCancelCoordPick]);
+
+  useCoordPicked((result) => {
+    const current = activePickRef.current;
+    if (!current || result.targetId !== current.targetId) return;
+    const relX = Number(Math.min(1, Math.max(0, result.relX)).toFixed(4));
+    const relY = Number(Math.min(1, Math.max(0, result.relY)).toFixed(4));
+    activePickRef.current = null;
+    setActivePickKey(null);
+    setPickError(null);
+    current.onPicked({ relX, relY });
+  });
+
+  // Sync if backend exits calibrating externally (e.g. Esc pressed while Resolve is focused)
+  useEffect(() => {
+    const current = activePickRef.current;
+    if (!current) return;
+    if (runtimeMode === "calibrating") {
+      current.sawCalibrating = true;
+    } else if (current.sawCalibrating) {
+      activePickRef.current = null;
+      setActivePickKey(null);
+    }
+  }, [runtimeMode]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (
+        activePickRef.current !== null ||
+        runtimeModeRef.current === "calibrating"
+      ) {
+        void handleCancelCoordPick();
+      }
+      return;
+    }
     setButtonKey(initialKey);
     const cloned = structuredClone(initialTrigger);
     setTrigger(cloned);
@@ -62,19 +187,50 @@ export function BindingEditModal({
           ? structuredClone(cloned.onHoldLayer)
           : undefined;
     setError(null);
-  }, [open, initialKey, initialTrigger]);
+    setPickError(null);
+  }, [open, initialKey, initialTrigger, handleCancelCoordPick]);
+
+  // Cancel any in-flight pick on unmount
+  useEffect(() => {
+    return () => {
+      if (
+        activePickRef.current !== null ||
+        runtimeModeRef.current === "calibrating"
+      ) {
+        pickSessionRef.current += 1;
+        activePickRef.current = null;
+        void ipc.cancelCoordPick().catch(() => {});
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (isWaitingResolvePickRef.current) {
+        event.stopImmediatePropagation();
+        void handleCancelCoordPick();
+        return;
       }
+      handleRequestClose();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  }, [open, handleCancelCoordPick, handleRequestClose]);
+
+  const makeCoordPickSupport = (editorId: string): MacroCoordPickSupport => ({
+    editorId,
+    activePickKey,
+    slotCoordPresets,
+    onStartCoordPick: (pickKey, onPicked) => {
+      void handleStartCoordPick(pickKey, onPicked);
+    },
+    onCancelCoordPick: () => {
+      void handleCancelCoordPick();
+    },
+  });
 
   const visibleTriggerTypes = allowHoldLayer
     ? TRIGGER_TYPES
@@ -82,6 +238,9 @@ export function BindingEditModal({
 
   const handleSwitchType = (nextType: TriggerConfig["type"]) => {
     if (nextType === trigger.type) return;
+    if (isWaitingResolvePickRef.current) {
+      void handleCancelCoordPick();
+    }
     if (trigger.type === "hold_layer") {
       savedHoldLayerRef.current = structuredClone(trigger);
     } else if (trigger.type === "tap_hold" && trigger.onHoldLayer) {
@@ -123,6 +282,9 @@ export function BindingEditModal({
         setError(layerErr);
         return;
       }
+      if (isWaitingResolvePickRef.current) {
+        void handleCancelCoordPick();
+      }
       onApply(trimmedKey, {
         ...trigger,
         layerId: trigger.layerId.trim(),
@@ -136,6 +298,9 @@ export function BindingEditModal({
         setError(layerErr);
         return;
       }
+      if (isWaitingResolvePickRef.current) {
+        void handleCancelCoordPick();
+      }
       onApply(trimmedKey, {
         ...trigger,
         onHoldLayer: {
@@ -145,6 +310,9 @@ export function BindingEditModal({
         },
       });
       return;
+    }
+    if (isWaitingResolvePickRef.current) {
+      void handleCancelCoordPick();
     }
     onApply(trimmedKey, trigger);
   };
@@ -157,7 +325,7 @@ export function BindingEditModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          onClick={onClose}
+          onClick={handleRequestClose}
           style={{ backgroundColor: "var(--m3-scrim)" }}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
         >
@@ -203,7 +371,7 @@ export function BindingEditModal({
 
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleRequestClose}
                 style={{
                   backgroundColor: "var(--m3-surface-recessed)",
                   color: "var(--m3-text-muted)",
@@ -213,6 +381,90 @@ export function BindingEditModal({
                 <IconClose className="h-4 w-4" />
               </button>
             </div>
+
+            {/* Active coordinate pick waiting banner (pinned above scroll body) */}
+            <AnimatePresence>
+              {isWaitingResolvePick && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: "auto" }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={SPRING_EXPRESSIVE}
+                  className="overflow-hidden px-6 pb-3"
+                >
+                  <div
+                    style={{
+                      backgroundColor: "var(--m3-primary-container)",
+                      color: "var(--m3-on-primary-container)",
+                    }}
+                    className="flex flex-wrap items-center justify-between gap-2.5 rounded-[18px] px-4 py-2.5"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <motion.span
+                        animate={{ scale: [1, 1.16, 1], opacity: [1, 0.55, 1] }}
+                        transition={{ duration: 1.2, repeat: Infinity, ease: "easeInOut" }}
+                        style={{
+                          backgroundColor: "var(--m3-primary)",
+                          color: "var(--m3-on-primary)",
+                        }}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+                      >
+                        <IconCrosshair className="h-3.5 w-3.5" />
+                      </motion.span>
+                      <div>
+                        <div className="text-[12.5px] font-bold">
+                          正在等待点击 Resolve 窗口（按 Esc 取消拾取）
+                        </div>
+                        <div className="text-[11px] opacity-80">
+                          切回 DaVinci Resolve 左键点击目标位置将自动回填坐标，按 Esc 仅取消本次拾取不会关闭弹窗
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {isMockMode() && (
+                        <button
+                          type="button"
+                          onClick={() => mockBackend.simulateCoordPick()}
+                          style={{
+                            backgroundColor: "var(--m3-primary)",
+                            color: "var(--m3-on-primary)",
+                          }}
+                          className="m3-morph-pill px-3 py-1 text-[11px] font-semibold"
+                        >
+                          Mock 模拟拾取
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelCoordPick()}
+                        style={{
+                          backgroundColor: "var(--m3-surface-card)",
+                          color: "var(--m3-text)",
+                        }}
+                        className="m3-morph-pill px-3 py-1 text-[11px] font-semibold"
+                      >
+                        取消拾取
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {pickError && (
+              <div className="px-6 pb-2">
+                <div
+                  style={{
+                    backgroundColor: "var(--m3-danger-bg)",
+                    color: "var(--m3-danger-text)",
+                  }}
+                  className="rounded-[14px] px-3.5 py-2 text-[11.5px] font-semibold"
+                >
+                  启动坐标拾取失败：{pickError}
+                </div>
+              </div>
+            )}
 
             {/* Body */}
             <div className="m3-scroll flex flex-1 flex-col gap-4 overflow-y-auto px-6 pb-4">
@@ -288,6 +540,7 @@ export function BindingEditModal({
                   hint="留空可作为修饰层内的「锁定防误触」占位"
                   steps={trigger.action}
                   onChange={(action) => setTrigger({ type: "instant", action })}
+                  coordPick={makeCoordPickSupport("instant_action")}
                 />
               )}
 
@@ -339,6 +592,7 @@ export function BindingEditModal({
                     title="短按动作（onTap）"
                     steps={trigger.onTap}
                     onChange={(onTap) => setTrigger({ ...trigger, onTap })}
+                    coordPick={makeCoordPickSupport("tap_hold_onTap")}
                   />
 
                   <MacroStepEditor
@@ -350,6 +604,7 @@ export function BindingEditModal({
                     }
                     steps={trigger.onHold}
                     onChange={(onHold) => setTrigger({ ...trigger, onHold })}
+                    coordPick={makeCoordPickSupport("tap_hold_onHold")}
                   />
 
                   <MacroStepEditor
@@ -362,6 +617,7 @@ export function BindingEditModal({
                         onDoubleTap: steps.length > 0 ? steps : undefined,
                       })
                     }
+                    coordPick={makeCoordPickSupport("tap_hold_onDoubleTap")}
                   />
 
                   {(allowHoldLayer || Boolean(trigger.onHoldLayer)) && (
@@ -423,6 +679,8 @@ export function BindingEditModal({
                         >
                           <HoldLayerMetaEditor
                             layer={trigger.onHoldLayer}
+                            editorPrefix="tap_hold_layer"
+                            makeCoordPickSupport={makeCoordPickSupport}
                             onChange={(nextLayer) => {
                               savedHoldLayerRef.current = nextLayer;
                               setTrigger({ ...trigger, onHoldLayer: nextLayer });
@@ -442,12 +700,14 @@ export function BindingEditModal({
                     hint="例如全屏对比时扣住 RT 发送 Ctrl+D"
                     steps={trigger.onPress}
                     onChange={(onPress) => setTrigger({ ...trigger, onPress })}
+                    coordPick={makeCoordPickSupport("momentary_onPress")}
                   />
                   <MacroStepEditor
                     title="松开时还原（onRelease）"
                     hint="松开按键或看门狗中断时自动发送"
                     steps={trigger.onRelease}
                     onChange={(onRelease) => setTrigger({ ...trigger, onRelease })}
+                    coordPick={makeCoordPickSupport("momentary_onRelease")}
                   />
                 </div>
               )}
@@ -455,6 +715,8 @@ export function BindingEditModal({
               {trigger.type === "hold_layer" && (
                 <HoldLayerMetaEditor
                   layer={trigger}
+                  editorPrefix="hold_layer"
+                  makeCoordPickSupport={makeCoordPickSupport}
                   onChange={(nextLayer) => setTrigger(nextLayer)}
                 />
               )}
@@ -478,7 +740,12 @@ export function BindingEditModal({
                 {mode === "edit" && onDelete && (
                   <button
                     type="button"
-                    onClick={onDelete}
+                    onClick={() => {
+                      if (isWaitingResolvePickRef.current) {
+                        void handleCancelCoordPick();
+                      }
+                      onDelete();
+                    }}
                     style={{
                       backgroundColor: "var(--m3-danger-bg)",
                       color: "var(--m3-danger-text)",
@@ -493,7 +760,7 @@ export function BindingEditModal({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleRequestClose}
                   style={{
                     backgroundColor: "var(--m3-surface-recessed)",
                     color: "var(--m3-text)",
@@ -526,9 +793,13 @@ export function BindingEditModal({
 
 function HoldLayerMetaEditor({
   layer,
+  editorPrefix,
+  makeCoordPickSupport,
   onChange,
 }: {
   layer: HoldLayerConfig;
+  editorPrefix: string;
+  makeCoordPickSupport: (editorId: string) => MacroCoordPickSupport;
   onChange: (next: HoldLayerConfig) => void;
 }) {
   const scalePct = Math.round((layer.sensitivityScale ?? 1) * 100);
@@ -652,6 +923,7 @@ function HoldLayerMetaEditor({
         onChange={(steps) =>
           onChange({ ...layer, onEnter: steps.length > 0 ? steps : undefined })
         }
+        coordPick={makeCoordPickSupport(`${editorPrefix}_onEnter`)}
       />
 
       <MacroStepEditor
@@ -660,6 +932,7 @@ function HoldLayerMetaEditor({
         onChange={(steps) =>
           onChange({ ...layer, onExit: steps.length > 0 ? steps : undefined })
         }
+        coordPick={makeCoordPickSupport(`${editorPrefix}_onExit`)}
       />
     </div>
   );

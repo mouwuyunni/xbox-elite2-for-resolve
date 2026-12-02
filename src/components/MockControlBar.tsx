@@ -34,15 +34,18 @@ const WINDOWS: Array<{ id: WindowLabel; label: string }> = [
  * Floating offline preview controller.
  * Strictly renders ONLY when running outside Tauri (browser preview / `?mock=1`).
  */
-export function MockControlBar({ windowLabel, state }: MockControlBarProps) {
-  const [expanded, setExpanded] = useState(windowLabel !== "main");
-  const [activeScenario, setActiveScenario] = useState<MockScenarioId>(
-    mockBackend.getScenario()
-  );
-
+export function MockControlBar(props: MockControlBarProps) {
   if (!isMockMode()) {
     return null;
   }
+  return <MockControlBarInner {...props} />;
+}
+
+function MockControlBarInner({ windowLabel, state }: MockControlBarProps) {
+  const [expanded, setExpanded] = useState(windowLabel !== "main");
+  const [activeScenario, setActiveScenario] = useState<MockScenarioId>(() =>
+    mockBackend.getScenario()
+  );
 
   const selectScenario = (id: MockScenarioId) => {
     setActiveScenario(id);

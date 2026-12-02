@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   isMockMode,
@@ -23,7 +23,12 @@ import {
   IconPause,
   IconShieldAlert,
 } from "../../components/Icons";
-import { MockControlBar } from "../../components/MockControlBar";
+
+const LazyMockControlBar = lazy(() =>
+  import("../../components/MockControlBar").then((m) => ({
+    default: m.MockControlBar,
+  }))
+);
 
 interface ModeBadgeSpec {
   label: string;
@@ -386,7 +391,16 @@ export function HudWindow() {
   const preview = isMockMode();
 
   if (!preview) {
-    // Real Tauri transparent overlay window (360x48px, click-through)
+    // Real Tauri transparent overlay window (360x48px, click-through):
+    // Keep DOM empty when Resolve is unfocused and neither calibrating nor alerting.
+    const shouldRender =
+      ready &&
+      (state.isResolveFocused ||
+        state.mode === "calibrating" ||
+        alert !== null);
+    if (!shouldRender) {
+      return null;
+    }
     return (
       <div className="flex h-full w-full items-center justify-center overflow-hidden bg-transparent">
         <HudCapsule state={state} alert={alert} ready={ready} />
@@ -403,7 +417,9 @@ export function HudWindow() {
       <div className="flex h-[48px] w-[360px] items-center justify-center rounded-[24px] bg-[#16171A]/70 outline-1 outline-dashed outline-[#282A2E]">
         <HudCapsule state={state} alert={alert} ready={ready} />
       </div>
-      <MockControlBar windowLabel="hud" state={state} />
+      <Suspense fallback={null}>
+        <LazyMockControlBar windowLabel="hud" state={state} />
+      </Suspense>
     </div>
   );
 }

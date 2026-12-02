@@ -15,6 +15,58 @@ import type {
 
 export type CoordField = "pos" | "secondaryPos" | "resetPos" | "panelSwitchPos";
 
+export const MACRO_PICK_PREFIX = "macro_pick::";
+
+export function isMacroPickTarget(targetId: string): boolean {
+  return targetId.startsWith(MACRO_PICK_PREFIX);
+}
+
+export interface SlotCoordPreset {
+  id: string;
+  slotId: string;
+  field: CoordField;
+  label: string;
+  pos: RelativePoint;
+}
+
+export const SLOT_SENSITIVITY_MIN = 0.2;
+export const SLOT_SENSITIVITY_MAX = 2.5;
+export const SLOT_SENSITIVITY_STEP = 0.05;
+
+export const SLOT_SENSITIVITY_PRESETS: ReadonlyArray<{
+  value: number;
+  label: string;
+  hint: string;
+}> = [
+  { value: 0.4, label: "0.4×", hint: "慢速压 Offset" },
+  { value: 0.7, label: "0.7×", hint: "细腻精调" },
+  { value: 1.0, label: "1.0×", hint: "默认基准" },
+  { value: 1.5, label: "1.5×", hint: "快速响应" },
+];
+
+export function normalizeSlotSensitivityEdit(
+  scale: number | undefined
+): number | undefined {
+  if (scale === undefined || !Number.isFinite(scale)) {
+    return undefined;
+  }
+  const clamped = Number(
+    Math.min(SLOT_SENSITIVITY_MAX, Math.max(SLOT_SENSITIVITY_MIN, scale)).toFixed(2)
+  );
+  if (Math.abs(clamped - 1) < 0.005) {
+    return undefined;
+  }
+  return clamped;
+}
+
+export function formatSlotSensitivityScale(scale: number | undefined): string {
+  const value = scale === undefined || !Number.isFinite(scale) ? 1 : scale;
+  const rounded = Number(value.toFixed(2));
+  return Number.isInteger(rounded * 10)
+    ? `${rounded.toFixed(1)}×`
+    : `${rounded.toFixed(2)}×`;
+}
+
 const KNOWN_COORD_FIELDS = new Set<CoordField>([
   "pos",
   "secondaryPos",
@@ -222,6 +274,89 @@ export function deleteLayoutPreset(
   return { nextProfile, removedName: removed.name };
 }
 
+export function renameLayoutPreset(
+  profile: AppProfile,
+  layoutId: string,
+  rawName: string
+): { nextProfile: AppProfile; oldName: string; newName: string } | null {
+  const newName = rawName.trim();
+  if (!newName) return null;
+  const nextProfile = cloneProfile(profile);
+  ensureLayoutsMut(nextProfile);
+  const target = nextProfile.layouts!.find((l) => l.id === layoutId);
+  if (!target) return null;
+  const oldName = target.name;
+  if (oldName === newName) return null;
+  target.name = newName;
+  return { nextProfile, oldName, newName };
+}
+
+export function collectCalibratedSlotCoordPresets(
+  profile: AppProfile | null | undefined
+): SlotCoordPreset[] {
+  if (!profile) return [];
+  const layouts = resolveLayouts(profile);
+  const activeLayout = layouts.find((l) => l.id === profile.activeLayoutId);
+  const presets: SlotCoordPreset[] = [];
+
+  for (const page of profile.pages) {
+    for (const slot of page.slots) {
+      if (!isCalibratableSlot(slot)) continue;
+      const entry = activeLayout?.coords[slot.id];
+      const mainPos = entry ? entry.pos : slot.pos;
+      const mainCalibrated = entry ? entry.calibrated !== false : slot.calibrated !== false;
+      const secondaryPos = entry ? entry.secondaryPos : slot.secondaryPos;
+      const resetPos = entry ? entry.resetPos : slot.resetPos;
+      const panelSwitchPos = entry ? entry.panelSwitchPos : slot.panelSwitchPos;
+
+      if (mainCalibrated) {
+        presets.push({
+          id: encodePickTarget(slot.id, "pos"),
+          slotId: slot.id,
+          field: "pos",
+          label: `${page.name} · ${slot.label}（主锚点）`,
+          pos: { relX: clampUnit(mainPos.relX), relY: clampUnit(mainPos.relY) },
+        });
+      }
+      if (secondaryPos) {
+        presets.push({
+          id: encodePickTarget(slot.id, "secondaryPos"),
+          slotId: slot.id,
+          field: "secondaryPos",
+          label: `${page.name} · ${slot.label}（亮度环）`,
+          pos: {
+            relX: clampUnit(secondaryPos.relX),
+            relY: clampUnit(secondaryPos.relY),
+          },
+        });
+      }
+      if (resetPos) {
+        presets.push({
+          id: encodePickTarget(slot.id, "resetPos"),
+          slotId: slot.id,
+          field: "resetPos",
+          label: `${page.name} · ${slot.label}（复位点）`,
+          pos: { relX: clampUnit(resetPos.relX), relY: clampUnit(resetPos.relY) },
+        });
+      }
+      if (panelSwitchPos) {
+        presets.push({
+          id: encodePickTarget(slot.id, "panelSwitchPos"),
+          slotId: slot.id,
+          field: "panelSwitchPos",
+          label: `${page.name} · ${slot.label}（切页图标）`,
+          pos: {
+            relX: clampUnit(panelSwitchPos.relX),
+            relY: clampUnit(panelSwitchPos.relY),
+          },
+        });
+      }
+    }
+  }
+
+  return presets;
+}
+
 export function applyPickedCoordinate(
   profile: AppProfile,
   result: CoordPickResult
@@ -299,13 +434,14 @@ export function updateSlotSensitivityScale(
   scale: number | undefined
 ): AppProfile {
   const nextProfile = cloneProfile(profile);
+  const normalized = normalizeSlotSensitivityEdit(scale);
   for (const page of nextProfile.pages) {
     const slot = page.slots.find((item) => item.id === slotId);
     if (!slot) continue;
-    if (scale === undefined || Math.abs(scale - 1) < 0.005) {
+    if (normalized === undefined) {
       delete slot.sensitivityScale;
     } else {
-      slot.sensitivityScale = Number(Math.min(3, Math.max(0.1, scale)).toFixed(2));
+      slot.sensitivityScale = normalized;
     }
     break;
   }

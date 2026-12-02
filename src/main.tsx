@@ -1,10 +1,19 @@
-import { StrictMode, useEffect, useState } from "react";
+import { lazy, StrictMode, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles/theme.css";
 import type { WindowLabel } from "./ipc";
-import { MainWindow } from "./windows/main";
-import { HudWindow } from "./windows/hud";
-import { CursorHaloWindow } from "./windows/halo";
+
+const MainWindow = lazy(() =>
+  import("./windows/main/MainWindow").then((m) => ({ default: m.MainWindow }))
+);
+const HudWindow = lazy(() =>
+  import("./windows/hud/HudWindow").then((m) => ({ default: m.HudWindow }))
+);
+const CursorHaloWindow = lazy(() =>
+  import("./windows/halo/CursorHaloWindow").then((m) => ({
+    default: m.CursorHaloWindow,
+  }))
+);
 
 function resolveWindowLabel(): WindowLabel {
   const route = window.location.hash.slice(1);
@@ -30,13 +39,17 @@ function AppRouter() {
     return () => window.removeEventListener("hashchange", syncRoute);
   }, []);
 
-  if (windowLabel === "hud") {
-    return <HudWindow />;
-  }
-  if (windowLabel === "cursor-halo") {
-    return <CursorHaloWindow />;
-  }
-  return <MainWindow />;
+  return (
+    <Suspense fallback={null}>
+      {windowLabel === "hud" ? (
+        <HudWindow />
+      ) : windowLabel === "cursor-halo" ? (
+        <CursorHaloWindow />
+      ) : (
+        <MainWindow />
+      )}
+    </Suspense>
+  );
 }
 
 const rootEl = document.getElementById("root")!;

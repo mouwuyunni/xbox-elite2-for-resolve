@@ -4,6 +4,7 @@ import {
   cloneProfile,
   validateAppProfile,
   type AppProfile,
+  type RuntimeMode,
   type TriggerConfig,
 } from "../../../ipc";
 import {
@@ -29,6 +30,7 @@ import {
   XINPUT_BUTTON_CATALOG,
   type LayerScope,
 } from "./bindings/bindingUtils";
+import { collectCalibratedSlotCoordPresets } from "../calibrationUtils";
 import { BindingEditModal } from "./bindings/BindingEditModal";
 import { SlotManagerSection } from "./bindings/SlotManagerSection";
 
@@ -40,6 +42,7 @@ export interface ViewDirtyReport {
 
 interface BindingsViewProps {
   profile: AppProfile | null;
+  runtimeMode?: RuntimeMode;
   saving: boolean;
   onSaveProfile: (next: AppProfile, successTitle?: string) => Promise<boolean>;
   onDirtyStateChange?: (report: ViewDirtyReport) => void;
@@ -78,6 +81,7 @@ function stripLayoutCoordsForCompare(profile: AppProfile): unknown {
 
 export function BindingsView({
   profile,
+  runtimeMode = "idle",
   saving,
   onSaveProfile,
   onDirtyStateChange,
@@ -116,6 +120,10 @@ export function BindingsView({
   }, [profile]);
 
   const holdLayers = useMemo(() => collectHoldLayers(draft), [draft]);
+  const slotCoordPresets = useMemo(
+    () => collectCalibratedSlotCoordPresets(draft),
+    [draft]
+  );
 
   // If the selected hold_layer tab was deleted, fall back to base layer
   useEffect(() => {
@@ -813,6 +821,8 @@ export function BindingsView({
           allowHoldLayer={modal.allowHoldLayer}
           availableButtons={modalAvailableButtons}
           usedLayerIds={modalUsedLayerIds}
+          runtimeMode={runtimeMode}
+          slotCoordPresets={slotCoordPresets}
           initialKey={modal.buttonKey}
           initialTrigger={modal.trigger}
           onApply={(key, nextTrigger) => {
