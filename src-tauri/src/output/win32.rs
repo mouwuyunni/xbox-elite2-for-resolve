@@ -10,7 +10,7 @@ use windows::Win32::{
     Foundation::POINT,
     UI::{
         Input::KeyboardAndMouse::*,
-        WindowsAndMessaging::{GetCursorPos, SetCursorPos},
+        WindowsAndMessaging::{GetCursorPos, SetCursorPos, SetMessageExtraInfo},
     },
 };
 
@@ -107,11 +107,16 @@ pub(crate) struct InputSafety {
     gate: Mutex<()>,
     stopped: AtomicBool,
     retry_release: AtomicBool,
+    resolve_active: AtomicBool,
     keys: [AtomicU64; 8],
     buttons: AtomicU8,
 }
 
 impl InputSafety {
+    pub(crate) fn set_resolve_active(&self, active: bool) {
+        self.resolve_active.store(active, Ordering::SeqCst);
+    }
+
     pub(crate) fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
@@ -132,7 +137,9 @@ impl InputSafety {
 
     fn shutdown_with(&self, output: impl FnOnce(&[INPUT]) -> usize) -> bool {
         if !self.stopped.swap(true, Ordering::SeqCst) {
-            self.buttons.fetch_or(3, Ordering::SeqCst);
+            if self.resolve_active.load(Ordering::SeqCst) {
+                self.buttons.fetch_or(3, Ordering::SeqCst);
+            }
             self.retry_release.store(true, Ordering::SeqCst);
         }
         if !self.releases_pending() {
@@ -171,7 +178,9 @@ impl InputSafety {
 
     pub(crate) fn release_all(&self) -> bool {
         let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        if !self.releases_pending() {
+        // Sweep both buttons at an active safety transition. In steady Idle only
+        // retry outstanding releases, never synthesize a fresh pair of UPs.
+        if self.resolve_active.load(Ordering::SeqCst) && !self.releases_pending() {
             self.buttons.fetch_or(3, Ordering::SeqCst);
         }
         self.release_unchecked()
@@ -329,8 +338,15 @@ impl InputSafety {
     fn warp(&self, target: Target, point: POINT) -> OutputResult<()> {
         let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
         self.checked_target(target, true)?;
-        unsafe { SetCursorPos(point.x, point.y) }
-            .map_err(|error| failure(format!("SetCursorPos: {error}")))
+        unsafe {
+            let previous = SetMessageExtraInfo(windows::Win32::Foundation::LPARAM(
+                crate::resolve::INPUT_TAG as isize,
+            ));
+            let result = SetCursorPos(point.x, point.y);
+            SetMessageExtraInfo(previous);
+            result
+        }
+        .map_err(|error| failure(format!("SetCursorPos: {error}")))
     }
 }
 
@@ -1160,8 +1176,15 @@ mod tests {
     }
 
     #[test]
+    fn idle_shutdown_never_injects_mouse_up() {
+        let safety = InputSafety::default();
+        assert!(safety.shutdown_with(|_| panic!("input injected from Idle")));
+    }
+
+    #[test]
     fn shutdown_refuses_handoff_until_all_releases_are_acknowledged() {
         let safety = InputSafety::default();
+        safety.set_resolve_active(true);
         safety.update_key(29, true);
         let mut attempts = 0;
         assert!(!safety.finish_shutdown_with(

@@ -517,10 +517,17 @@ impl StickCurveConfig {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum HudPosition {
-    #[default]
     Bottom,
+    #[default]
     Top,
     Hidden,
+    #[serde(untagged)]
+    Custom {
+        #[serde(rename = "xPermille")]
+        x: u16,
+        #[serde(rename = "yPermille")]
+        y: u16,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -554,7 +561,17 @@ pub(crate) struct StartupConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct PanelSample {
+    pub layout_id: String,
+    pub pos: RelativePoint,
+    pub rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct AppProfile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel_samples: Vec<PanelSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup: Option<StartupConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -641,6 +658,12 @@ impl AppProfile {
             .is_some_and(|h| !(0.0..=1.0).contains(&h.intensity))
         {
             return Err(invalid("haptics.intensity 超出允许范围".into()));
+        }
+        if matches!(self.hud_position, Some(HudPosition::Custom{x,y}) if x>1000 || y>1000) {
+            return Err(invalid("hudPosition 超出工作区".into()));
+        }
+        for sample in &self.panel_samples {
+            validate_point(sample.pos, "panelSamples.pos")?;
         }
         if self.version != PROFILE_VERSION {
             return Err(invalid("version 不受支持".into()));
@@ -974,7 +997,8 @@ pub(crate) fn default_profile() -> AppProfile {
         layouts: None,
         recenter_drag: Some(RecenterDragConfig::default()),
         haptics: Some(HapticsConfig::default()),
-        hud_position: Some(HudPosition::Bottom),
+        panel_samples: vec![],
+        hud_position: Some(HudPosition::Top),
         startup: Some(StartupConfig::default()),
         version: PROFILE_VERSION,
         active_layout_id: "default".into(),
@@ -1194,7 +1218,14 @@ mod tests {
             value["haptics"],
             json!({"enabled":true,"intensity":0.35,"onSlotSwitch":true,"onLayerSwitch":true,"onSafetyAlert":true})
         );
-        assert_eq!(value["hudPosition"], "bottom");
+        assert_eq!(value["hudPosition"], "top");
+        assert_eq!(
+            serde_json::from_value::<HudPosition>(json!("bottom")).unwrap(),
+            HudPosition::Bottom
+        );
+        let custom = json!({"xPermille":250,"yPermille":750});
+        let position: HudPosition = serde_json::from_value(custom.clone()).unwrap();
+        assert_eq!(serde_json::to_value(position).unwrap(), custom);
         let a = &value["bindings"]["A"];
         assert_eq!(a["type"], "tap_hold");
         assert_eq!(a["holdMs"], 220);
@@ -1327,10 +1358,7 @@ mod tests {
             profile.haptics.unwrap_or_default(),
             HapticsConfig::default()
         );
-        assert_eq!(
-            profile.hud_position.unwrap_or_default(),
-            HudPosition::Bottom
-        );
+        assert_eq!(profile.hud_position.unwrap_or_default(), HudPosition::Top);
         assert!(profile.cursor_overrides.is_empty());
         assert_eq!(
             profile.startup.unwrap_or_default(),

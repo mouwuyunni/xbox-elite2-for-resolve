@@ -127,7 +127,12 @@ fn native_hit_testing_ignores_transparent_halo_and_blocks_covering_windows() {
             );
         }
         {
-            let popup = TestWindow::new(w!("Preferences"), WS_POPUP, WS_EX_TOPMOST, Some(main.0));
+            let popup = TestWindow::new(
+                w!("Preferences"),
+                WS_POPUP,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                Some(main.0),
+            );
             assert!(!main.target().hits_editing_client(point));
             assert!(!popup.target().hits_editing_client(point));
             assert_eq!(popup.target().editing_window(), Some(main.0));
@@ -143,10 +148,10 @@ fn native_hit_testing_ignores_transparent_halo_and_blocks_covering_windows() {
             SetWindowPos(
                 popup.0,
                 None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
+                r.left - 1,
+                r.top - 1,
+                r.right - r.left + 2,
+                r.bottom - r.top + 2,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )
             .unwrap();
@@ -162,4 +167,21 @@ fn native_hit_testing_ignores_transparent_halo_and_blocks_covering_windows() {
     })
     .join()
     .unwrap();
+}
+
+#[test]
+#[ignore = "requires the interactive input desktop"]
+fn desktop_patch_latency() {
+    let point = POINT { x: 200, y: 200 };
+    let mut timings = [std::time::Duration::ZERO; 64];
+    for t in &mut timings {
+        let before = std::time::Instant::now();
+        assert!(sample_panel_patch(point).is_some());
+        *t = before.elapsed();
+    }
+    timings.sort();
+    eprintln!(
+        "9x9 patch interactive desktop median={:?} p95={:?} max={:?}",
+        timings[32], timings[60], timings[63]
+    );
 }

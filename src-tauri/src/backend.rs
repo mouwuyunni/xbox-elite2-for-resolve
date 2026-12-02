@@ -22,7 +22,10 @@ use crate::{
     resolve::{FocusTracker, ForegroundChanges, PhysicalInput, Target},
     state::{
         machine::{Action, Feedback, Machine, SafetyReason},
-        profile::{AppProfile, KeyRepeatConfig, ProfileStore, RepeatAxis, StickCurveConfig},
+        profile::{
+            AppProfile, KeyRepeatConfig, PanelSample, ProfileStore, RelativePoint, RepeatAxis,
+            StickCurveConfig,
+        },
         runtime::{CursorLockOwner, RuntimeState, TelemetryFrame},
     },
     windows_ui::{show_main, OverlayWindows},
@@ -190,6 +193,41 @@ impl Backend {
             return Err(WORKER_STOPPED.into());
         }
         let updated_epoch = epoch.wrapping_add(1);
+        let profile = self.call(move |engine| {
+            // An older frontend may save a draft created before the pick was acknowledged.
+            for sample in &engine.machine.profile().panel_samples {
+                let referenced = profile.layouts.iter().flatten().any(|layout| {
+                    layout.id == sample.layout_id
+                        && layout
+                            .coords
+                            .values()
+                            .any(|c| c.panel_switch_pos == Some(sample.pos))
+                });
+                if referenced
+                    && !profile
+                        .panel_samples
+                        .iter()
+                        .any(|s| s.pos == sample.pos && s.layout_id == sample.layout_id)
+                {
+                    profile.panel_samples.push(sample.clone());
+                }
+            }
+            if let Some(sample) = &engine.picked_sample {
+                let matches = profile.active_layout_id == sample.layout_id
+                    && profile
+                        .pages
+                        .iter()
+                        .flat_map(|p| &p.slots)
+                        .any(|slot| slot.coords.panel_switch_pos == Some(sample.pos));
+                if matches {
+                    profile
+                        .panel_samples
+                        .retain(|old| old.layout_id != sample.layout_id || old.pos != sample.pos);
+                    profile.panel_samples.push(sample.clone());
+                }
+            }
+            profile
+        })?;
         let runtime_profile = profile.clone();
         crate::startup::save_with_registration(profile.startup.unwrap_or_default(), || {
             self.store.save_then(&profile, || {
@@ -370,6 +408,28 @@ impl RepeatPhase {
     }
 }
 
+struct PanelCheck {
+    hwnd: usize,
+    pid: u32,
+    pos: RelativePoint,
+    rgb: [u8; 3],
+    reply: mpsc::Sender<bool>,
+}
+
+fn panel_worker() -> mpsc::SyncSender<PanelCheck> {
+    let (tx, rx) = mpsc::sync_channel::<PanelCheck>(3);
+    thread::spawn(move || {
+        for check in rx {
+            let matches = Target::foreground()
+                .filter(|target| target.hwnd.0 as usize == check.hwnd && target.pid == check.pid)
+                .and_then(|target| target.panel_color(check.pos))
+                .is_some_and(|rgb| rgb.iter().zip(check.rgb).all(|(a, b)| a.abs_diff(b) <= 16));
+            let _ = check.reply.send(matches);
+        }
+    });
+    tx
+}
+
 #[derive(Default)]
 struct Axis {
     filter: SnapbackFilter,
@@ -377,6 +437,7 @@ struct Axis {
     needs_neutral: bool,
     centered_at: Option<u64>,
     pushing_blocked_slot: bool,
+    panel_reply: Option<mpsc::Receiver<bool>>,
 }
 
 impl Axis {
@@ -414,7 +475,41 @@ impl Axis {
         })
     }
 
+    fn panel_ready(
+        &mut self,
+        worker: &mpsc::SyncSender<PanelCheck>,
+        target: Target,
+        sample: &PanelSample,
+    ) -> bool {
+        if let Some(rx) = &self.panel_reply {
+            match rx.try_recv() {
+                Ok(true) => {
+                    self.panel_reply = None;
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Empty) => return false,
+                _ => self.rearm(),
+            }
+        } else {
+            let (reply, rx) = mpsc::channel();
+            let job = PanelCheck {
+                hwnd: target.hwnd.0 as usize,
+                pid: target.pid,
+                pos: sample.pos,
+                rgb: sample.rgb,
+                reply,
+            };
+            if worker.try_send(job).is_ok() {
+                self.panel_reply = Some(rx);
+            } else {
+                self.rearm();
+            }
+        }
+        false
+    }
+
     fn rearm(&mut self) {
+        self.panel_reply = None;
         self.repeat = RepeatPhase::default();
         self.needs_neutral = true;
         self.centered_at = None;
@@ -422,6 +517,7 @@ impl Axis {
 
     fn accept(&mut self, neutral: bool) -> bool {
         if neutral {
+            self.panel_reply = None;
             self.needs_neutral = false;
         }
         !self.needs_neutral
@@ -433,6 +529,10 @@ pub(crate) struct Engine {
     machine: Machine,
     profile_epoch: u64,
     coordinate_revision: u64,
+    pick_epoch: Arc<AtomicU64>,
+    pick_started: u32,
+    pending_panel: Option<(Instant, Target, RelativePoint, u32, u32)>,
+    picked_sample: Option<PanelSample>,
     ordered_macro: Option<u64>,
     layout_tx: mpsc::Sender<(u64, AppProfile)>,
     xinput: XInput,
@@ -445,6 +545,7 @@ pub(crate) struct Engine {
     executor: Executor,
     overlays: OverlayWindows,
     axes: [Axis; 3],
+    panel_worker: mpsc::SyncSender<PanelCheck>,
     was_virtual: bool,
     next_blocked_alert_ms: u64,
     moving: bool,
@@ -470,6 +571,10 @@ impl Engine {
             layout_tx,
             profile_epoch: 0,
             coordinate_revision: 0,
+            pick_epoch: Default::default(),
+            pick_started: 0,
+            pending_panel: None,
+            picked_sample: None,
             ordered_macro: None,
             focus,
             overlays,
@@ -482,6 +587,7 @@ impl Engine {
             executor: Executor::new(Arc::clone(&safety)),
             safety,
             axes: Default::default(),
+            panel_worker: panel_worker(),
             was_virtual: false,
             moving: false,
             last_state: None,
@@ -510,6 +616,14 @@ impl Engine {
                 let app = self.app.clone();
                 let _ = self.app.run_on_main_thread(move || show_main(&app));
             }
+            for _ in 0..16 {
+                match inbox.try_recv() {
+                    Ok(job) if !self.safety.stopped() => job(self),
+                    Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+
             let input = physical.drain();
             self.update_foreground(now_ms, input.foreground);
             let manual_pointer =
@@ -520,15 +634,56 @@ impl Engine {
             }
             if self.machine.calibration_target().is_some() {
                 if input.escape {
-                    self.machine.cancel_calibration();
-                } else if let Some(point) = input.left_click {
+                    self.cancel_coord_pick();
+                } else if let Some((due, target, pos, w, h)) = self.pending_panel {
+                    if self.target != Some(target) {
+                        self.cancel_coord_pick();
+                    } else if now >= due {
+                        self.pending_panel = None;
+                        if let Some(rgb) = target.panel_color(pos) {
+                            self.picked_sample = Some(PanelSample {
+                                layout_id: self.machine.profile().active_layout_id.clone(),
+                                pos,
+                                rgb,
+                            });
+                            if let Some(action) = self.machine.pick_coordinate(pos, w, h) {
+                                self.dispatch(vec![action]);
+                            }
+                        } else {
+                            self.cancel_coord_pick();
+                        }
+                    }
+                } else if let Some(point) = input
+                    .left_click
+                    .filter(|_| (input.click_time.wrapping_sub(self.pick_started) as i32) > 0)
+                {
                     if let Some(rect) = self
                         .target
                         .filter(|target| target.hits_editing_client(point))
                         .and_then(Target::client_rect)
                     {
                         if let Some(relative) = rect.relative_point(point) {
-                            if let Some(action) =
+                            if self
+                                .machine
+                                .calibration_target()
+                                .is_some_and(|t| t.target_id.ends_with("::panelSwitchPos"))
+                            {
+                                // The calibration UI persists relative points to four decimals.
+                                let rounded = |v: f64| (v * 10000.0).round() / 10000.0;
+                                let relative = RelativePoint {
+                                    rel_x: rounded(relative.rel_x),
+                                    rel_y: rounded(relative.rel_y),
+                                };
+                                self.pending_panel = self.target.map(|t| {
+                                    (
+                                        now + Duration::from_millis(120),
+                                        t,
+                                        relative,
+                                        rect.width,
+                                        rect.height,
+                                    )
+                                });
+                            } else if let Some(action) =
                                 self.machine
                                     .pick_coordinate(relative, rect.width, rect.height)
                             {
@@ -547,14 +702,6 @@ impl Engine {
                     self.dispatch(actions);
                 } else {
                     self.reset_axes();
-                }
-            }
-
-            for _ in 0..16 {
-                match inbox.try_recv() {
-                    Ok(job) if !self.safety.stopped() => job(self),
-                    Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
-                    Err(mpsc::TryRecvError::Empty) => break,
                 }
             }
 
@@ -630,11 +777,16 @@ impl Engine {
     }
 
     pub(crate) fn start_coord_pick(&mut self, id: String, label: String) {
+        self.cancel_coord_pick();
+        self.pick_started = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
         let actions = self.machine.start_calibration(id, label);
         self.dispatch(actions);
     }
 
     pub(crate) fn cancel_coord_pick(&mut self) {
+        self.pick_epoch.fetch_add(1, Ordering::SeqCst);
+        self.pending_panel = None;
+        self.picked_sample = None;
         self.machine.cancel_calibration();
     }
 
@@ -688,8 +840,12 @@ impl Engine {
         if let Some(previous) = previous {
             if target.is_none_or(|new| new.pid != previous.pid)
                 || changes.left_process(previous.pid)
-                || (target == Some(previous) && changes.visited_other_window(previous.hwnd))
+                || (target == Some(previous)
+                    && changes.visited_other_window(previous.hwnd)
+                    && !self.machine.axes_locked()
+                    && !self.inspection_viewer)
                 || (target != Some(previous)
+                    && !self.machine.axes_locked()
                     && !self.inspection_viewer
                     && !self.focus.fullscreen_viewer)
             {
@@ -709,6 +865,7 @@ impl Engine {
             }
         }
         self.inspection_viewer = self.focus.fullscreen_viewer && target.is_some();
+        self.safety.set_resolve_active(target.is_some());
         let entering = self.target.is_none() && target.is_some();
         self.target = target;
         let actions = self.machine.set_focus(target.is_some());
@@ -838,6 +995,7 @@ impl Engine {
             let velocity = curved_velocity(filtered.input, curve, scale);
             let is_centered = velocity == Vector::ZERO;
             if is_centered || filtered.end_drag {
+                axis.panel_reply = None;
                 let centered_at = axis.centered_at.get_or_insert(now_ms);
                 if filtered.end_drag
                     || now_ms.saturating_sub(*centered_at) >= curve.release_debounce_ms
@@ -852,6 +1010,16 @@ impl Engine {
                 continue;
             }
             axis.centered_at = None;
+            if !virtual_cursor && self.machine.cursor_lock_owner() != owner {
+                if let Some(sample) = self.machine.panel_sample(owner) {
+                    if !self
+                        .target
+                        .is_some_and(|t| axis.panel_ready(&self.panel_worker, t, sample))
+                    {
+                        continue;
+                    }
+                }
+            }
             motion[index] = displacement(
                 Vector {
                     x: velocity.x,
@@ -1022,7 +1190,14 @@ impl Engine {
                     Ok(())
                 }
                 Action::CoordPicked(pick) => {
-                    post(&self.app, "coord_picked", pick);
+                    let epoch = self.pick_epoch.clone();
+                    let expected = epoch.load(Ordering::SeqCst);
+                    let app = self.app.clone();
+                    let _ = self.app.run_on_main_thread(move || {
+                        if epoch.load(Ordering::SeqCst) == expected {
+                            let _ = app.emit("coord_picked", pick);
+                        }
+                    });
                     Ok(())
                 }
             };
@@ -1032,6 +1207,11 @@ impl Engine {
             }
         }
         if self.coordinate_revision != self.machine.coordinate_revision {
+            for axis in &mut self.axes {
+                if axis.panel_reply.is_some() {
+                    axis.rearm();
+                }
+            }
             self.executor.invalidate_points(self.ordered_macro);
             self.coordinate_revision = self.machine.coordinate_revision;
         }
@@ -1059,6 +1239,7 @@ impl Engine {
                 self.target = None;
                 let actions = self.machine.set_focus(false);
                 self.dispatch(actions);
+                self.safety.set_resolve_active(false);
             }
             Err(OutputError::Stopped) => {
                 self.executor.discard();
@@ -1134,6 +1315,38 @@ fn reason_message(reason: SafetyReason) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_panel_check_is_one_shot_and_neutral_discards_the_reply() {
+        let (worker, jobs) = mpsc::sync_channel(1);
+        let mut axis = Axis::default();
+        let t = Target {
+            hwnd: Default::default(),
+            pid: 0,
+        };
+        let sample = PanelSample {
+            layout_id: "default".into(),
+            pos: RelativePoint {
+                rel_x: 0.5,
+                rel_y: 0.5,
+            },
+            rgb: [128; 3],
+        };
+        assert!(!axis.panel_ready(&worker, t, &sample));
+        let job = jobs.try_recv().unwrap();
+        assert!(!axis.panel_ready(&worker, t, &sample));
+        assert!(jobs.try_recv().is_err());
+        axis.accept(true);
+        assert!(job.reply.send(true).is_err());
+        assert!(!axis.panel_ready(&worker, t, &sample));
+        jobs.try_recv().unwrap().reply.send(false).unwrap();
+        assert!(!axis.panel_ready(&worker, t, &sample));
+        assert!(!axis.accept(false));
+        assert!(axis.accept(true));
+        assert!(!axis.panel_ready(&worker, t, &sample));
+        jobs.try_recv().unwrap().reply.send(true).unwrap();
+        assert!(axis.panel_ready(&worker, t, &sample));
+    }
 
     #[test]
     fn repeat_samples_only_the_selected_axis_and_suppresses_its_rebound() {

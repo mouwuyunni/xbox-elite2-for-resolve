@@ -92,18 +92,27 @@ impl Target {
         unsafe {
             let len = GetClassNameW(self.hwnd, &mut class) as usize;
             let style = GetWindowLongW(self.hwnd, GWL_STYLE) as u32;
-            let extended = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
             String::from_utf16_lossy(&class[..len]) != "#32770"
-                && extended & WS_EX_TOOLWINDOW.0 == 0
-                && style & (WS_CAPTION.0 | WS_DISABLED.0) == 0
+                && style & WS_DISABLED.0 == 0
                 && GetWindowRect(self.hwnd, &mut rect).is_ok()
                 && GetMonitorInfoW(
                     MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST),
                     &mut monitor,
                 )
                 .as_bool()
-                && rect == monitor.rcMonitor
+                && rect.left <= monitor.rcMonitor.left + 2
+                && rect.top <= monitor.rcMonitor.top + 2
+                && rect.right >= monitor.rcMonitor.right - 2
+                && rect.bottom >= monitor.rcMonitor.bottom - 2
         }
+    }
+
+    pub(crate) fn panel_color(self, pos: RelativePoint) -> Option<[u8; 3]> {
+        let p = self.client_rect()?.screen_point(pos)?;
+        if Self::foreground() != Some(self) {
+            return None;
+        }
+        sample_panel_patch(p)
     }
 
     pub(crate) fn editing_window(self) -> Option<HWND> {
@@ -294,6 +303,58 @@ impl FocusTracker {
             self.next_background_check_ms = now_ms.saturating_add(2_000);
         }
         (self.resolve, self.mismatch)
+    }
+}
+
+fn sample_panel_patch(p: POINT) -> Option<[u8; 3]> {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let dc = GetDC(None);
+        if dc.0.is_null() {
+            return None;
+        }
+        // Transfer the patch once. Bright strokes carry the state of a hollow icon.
+        let mem = CreateCompatibleDC(Some(dc));
+        let mut rgb = None;
+        if !mem.0.is_null() {
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 9,
+                    biHeight: -9,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            if let Ok(bitmap) =
+                CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            {
+                let old = SelectObject(mem, bitmap.into());
+                if !old.0.is_null() {
+                    if BitBlt(mem, 0, 0, 9, 9, Some(dc), p.x - 4, p.y - 4, SRCCOPY).is_ok()
+                        && GdiFlush().as_bool()
+                        && !bits.is_null()
+                    {
+                        // The 32-bit top-down DIB has 81 contiguous BGRA pixels.
+                        let mut pixels = *bits.cast::<[[u8; 4]; 81]>();
+                        pixels.sort_unstable_by_key(|[b, g, r, _]| {
+                            u16::from(*r) * 3 + u16::from(*g) * 6 + u16::from(*b)
+                        });
+                        rgb = Some([2, 1, 0].map(|i| {
+                            (pixels[61..].iter().map(|px| u16::from(px[i])).sum::<u16>() / 20) as u8
+                        }));
+                    }
+                    SelectObject(mem, old);
+                }
+                let _ = DeleteObject(bitmap.into());
+            }
+            let _ = DeleteDC(mem);
+        }
+        ReleaseDC(None, dc);
+        rgb
     }
 }
 

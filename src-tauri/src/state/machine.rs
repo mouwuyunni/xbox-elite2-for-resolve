@@ -392,6 +392,17 @@ impl Machine {
         })
     }
 
+    pub(crate) fn panel_sample(
+        &self,
+        owner: CursorLockOwner,
+    ) -> Option<&super::profile::PanelSample> {
+        let pos = self.drag_target(owner)?.slot.coords.panel_switch_pos?;
+        self.profile
+            .panel_samples
+            .iter()
+            .find(|s| s.layout_id == self.profile.active_layout_id && s.pos == pos)
+    }
+
     /// Request once per new axis gesture. A preempted gesture must rearm before retrying.
     pub(crate) fn request_drag(&mut self, owner: CursorLockOwner) -> Vec<Action> {
         if self.drag_lock.is_some_and(|lock| lock.owner == owner) {
@@ -404,7 +415,11 @@ impl Machine {
         let start = Action::StartDrag {
             owner,
             anchor: target.anchor,
-            panel_switch: target.slot.coords.panel_switch_pos,
+            panel_switch: target
+                .slot
+                .coords
+                .panel_switch_pos
+                .filter(|_| self.panel_sample(owner).is_none()),
             horizontal_only: target.horizontal_only,
             button,
             handshake_delay_ms: target.curve.handshake_delay_ms,
@@ -913,6 +928,28 @@ mod tests {
         hdr.button = MouseButton::Middle;
         hdr.coords.calibrated = Some(true);
         profile
+    }
+
+    #[test]
+    fn sampled_panel_uses_the_layout_reference_without_auto_click() {
+        let mut profile = calibrated_profile();
+        profile
+            .panel_samples
+            .push(super::super::profile::PanelSample {
+                layout_id: profile.active_layout_id.clone(),
+                pos: point(0.5, 0.65),
+                rgb: [200; 3],
+            });
+        let mut machine = running(profile);
+        let owner = CursorLockOwner::RightStick;
+        assert_eq!(machine.panel_sample(owner).unwrap().rgb, [200; 3]);
+        assert!(matches!(
+            machine.request_drag(owner).last(),
+            Some(Action::StartDrag {
+                panel_switch: None,
+                ..
+            })
+        ));
     }
 
     fn running(profile: AppProfile) -> Machine {

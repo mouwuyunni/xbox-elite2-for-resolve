@@ -73,7 +73,9 @@ impl DragOutput for InputSafety {
 
     fn press_at(&self, target: Target, anchor: POINT, button: MouseButton) -> OutputResult<()> {
         // A move within the same client during the handshake also cancels the grab.
-        if cursor_position() != Some(anchor) {
+        if cursor_position()
+            .is_none_or(|p| p.x.abs_diff(anchor.x) > 2 || p.y.abs_diff(anchor.y) > 2)
+        {
             return Err(OutputError::PointerMiss);
         }
         self.button(target, true, button, true)

@@ -71,6 +71,7 @@ unsafe extern "system" fn foreground_changed(
 pub(crate) struct PhysicalEvents {
     pub moved: bool,
     pub left_click: Option<POINT>,
+    pub click_time: u32,
     pub escape: bool,
     pub foreground: ForegroundChanges,
 }
@@ -162,7 +163,11 @@ fn read_raw(msg: &MSG, events: &mut PhysicalEvents) {
     if bytes == u32::MAX || bytes < size_of::<RAWINPUTHEADER>() as u32 {
         return;
     }
+    let first = events.left_click.is_none();
     collect_input(&input, msg.pt, events);
+    if first && events.left_click.is_some() {
+        events.click_time = msg.time;
+    }
 }
 
 fn collect_input(input: &RAWINPUT, point: POINT, events: &mut PhysicalEvents) {
@@ -172,7 +177,17 @@ fn collect_input(input: &RAWINPUT, point: POINT, events: &mut PhysicalEvents) {
         if mouse.ulExtraInformation == super::INPUT_TAG {
             return;
         }
-        events.moved |= mouse.lLastX != 0 || mouse.lLastY != 0;
+        thread_local! { static DELTA: Cell<(i64,i64)> = const { Cell::new((0,0)) }; }
+        DELTA.with(|delta| {
+            let (x, y) = delta.get();
+            let next = (x + i64::from(mouse.lLastX), y + i64::from(mouse.lLastY));
+            if next.0.abs().max(next.1.abs()) > 1 {
+                events.moved = true;
+                delta.set((0, 0));
+            } else {
+                delta.set(next);
+            }
+        });
         let flags = u32::from(unsafe { mouse.Anonymous.Anonymous.usButtonFlags });
         if flags & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
             events.left_click.get_or_insert(point);
@@ -216,6 +231,8 @@ mod tests {
         packet.data.mouse.Anonymous.Anonymous.usButtonFlags = RI_MOUSE_LEFT_BUTTON_DOWN as u16;
         let point = POINT { x: 12, y: 23 };
         let mut events = PhysicalEvents::default();
+        collect_input(&packet, point, &mut events);
+        assert!(!events.moved);
         collect_input(&packet, point, &mut events);
         assert!(events.moved);
         assert_eq!(events.left_click, Some(point));

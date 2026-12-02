@@ -83,7 +83,7 @@ export interface AnchorSlot {
   calibrated?: boolean;           // 默认 true。内置未标定拖拽槽位为 false，拾取 pos 后设为 true；key_repeat_1d 无需坐标标定
   secondaryPos?: RelativePoint;   // 可选联动轴（如一级色轮下方的亮度环坐标）
   resetPos?: RelativePoint;       // 可选局部复位小图标坐标（单独清零该色轮）
-  panelSwitchPos?: RelativePoint; // 可选面板图标坐标（激活前幂等点击切页，如 HDR 图标）
+  panelSwitchPos?: RelativePoint; // 可选面板图标坐标（无样本时沿用起拖前点击切页；有样本时仅校验）
   sensitivityScale?: number;      // 单槽位灵敏度微调系数，默认 1.0
   repeatConfig?: KeyRepeatConfig; // 可选向后兼容字段；kind === "key_repeat_1d" 时必填
 }
@@ -174,7 +174,7 @@ export interface StickCurveConfig {
   controlPoints?: CurveControlPoint[]; // 可选向后兼容字段（0~4 个内部控制点）；省略或空数组时沿用 exponent 指数公式
 }
 
-export type HudPosition = "bottom" | "top" | "hidden";
+export type HudPosition = "bottom" | "top" | "hidden" | { xPermille: number; yPermille: number }; // 0..1000 整数，按工作区扣除 HUD 尺寸后的可用行程定位
 
 export interface HapticsConfig {
   enabled: boolean;          // 默认 true
@@ -221,7 +221,8 @@ export interface AppProfile {
   bindings: Record<string, TriggerConfig>; // key 为标准 XInput 键名: "LB"|"RB"|"LS"|"RS"|"A"|"B"|"X"|"Y"|"DPAD_UP"|...
   cursorOverrides?: Record<string, TriggerConfig>; // 光标模式中，层内覆写优先，再查此表与 bindings
   haptics?: HapticsConfig;       // 可选向后兼容字段，省略时按默认柔和盲操震动补齐
-  hudPosition?: HudPosition;     // 可选向后兼容字段，默认 "bottom"；"hidden" 时仅在标定模式强制显示
+  panelSamples?: Array<{ layoutId: string; pos: RelativePoint; rgb: [number,number,number] }>; // 同布局共享切页点的激活态 RGB；首次推杆时校验，失配需回中再试。旧配置保留原切页行为。
+  hudPosition?: HudPosition;     // 可选向后兼容字段，默认 "top"；"hidden" 时仅在标定模式强制显示
   startup?: StartupConfig;       // 可选向后兼容字段，默认 { launchOnBoot: false, startMinimizedToTray: false }
 }
 ```
@@ -358,5 +359,5 @@ export interface DiagnosticsReport {
 | Window Label | 尺寸与定位 | 窗口属性 | 显示时机 |
 | :--- | :--- | :--- | :--- |
 | `main` | `1080x720`（可缩放，居中） | 自定义无边框标题栏（浅/深色双主题） | 点击系统托盘图标或手柄 `Menu` 键唤出，关闭时隐藏至托盘 |
-| `hud` | 紧凑胶囊条（约 `360x48px`，按 `Resolve.exe` 所在显示器工作区自动居中停靠于底部或顶部，由 `hudPosition` 控制） | `transparent: true`、`decorations: false`、`alwaysOnTop: true`、`skipTaskbar: true`、**鼠标穿透** | `Resolve.exe` 处于前台且 `hudPosition !== "hidden"` 时显示；`mode === "calibrating"` 时无论停靠配置如何均强制显示 |
+| `hud` | 紧凑胶囊条（约 `360x48px`，按 `Resolve.exe` 所在显示器工作区停靠于底部居中、顶部居中或自定义位置，由 `hudPosition` 控制） | `transparent: true`、`decorations: false`、`alwaysOnTop: true`、`skipTaskbar: true`、**鼠标穿透** | `Resolve.exe` 处于前台且 `hudPosition !== "hidden"` 时显示；`mode === "calibrating"` 时无论停靠配置如何均强制显示 |
 | `cursor-halo` | `64x64px` 跟随光标中心 | `transparent: true`、`decorations: false`、`alwaysOnTop: true`、`skipTaskbar: true`、**鼠标穿透** | 仅在 `mode === "cursor"` 时由后端通过 `SetWindowPos` 贴合光标移动显示 |

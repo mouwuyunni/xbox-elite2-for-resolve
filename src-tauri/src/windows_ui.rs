@@ -117,6 +117,14 @@ impl OverlayWindows {
 fn dock_point(work: RECT, window: RECT, position: HudPosition, centered: bool) -> (i32, i32) {
     let free_x = (work.right - work.left - (window.right - window.left)).max(0);
     let free_y = (work.bottom - work.top - (window.bottom - window.top)).max(0);
+    if let HudPosition::Custom { x, y } = position {
+        if !centered {
+            return (
+                work.left + (i64::from(free_x) * i64::from(x) / 1000) as i32,
+                work.top + (i64::from(free_y) * i64::from(y) / 1000) as i32,
+            );
+        }
+    }
     let margin = 16.min(free_y / 2);
     let y = if centered {
         free_y / 2
@@ -250,6 +258,10 @@ mod tests {
             right: 640,
             bottom: 82,
         };
+        assert_eq!(
+            dock_point(work, hud, HudPosition::Custom { x: 1000, y: 0 }, false),
+            (-540, -100)
+        );
         assert_eq!(dock_point(work, hud, HudPosition::Top, false), (-1230, -84));
         assert_eq!(
             dock_point(work, hud, HudPosition::Bottom, false),
