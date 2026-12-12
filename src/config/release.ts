@@ -6,7 +6,7 @@ import {
 
 export type { UpdateCheckResult, UpdateProgressEvent };
 
-export const APP_VERSION = "0.2.3";
+export const APP_VERSION = "0.2.4";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -24,6 +24,15 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.2.4",
+    date: "2026-12-12",
+    items: [
+      { kind: "优化", text: "重绘高精度 Xbox 精英二代单色工程线稿按键图：精准还原机身轮廓、紧贴肩部的 LB/RB 与开窗裁剪的 LT/RT 扳机、16 刻度金属多面体圆盘十字键及中央竖排配置灯" },
+      { kind: "优化", text: "将 4 枚金属背键（P3=LB / P1=RB / P4=LS / P2=RS）调整为手柄下沿独立线框剪影，同步保留三点按压联动高亮、键盘无障碍与大热区点击改键" },
+      { kind: "优化", text: "按键引导线升级为 45° 公共通道工程折线并新增进场缩放坐标补偿与卡片尺寸监听，兼顾浅色 / 深色双主题清晰度且避免折线交叉遮挡" },
+    ],
+  },
   {
     version: "v0.2.3",
     date: "2026-12-02",
