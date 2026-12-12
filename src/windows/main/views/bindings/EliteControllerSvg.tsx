@@ -150,10 +150,12 @@ function Shoulder({
     <g transform={right ? "translate(560 0) scale(-1 1)" : undefined}>
       <g {...keyTarget(events, trigger, `编辑 ${trigger} 扳机`)}>
         <rect x="139" y="10" width="63" height="24" fill="transparent" />
-        <clipPath id={clip}><path d={TRIGGER} /></clipPath>
-        <clipPath id={clip + "-opening"}>
-          <path d="M138 46 C160 35 185 28 200 35 L206 38 V16 H138 Z" />
-        </clipPath>
+        <defs>
+          <clipPath id={clip}><path d={TRIGGER} /></clipPath>
+          <clipPath id={clip + "-opening"}>
+            <path d="M138 46 C160 35 185 28 200 35 L206 38 V16 H138 Z" />
+          </clipPath>
+        </defs>
         <g clipPath={`url(#${clip}-opening)`}>
           <g transform={`translate(0 ${v * 6.5})`}>
             <path d={TRIGGER} fill={WHITE} />
@@ -198,7 +200,7 @@ function Paddles(props: EliteControllerSvgProps) {
     return (
       <g key={key} transform={`translate(${x} ${y})`}
         {...keyTarget(props, key, `${positionLabel} ${paddleCode}（联动 ${key}）`)}>
-        <rect x="-28" y="-15" width="56" height={upper ? 34 : 36} fill="transparent" />
+        <rect x="-28" y={upper ? -15 : -22} width="56" height={upper ? 34 : 44} fill="transparent" />
         <motion.g
           animate={{ scale: down ? 1.07 : hover ? 1.03 : 1, x: down ? (right ? -2 : 2) : 0 }}
           style={{ transformOrigin: "0px 0px" }}
