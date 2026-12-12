@@ -68,16 +68,35 @@ const LEADER_IDS = [
   "RS",
 ] as const;
 
-const FACE_META: Array<{
-  key: "Y" | "B" | "X" | "A";
-  accent: string;
-  bgSoft: string;
-}> = [
-  { key: "Y", accent: "#D97706", bgSoft: "rgba(245, 158, 11, 0.16)" },
-  { key: "B", accent: "#DC2626", bgSoft: "rgba(239, 68, 68, 0.15)" },
-  { key: "X", accent: "#2563EB", bgSoft: "rgba(59, 130, 246, 0.16)" },
-  { key: "A", accent: "#059669", bgSoft: "rgba(16, 185, 129, 0.16)" },
-];
+// Route each side through a common corridor. Ordered endpoints keep diagonals
+// apart. When the vertical change exceeds the corridor width, stagger the
+// vertical portions so even parallel runs never share a segment.
+const SIDE_ROWS = [["LT", "RT"], ["LB", "RB"], ["LS", "ABXY"], ["DPAD", "RS"]];
+
+function leaderPath(line: LeaderSegment, corridor: number) {
+  const { id, x1, y1, x2, y2 } = line;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const start = `M${x1} ${y1}`;
+  const row = SIDE_ROWS.findIndex((pair) => pair.includes(id));
+  if (row < 0) {
+    // VIEW and MENU enter vertically on either side of the Xbox button.
+    const cut = Math.min(Math.abs(dx), Math.max(0, dy - 12));
+    return `${start} v6 l${Math.sign(dx) * cut} ${cut} H${x2} V${y2}`;
+  }
+  const direction = Math.sign(dx);
+  const rise = Math.sign(dy);
+  const diagonal = Math.min(Math.abs(dy), corridor - 16);
+  const entry = x1 + direction * (corridor - diagonal) / 2;
+  const exit = entry + direction * diagonal;
+  const lane = rise * (1.5 - row) * Math.min(8, diagonal / 5);
+  const turn = entry + direction * (diagonal / 2 + lane);
+  const first = y1 + rise * (diagonal / 2 + lane);
+  const last = y2 - rise * (diagonal / 2 - lane);
+  return `${start} H${entry} L${turn} ${first} V${last} L${exit} ${y2} H${x2}`;
+}
+
+const FACE_KEYS = ["Y", "B", "X", "A"] as const;
 
 const DPAD_META: Array<{ key: string; symbol: string }> = [
   { key: "DPAD_UP", symbol: "↑" },
@@ -246,13 +265,18 @@ export function ControllerDiagramPanel({
     const container = stageRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
-    const wide = rect.width >= 740;
+    // View and card entry springs scale screen coordinates, but the line
+    // overlay uses the stage's untransformed CSS pixels.
+    const wide = container.clientWidth >= 740;
     setStageWide(wide);
     if (!wide) {
       setLeaders([]);
       return;
     }
 
+    if (!rect.width || !rect.height) return;
+    const sx = container.clientWidth / rect.width;
+    const sy = container.clientHeight / rect.height;
     const next: LeaderSegment[] = [];
     for (const id of LEADER_IDS) {
       const cardEl = container.querySelector<HTMLElement>(
@@ -266,26 +290,23 @@ export function ControllerDiagramPanel({
       const cardRect = cardEl.getBoundingClientRect();
       const ctrlRect = ctrlEl.getBoundingClientRect();
 
-      const x1 = cardRect.left + cardRect.width / 2 - rect.left;
-      const y1 = cardRect.top + cardRect.height / 2 - rect.top;
-      const x2 = ctrlRect.left + ctrlRect.width / 2 - rect.left;
-      const y2 = ctrlRect.top + ctrlRect.height / 2 - rect.top;
+      const x1 = (cardRect.left + cardRect.width / 2 - rect.left) * sx;
+      const y1 = (cardRect.top + cardRect.height / 2 - rect.top) * sy;
+      const x2 = (ctrlRect.left + ctrlRect.width / 2 - rect.left) * sx;
+      const y2 = (ctrlRect.top + ctrlRect.height / 2 - rect.top) * sy;
 
-      let path: string;
-      if (id === "VIEW" || id === "MENU") {
-        // Vertical drop with subtle mid-elbow into VIEW/MENU
-        const midY = y1 + (y2 - y1) * 0.45;
-        path = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x1.toFixed(1)} ${midY.toFixed(1)} L ${x2.toFixed(1)} ${midY.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-      } else {
-        // Clean chamfered horizontal elbow from callout port to controller anchor
-        const isLeft = x1 < x2;
-        const stub = isLeft ? 16 : -16;
-        const elbowX = x1 + stub;
-        path = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${elbowX.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-      }
-
-      next.push({ id, path, x1, y1, x2, y2 });
+      next.push({ id, path: "", x1, y1, x2, y2 });
     }
+    // Keep vertical runs outside the VIEW / MENU cards. The last bevel can
+    // extend into the space below them, even at the minimum graphic width.
+    const top = container.querySelector('[data-callout-anchor="VIEW"]')?.parentElement;
+    const left = next.find(({ id }) => id === "LT");
+    if (!left || !top) return;
+    const gap = (top.getBoundingClientRect().left - rect.left) * sx - left.x1;
+    const corridor = Math.max(16, Math.min(gap + 4, ...next
+      .filter(({ id }) => id !== "VIEW" && id !== "MENU")
+      .map(({ x1, x2 }) => Math.abs(x2 - x1))));
+    for (const line of next) line.path = leaderPath(line, corridor);
     setLeaders(next);
   }, []);
 
@@ -294,7 +315,7 @@ export function ControllerDiagramPanel({
     recomputeLeaders();
     const raf = window.requestAnimationFrame(recomputeLeaders);
     return () => window.cancelAnimationFrame(raf);
-  }, [expanded, effectiveLayer, draft, recomputeLeaders]);
+  }, [expanded, stageWide, effectiveLayer, draft, recomputeLeaders]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -304,6 +325,9 @@ export function ControllerDiagramPanel({
       recomputeLeaders();
     });
     ro.observe(container);
+    container.querySelectorAll("[data-callout-anchor]").forEach((port) => {
+      if (port.parentElement) ro.observe(port.parentElement);
+    });
     return () => ro.disconnect();
   }, [expanded, recomputeLeaders]);
 
@@ -333,7 +357,7 @@ export function ControllerDiagramPanel({
   const leftStickMoved = Math.hypot(rawLx, rawLy) > leftDeadzone;
   const rightStickMoved = Math.hypot(rawRx, rawRy) > rightDeadzone;
   const anyDpadPressed = DPAD_META.some((d) => pressed.has(d.key));
-  const anyFacePressed = FACE_META.some((f) => pressed.has(f.key));
+  const anyFacePressed = FACE_KEYS.some((key) => pressed.has(key));
 
   const isLeaderHighlighted = (id: string): boolean => {
     if (hoveredKey) {
@@ -427,7 +451,7 @@ export function ControllerDiagramPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-[14.5px] font-bold tracking-tight">
-                Xbox 精英二代实时透视图
+                Xbox 精英二代实时按键图
               </h3>
               <span
                 style={{
@@ -483,7 +507,7 @@ export function ControllerDiagramPanel({
               style={{ color: "var(--m3-text-subtle)" }}
               className="mt-0.5 text-[11.5px]"
             >
-              半透明 X-Ray 透视 4 枚背键（P3=LB · P1=RB · P4=LS · P2=RS），支持实机按压动效与鼠标点击改键
+              下沿显示 4 枚背键（P3=LB · P1=RB · P4=LS · P2=RS），支持实机按压动效与鼠标点击改键
             </p>
           </div>
         </div>
@@ -529,7 +553,7 @@ export function ControllerDiagramPanel({
             }}
             className="m3-morph-pill inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[11.5px] font-semibold hover:opacity-90"
           >
-            <span>{expanded ? "收起示意图" : "展开实时透视图"}</span>
+            <span>{expanded ? "收起示意图" : "展开按键图"}</span>
             <motion.span
               animate={{ rotate: expanded ? 180 : 0 }}
               transition={SPRING_SNAPPY}
@@ -627,7 +651,7 @@ export function ControllerDiagramPanel({
                 )}
               </div>
 
-              {/* 3-Column X-Ray Schematic Stage with Dynamic Leader Lines */}
+              {/* 3-Column Controller Stage with Dynamic Leader Lines */}
               <div
                 ref={stageRef}
                 style={{ background: "var(--m3-xray-stage-bg)" }}
@@ -636,7 +660,7 @@ export function ControllerDiagramPanel({
                 {/* Dynamic SVG Leader Lines Overlay (desktop 3-column only) */}
                 {stageWide && leaders.length > 0 && (
                   <svg
-                    className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible"
+                    className="pointer-events-none absolute inset-0 z-30 h-full w-full overflow-visible"
                     aria-hidden="true"
                   >
                     {leaders.map((seg) => {
@@ -653,12 +677,12 @@ export function ControllerDiagramPanel({
                             d={seg.path}
                             fill="none"
                             stroke={strokeColor}
-                            strokeWidth={active ? 2 : 1.15}
+                            strokeWidth={active ? 2 : 1}
                             strokeLinecap="round"
                             strokeLinejoin="round"
-                            strokeDasharray={active ? undefined : "3 3"}
-                            opacity={active ? 0.95 : 0.8}
+                            opacity={active ? 1 : 0.85}
                           />
+                          <circle cx={seg.x2} cy={seg.y2} r={active ? 3.6 : 2.4} fill={strokeColor} />
                           <circle
                             cx={seg.x1}
                             cy={seg.y1}
@@ -674,7 +698,7 @@ export function ControllerDiagramPanel({
                 <div
                   className={
                     stageWide
-                      ? "relative z-20 grid grid-cols-[minmax(200px,248px)_minmax(300px,1fr)_minmax(200px,248px)] items-center gap-4"
+                      ? "relative z-20 grid grid-cols-[minmax(200px,248px)_minmax(276px,1fr)_minmax(200px,248px)] items-center gap-4"
                       : "relative z-20 flex flex-col gap-3"
                   }
                 >
@@ -695,7 +719,7 @@ export function ControllerDiagramPanel({
                       onMouseLeave={() => setHoveredKey(null)}
                       onClick={() => handleSelectKey("LT")}
                       style={cardSurfaceStyle(ltActive, hoveredKey === "LT")}
-                      className="relative flex w-full cursor-pointer flex-col gap-1.5 rounded-[16px] px-3 py-2.5 text-left transition-colors"
+                      className="relative origin-right flex w-full cursor-pointer flex-col gap-1.5 rounded-[16px] px-3 py-2.5 text-left transition-colors"
                     >
                       <span
                         data-callout-anchor="LT"
@@ -788,7 +812,7 @@ export function ControllerDiagramPanel({
                       onMouseLeave={() => setHoveredKey(null)}
                       onClick={() => handleSelectKey("LB")}
                       style={cardSurfaceStyle(lbActive, hoveredKey === "LB", true)}
-                      className="relative flex w-full cursor-pointer flex-col gap-1 rounded-[16px] px-3 py-2.5 text-left transition-colors"
+                      className="relative origin-right flex w-full cursor-pointer flex-col gap-1 rounded-[16px] px-3 py-2.5 text-left transition-colors"
                     >
                       <span
                         data-callout-anchor="LB"
@@ -838,7 +862,7 @@ export function ControllerDiagramPanel({
                         hoveredKey === "LS",
                         lsActive
                       )}
-                      className="relative flex w-full cursor-pointer flex-col gap-1.5 rounded-[16px] px-3 py-2.5 text-left transition-colors"
+                      className="relative origin-right flex w-full cursor-pointer flex-col gap-1.5 rounded-[16px] px-3 py-2.5 text-left transition-colors"
                     >
                       <span
                         data-callout-anchor="LS"
@@ -1012,11 +1036,11 @@ export function ControllerDiagramPanel({
                           viewActive,
                           hoveredKey === "VIEW"
                         )}
-                        className="relative flex cursor-pointer flex-col gap-1 rounded-[14px] px-2.5 py-2 text-left transition-colors"
+                        className="relative origin-[78%_100%] flex cursor-pointer flex-col gap-1 rounded-[14px] px-2.5 py-2 text-left transition-colors"
                       >
                         <span
                           data-callout-anchor="VIEW"
-                          className="pointer-events-none absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2"
+                          className="pointer-events-none absolute -bottom-1 left-[78%] h-2 w-2 -translate-x-1/2"
                         />
                         <div className="flex items-center justify-between gap-1">
                           <span
@@ -1054,11 +1078,11 @@ export function ControllerDiagramPanel({
                           menuActive,
                           hoveredKey === "MENU"
                         )}
-                        className="relative flex cursor-pointer flex-col gap-1 rounded-[14px] px-2.5 py-2 text-left transition-colors"
+                        className="relative origin-[22%_100%] flex cursor-pointer flex-col gap-1 rounded-[14px] px-2.5 py-2 text-left transition-colors"
                       >
                         <span
                           data-callout-anchor="MENU"
-                          className="pointer-events-none absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2"
+                          className="pointer-events-none absolute -bottom-1 left-[22%] h-2 w-2 -translate-x-1/2"
                         />
                         <div className="flex items-center justify-between gap-1">
                           <span
@@ -1085,8 +1109,8 @@ export function ControllerDiagramPanel({
                       </motion.button>
                     </div>
 
-                    {/* Translucent 3D Wireframe SVG Controller */}
-                    <div className="w-full max-w-[440px] px-1">
+                    {/* Controller front elevation */}
+                    <div className="w-full max-w-[500px] px-1">
                       <EliteControllerSvg
                         rawLx={rawLx}
                         rawLy={rawLy}
@@ -1123,7 +1147,7 @@ export function ControllerDiagramPanel({
                       onMouseLeave={() => setHoveredKey(null)}
                       onClick={() => handleSelectKey("RT")}
                       style={cardSurfaceStyle(rtActive, hoveredKey === "RT")}
-                      className="relative flex w-full cursor-pointer flex-col gap-1.5 rounded-[16px] px-3 py-2.5 text-left transition-colors"
+                      className="relative origin-left flex w-full cursor-pointer flex-col gap-1.5 rounded-[16px] px-3 py-2.5 text-left transition-colors"
                     >
                       <span
                         data-callout-anchor="RT"
@@ -1215,7 +1239,7 @@ export function ControllerDiagramPanel({
                       onMouseLeave={() => setHoveredKey(null)}
                       onClick={() => handleSelectKey("RB")}
                       style={cardSurfaceStyle(rbActive, hoveredKey === "RB", true)}
-                      className="relative flex w-full cursor-pointer flex-col gap-1 rounded-[16px] px-3 py-2.5 text-left transition-colors"
+                      className="relative origin-left flex w-full cursor-pointer flex-col gap-1 rounded-[16px] px-3 py-2.5 text-left transition-colors"
                     >
                       <span
                         data-callout-anchor="RB"
@@ -1281,22 +1305,22 @@ export function ControllerDiagramPanel({
                         </span>
                       </div>
                       <div className="flex flex-col gap-1">
-                        {FACE_META.map((btn) => {
-                          const isDown = pressed.has(btn.key);
-                          const isHov = hoveredKey === btn.key;
-                          const sum = summarizeLayerKeyTrigger(btn.key, layerCtx);
+                        {FACE_KEYS.map((key) => {
+                          const isDown = pressed.has(key);
+                          const isHov = hoveredKey === key;
+                          const sum = summarizeLayerKeyTrigger(key, layerCtx);
                           return (
                             <motion.button
-                              key={btn.key}
+                              key={key}
                               type="button"
                               animate={{ x: isDown ? -2 : 0 }}
                               transition={SPRING_SNAPPY}
-                              onMouseEnter={() => setHoveredKey(btn.key)}
+                              onMouseEnter={() => setHoveredKey(key)}
                               onMouseLeave={() => setHoveredKey(null)}
-                              onClick={() => handleSelectKey(btn.key)}
+                              onClick={() => handleSelectKey(key)}
                               style={{
                                 backgroundColor: isDown
-                                  ? btn.accent
+                                  ? "var(--m3-primary)"
                                   : isHov
                                     ? "var(--m3-surface-card)"
                                     : "rgba(128, 128, 128, 0.06)",
@@ -1306,14 +1330,13 @@ export function ControllerDiagramPanel({
                             >
                               <span
                                 style={{
-                                  backgroundColor: isDown
-                                    ? "rgba(255,255,255,0.22)"
-                                    : btn.bgSoft,
-                                  color: isDown ? "#FFFFFF" : btn.accent,
+                                  backgroundColor: "#fff",
+                                  color: "#191919",
+                                  boxShadow: "inset 0 0 0 1px #191919",
                                 }}
                                 className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-extrabold"
                               >
-                                {btn.key}
+                                {key}
                               </span>
                               <span
                                 className={`truncate text-[10.5px] ${
@@ -1356,7 +1379,7 @@ export function ControllerDiagramPanel({
                         hoveredKey === "RS",
                         rsActive
                       )}
-                      className="relative flex w-full cursor-pointer flex-col gap-1.5 rounded-[16px] px-3 py-2.5 text-left transition-colors"
+                      className="relative origin-left flex w-full cursor-pointer flex-col gap-1.5 rounded-[16px] px-3 py-2.5 text-left transition-colors"
                     >
                       <span
                         data-callout-anchor="RS"
