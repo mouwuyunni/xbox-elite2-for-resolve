@@ -316,3 +316,35 @@ export function IconChevronRight(props: IconProps) {
     </svg>
   );
 }
+
+export function IconList(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M9 6.5h11M9 12h11M9 17.5h11" />
+      <circle cx="4.8" cy="6.5" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="4.8" cy="12" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="4.8" cy="17.5" r="1.1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconHelpCircle(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.6 9.3a2.6 2.6 0 0 1 4.9.9c0 1.6-2.5 2-2.5 3.3" />
+      <circle cx="12" cy="16.8" r="0.9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconFlip(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M3.5 12a8.5 8.5 0 0 1 14.5-6l2 2" />
+      <path d="M20 4.5V8h-3.5" />
+      <path d="M20.5 12a8.5 8.5 0 0 1-14.5 6l-2-2" />
+      <path d="M4 19.5V16h3.5" />
+    </svg>
+  );
+}

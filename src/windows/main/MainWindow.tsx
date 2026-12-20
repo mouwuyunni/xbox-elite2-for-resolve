@@ -551,36 +551,37 @@ export function MainWindow() {
       }}
       className={`${
         theme === "light" ? "m3-theme-light" : "m3-theme-dark"
-      } flex h-full w-full flex-col overflow-hidden transition-colors duration-200`}
+      } flex h-full w-full flex-row overflow-hidden transition-colors duration-200`}
     >
-      <TitleBar
-        state={state}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        onToggleSuspend={() => void handleToggleSuspend()}
-        suspending={suspending}
+      <NavRail
+        activeView={activeView}
+        collapsed={railCollapsed}
+        isCalibrating={state.mode === "calibrating"}
+        hasUnsavedChanges={viewDirty.dirty}
+        checkingUpdate={checkingUpdate}
+        updateResult={updateResult}
+        onSelect={requestSelectView}
+        onToggleCollapse={() => setRailCollapsed((prev) => !prev)}
+        onQuickCalibrate={() => requestSelectView("calibration")}
+        onCheckUpdate={() => {
+          ensureCalibrationExited(true);
+          void handleCheckUpdate(true);
+        }}
       />
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <NavRail
-          activeView={activeView}
-          collapsed={railCollapsed}
-          isCalibrating={state.mode === "calibrating"}
-          hasUnsavedChanges={viewDirty.dirty}
-          checkingUpdate={checkingUpdate}
-          updateResult={updateResult}
-          onSelect={requestSelectView}
-          onToggleCollapse={() => setRailCollapsed((prev) => !prev)}
-          onQuickCalibrate={() => requestSelectView("calibration")}
-          onCheckUpdate={() => {
-            ensureCalibrationExited(true);
-            void handleCheckUpdate(true);
-          }}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <TitleBar
+          state={state}
+          theme={theme}
+          showBrand={railCollapsed}
+          onToggleTheme={handleToggleTheme}
+          onToggleSuspend={() => void handleToggleSuspend()}
+          suspending={suspending}
         />
 
         <main
           style={{ backgroundColor: "var(--m3-surface)" }}
-          className="m3-scroll flex-1 overflow-y-auto p-5 transition-colors duration-200"
+          className="m3-scroll flex-1 overflow-y-auto px-6 pt-2 pb-5 transition-colors duration-200"
         >
           <div className="mx-auto flex max-w-[1160px] flex-col gap-4 pb-10">
             {/* UIPI privilege mismatch banner */}
@@ -716,6 +717,8 @@ export function MainWindow() {
                     profile={profile}
                     alert={alert}
                     saving={saving}
+                    suspending={suspending}
+                    onToggleSuspend={() => void handleToggleSuspend()}
                     onNavigate={requestSelectView}
                     onSwitchLayout={handleSwitchLayout}
                     onExportProfile={handleExportProfile}

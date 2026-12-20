@@ -8,8 +8,8 @@
   --radius-pill: 9999px;
   --radius-tile: 18px;
 
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  --font-sans: "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", monospace;
 }
 
 /*
@@ -44,128 +44,160 @@ body {
 }
 
 /* ============================================================================
- * Material 3 Expressive — Light Tonal Palette (Default for Main Configurator)
- * Authentic stepped cobalt-washed tonal surfaces + Secondary & Tertiary roles
+ * Material 3 Expressive (2025) — Crisp Neutral Cool-Gray Light Palette
+ * 90% clean neutral gray/white surfaces + 10% pure electric blue accents
  * ============================================================================ */
 .m3-theme-light {
   color-scheme: light;
-  --m3-surface: #F0F4FB;
-  --m3-surface-rail: #E5EDF9;
+  --m3-surface: #F4F5F7;
+  --m3-surface-rail: #E6E8EC;
   --m3-surface-card: #FFFFFF;
-  --m3-surface-recessed: #EBF1FA;
-  --m3-surface-elevated: #DFE9F7;
-  --m3-surface-hover: #D2E0F5;
-  --m3-hero-bg: linear-gradient(145deg, #E8F0FE 0%, #FFFFFF 56%);
+  --m3-surface-recessed: #F1F2F5;
+  --m3-surface-elevated: #E9EBEF;
+  --m3-surface-hover: #DFE2E7;
+  --m3-rail-active: rgba(15, 23, 42, 0.075);
+  --m3-hero-bg: #FFFFFF;
 
-  --m3-primary: #2563EB;
-  --m3-primary-hover: #1D4ED8;
+  --m3-primary: #1677FF;
+  --m3-primary-hover: #0E63DB;
   --m3-on-primary: #FFFFFF;
-  --m3-primary-container: #D3E3FD;
-  --m3-on-primary-container: #062E6F;
+  --m3-primary-container: #E6F0FF;
+  --m3-on-primary-container: #0B55C4;
 
-  --m3-secondary-container: #CFE0FC;
-  --m3-on-secondary-container: #07295C;
+  --m3-secondary-container: #E4EEFF;
+  --m3-on-secondary-container: #0D4FB5;
 
-  --m3-tertiary: #6D4AFF;
-  --m3-tertiary-container: #E9E1FF;
-  --m3-on-tertiary-container: #2A126B;
+  --m3-tertiary: #635BFF;
+  --m3-tertiary-container: #EFEEFF;
+  --m3-on-tertiary-container: #3D35B8;
 
-  --m3-text: #141A26;
-  --m3-text-muted: #4C566B;
-  --m3-text-subtle: #6D7890;
+  --m3-text: #14161A;
+  --m3-text-muted: #525866;
+  --m3-text-subtle: #858C9A;
 
-  --m3-ok-bg: rgba(16, 185, 129, 0.14);
-  --m3-ok-text: #047857;
+  --m3-ok-bg: rgba(16, 185, 129, 0.12);
+  --m3-ok-text: #059669;
   --m3-ok-dot: #10B981;
 
-  --m3-warn-bg: rgba(245, 158, 11, 0.17);
+  --m3-warn-bg: rgba(245, 158, 11, 0.14);
   --m3-warn-text: #B45309;
-  --m3-warn-banner-bg: #FEF4DF;
+  --m3-warn-banner-bg: #FEF6E6;
   --m3-warn-banner-sub: #8A5410;
 
-  --m3-danger-bg: rgba(239, 68, 68, 0.13);
-  --m3-danger-text: #B91C1C;
-  --m3-danger-banner-bg: #FEECEE;
+  --m3-danger-bg: rgba(239, 68, 68, 0.12);
+  --m3-danger-text: #DC2626;
+  --m3-danger-banner-bg: #FEF0F0;
 
-  --m3-cyan-bg: rgba(14, 165, 233, 0.14);
-  --m3-cyan-text: #0369A1;
+  --m3-cyan-bg: rgba(14, 165, 233, 0.12);
+  --m3-cyan-text: #0284C7;
 
-  --m3-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px rgba(37, 99, 235, 0.055);
-  --m3-float-shadow: 0 18px 46px rgba(15, 23, 42, 0.16), 0 2px 10px rgba(15, 23, 42, 0.06);
-  --m3-track: #D6E2F5;
-  --m3-grid-line: #D6E0F0;
-  --m3-ref-line: #B0C0D9;
+  --m3-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 6px 20px rgba(15, 23, 42, 0.035);
+  --m3-float-shadow: 0 18px 42px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.05);
+  --m3-track: #E3E5EA;
+  --m3-grid-line: #E6E8ED;
+  --m3-ref-line: #BCC2CE;
   --m3-pad-bg: #FFFFFF;
-  --m3-scroll-thumb: #C3D3EC;
-  --m3-scroll-thumb-hover: #A4BBE0;
-  --m3-scrim: rgba(15, 23, 42, 0.34);
+  --m3-scroll-thumb: #CFD4DD;
+  --m3-scroll-thumb-hover: #B2B9C7;
+  --m3-scrim: rgba(15, 23, 42, 0.32);
 
-  /* Elite controller and callouts */
-  --m3-xray-stage-bg: radial-gradient(ellipse at 50% 48%, rgba(37, 99, 235, 0.08) 0%, rgba(235, 241, 250, 0.72) 64%, rgba(235, 241, 250, 0.32) 100%);
-  --elite-edge: #191919;
-  --m3-xray-leader: #7a91b3;
+  /* Elite controller boundless visual stage */
+  --m3-boundless-glow: radial-gradient(ellipse 62% 56% at 50% 48%, rgba(22, 119, 255, 0.07) 0%, rgba(22, 119, 255, 0.02) 48%, transparent 76%);
+  --m3-hairline: rgba(82, 88, 102, 0.24);
+  --elite-shell-top: #FFFFFF;
+  --elite-shell-bottom: #F1F3F6;
+  --elite-shell-stroke: #CFD4DE;
+  --elite-shell-seam: #D4D8E1;
+  --elite-grip-top: #323741;
+  --elite-grip-bottom: #1F232B;
+  --elite-grip-highlight: rgba(255, 255, 255, 0.16);
+  --elite-metal-light: #EFF1F5;
+  --elite-metal-mid: #CBD0DA;
+  --elite-metal-dark: #8D95A5;
+  --elite-cap-bg: #FAFAFC;
+  --elite-cap-text: #2D333F;
+  --elite-well-bg: #E5E8EE;
+  --elite-stick-top: #373D49;
+  --elite-stick-bottom: #1F232B;
+  --elite-shadow: rgba(15, 23, 42, 0.11);
 }
 
 /* ============================================================================
- * Material 3 Expressive — Dark Tonal Palette (Aligned with AGENTS.md §3)
+ * Material 3 Expressive (2025) — Pure Neutral Charcoal Dark Palette
  * ============================================================================ */
 .m3-theme-dark {
   color-scheme: dark;
   --m3-surface: #121316;
-  --m3-surface-rail: #16171A;
-  --m3-surface-card: #1E1F22;
-  --m3-surface-recessed: #16171A;
-  --m3-surface-elevated: #282A2E;
-  --m3-surface-hover: #32353B;
-  --m3-hero-bg: linear-gradient(145deg, #1B2436 0%, #1E1F22 58%);
+  --m3-surface-rail: #17181C;
+  --m3-surface-card: #1D1F24;
+  --m3-surface-recessed: #24262D;
+  --m3-surface-elevated: #2B2E36;
+  --m3-surface-hover: #343842;
+  --m3-rail-active: rgba(255, 255, 255, 0.08);
+  --m3-hero-bg: #1D1F24;
 
   --m3-primary: #3B82F6;
   --m3-primary-hover: #60A5FA;
   --m3-on-primary: #FFFFFF;
-  --m3-primary-container: #1D375E;
-  --m3-on-primary-container: #D3E3FD;
+  --m3-primary-container: rgba(59, 130, 246, 0.18);
+  --m3-on-primary-container: #93C5FD;
 
-  --m3-secondary-container: #233757;
-  --m3-on-secondary-container: #D7E6FF;
+  --m3-secondary-container: rgba(59, 130, 246, 0.2);
+  --m3-on-secondary-container: #BFDBFE;
 
-  --m3-tertiary: #A78BFA;
-  --m3-tertiary-container: #2E244C;
-  --m3-on-tertiary-container: #E5DBFF;
+  --m3-tertiary: #8B7CFF;
+  --m3-tertiary-container: rgba(139, 124, 255, 0.18);
+  --m3-on-tertiary-container: #D4CEFF;
 
   --m3-text: #F2F4F8;
   --m3-text-muted: #A1A7B3;
   --m3-text-subtle: #737B8B;
 
-  --m3-ok-bg: rgba(52, 211, 153, 0.16);
+  --m3-ok-bg: rgba(52, 211, 153, 0.15);
   --m3-ok-text: #34D399;
   --m3-ok-dot: #34D399;
 
-  --m3-warn-bg: rgba(251, 191, 36, 0.17);
+  --m3-warn-bg: rgba(251, 191, 36, 0.16);
   --m3-warn-text: #FBBF24;
   --m3-warn-banner-bg: #2A2318;
   --m3-warn-banner-sub: #D4B475;
 
-  --m3-danger-bg: rgba(248, 113, 113, 0.18);
+  --m3-danger-bg: rgba(248, 113, 113, 0.16);
   --m3-danger-text: #FCA5A5;
   --m3-danger-banner-bg: #2B1D20;
 
-  --m3-cyan-bg: rgba(56, 189, 248, 0.16);
+  --m3-cyan-bg: rgba(56, 189, 248, 0.15);
   --m3-cyan-text: #38BDF8;
 
-  --m3-card-shadow: 0 2px 14px rgba(0, 0, 0, 0.28);
+  --m3-card-shadow: 0 2px 14px rgba(0, 0, 0, 0.24);
   --m3-float-shadow: 0 18px 46px rgba(0, 0, 0, 0.56);
-  --m3-track: #282A2E;
-  --m3-grid-line: #282A2E;
-  --m3-ref-line: #3C414B;
+  --m3-track: #2D3039;
+  --m3-grid-line: #2A2D35;
+  --m3-ref-line: #404552;
   --m3-pad-bg: #121316;
-  --m3-scroll-thumb: #282A2E;
-  --m3-scroll-thumb-hover: #383B42;
+  --m3-scroll-thumb: #2D3039;
+  --m3-scroll-thumb-hover: #3D414D;
   --m3-scrim: rgba(0, 0, 0, 0.56);
 
-  /* Elite controller and callouts */
-  --m3-xray-stage-bg: radial-gradient(ellipse at 50% 48%, rgba(59, 130, 246, 0.13) 0%, rgba(22, 23, 26, 0.88) 66%, rgba(18, 19, 22, 0.65) 100%);
-  --elite-edge: #e5e5e5;
-  --m3-xray-leader: #8da3c4;
+  /* Elite controller boundless visual stage */
+  --m3-boundless-glow: radial-gradient(ellipse 62% 56% at 50% 48%, rgba(59, 130, 246, 0.13) 0%, rgba(59, 130, 246, 0.035) 48%, transparent 76%);
+  --m3-hairline: rgba(161, 167, 179, 0.24);
+  --elite-shell-top: #E9ECF2;
+  --elite-shell-bottom: #D0D5DF;
+  --elite-shell-stroke: rgba(255, 255, 255, 0.24);
+  --elite-shell-seam: #9CA3B2;
+  --elite-grip-top: #2B303A;
+  --elite-grip-bottom: #181B22;
+  --elite-grip-highlight: rgba(255, 255, 255, 0.12);
+  --elite-metal-light: #DDE1EA;
+  --elite-metal-mid: #AEB5C4;
+  --elite-metal-dark: #747D8F;
+  --elite-cap-bg: #F0F2F7;
+  --elite-cap-text: #1F2430;
+  --elite-well-bg: #C1C7D4;
+  --elite-stick-top: #313642;
+  --elite-stick-bottom: #191D26;
+  --elite-shadow: rgba(0, 0, 0, 0.48);
 }
 
 /* Native select dropdown contrast guard across Light & Dark themes on WebView2 */
@@ -239,14 +271,14 @@ body {
 /* M3 Expressive Bento Card */
 .m3-bento {
   background-color: var(--m3-surface-card);
-  border-radius: 28px;
+  border-radius: 24px;
   box-shadow: var(--m3-card-shadow);
   transition: background-color 200ms ease, box-shadow 200ms ease;
 }
 
 .m3-bento-hero {
   background: var(--m3-hero-bg);
-  border-radius: 30px;
+  border-radius: 26px;
   box-shadow: var(--m3-card-shadow);
   transition: background 220ms ease, box-shadow 200ms ease;
 }

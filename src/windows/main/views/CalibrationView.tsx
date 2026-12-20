@@ -202,66 +202,47 @@ export function CalibrationView({
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Top calibration header & filter */}
+      {/* Open Canvas 2025 M3 Expressive Title & Filter Row */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+        <div className="flex flex-wrap items-baseline gap-2.5">
+          <h1 className="text-[22px] font-bold tracking-tight">坐标标定</h1>
+          <span
+            style={{
+              backgroundColor: "var(--m3-surface-card)",
+              color: "var(--m3-primary)",
+              boxShadow: "var(--m3-card-shadow)",
+            }}
+            className="rounded-full px-2.5 py-0.5 font-mono text-[11.5px] font-bold"
+          >
+            {stats.done} / {stats.total} 已标定
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <FilterTab
+            active={selectedPageId === "all"}
+            label="全部页面"
+            onClick={() => setSelectedPageId("all")}
+          />
+          {pages.map((page) => (
+            <FilterTab
+              key={page.id}
+              active={selectedPageId === page.id}
+              label={page.name}
+              onClick={() => setSelectedPageId(page.id)}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* Layout preset bar Bento card */}
       <motion.section
         custom={0}
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="m3-bento flex flex-col gap-4 p-6"
+        className="m3-bento flex flex-col gap-3 p-5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5">
-            <div
-              style={{
-                backgroundColor: "var(--m3-primary-container)",
-                color: "var(--m3-on-primary-container)",
-              }}
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[16px]"
-            >
-              <IconCrosshair className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-[17px] font-bold tracking-tight">
-                  相对客户区坐标标定工作台
-                </h2>
-                <span
-                  style={{
-                    backgroundColor: "var(--m3-primary-container)",
-                    color: "var(--m3-on-primary-container)",
-                  }}
-                  className="rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold"
-                >
-                  {stats.done} / {stats.total} 主锚点已标定
-                </span>
-              </div>
-              <p
-                style={{ color: "var(--m3-text-muted)" }}
-                className="mt-1 text-[12.5px]"
-              >
-                点击任意槽位点位卡进入拾取，切回 DaVinci Resolve 窗口左键点击目标点自动写入保存。
-              </p>
-            </div>
-          </div>
-
-          {/* M3 Expressive Connected Button Group for page filtering */}
-          <div className="flex flex-wrap items-center gap-1">
-            <FilterTab
-              active={selectedPageId === "all"}
-              label="全部页面"
-              onClick={() => setSelectedPageId("all")}
-            />
-            {pages.map((page) => (
-              <FilterTab
-                key={page.id}
-                active={selectedPageId === page.id}
-                label={page.name}
-                onClick={() => setSelectedPageId(page.id)}
-              />
-            ))}
-          </div>
-        </div>
 
         {/* Multi-Layout Coordinate Preset Switcher & Creator */}
         <div
@@ -1245,13 +1226,13 @@ function FilterTab({
   return (
     <button
       type="button"
-      data-active={active ? "true" : "false"}
       onClick={onClick}
       style={{
-        backgroundColor: active ? "var(--m3-primary)" : "var(--m3-surface-recessed)",
+        backgroundColor: active ? "var(--m3-primary)" : "var(--m3-surface-card)",
         color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
+        boxShadow: active ? "none" : "var(--m3-card-shadow)",
       }}
-      className="m3-seg-btn px-3.5 py-1.5 text-[11.5px] font-semibold"
+      className="m3-morph-pill cursor-pointer px-3.5 py-1.5 text-[12px] font-semibold transition-colors"
     >
       {label}
     </button>

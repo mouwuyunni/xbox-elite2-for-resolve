@@ -23,6 +23,7 @@ import {
 } from "../../../ipc";
 import { BENTO_CARD_VARIANTS, SPRING_SNAPPY } from "../../../styles";
 import { IconCheck, IconRotateCcw } from "../../../components/Icons";
+import { M3Switch } from "../../../components/M3Expressive";
 import {
   clampDraggedPoint,
   controlPointsEqual,
@@ -496,62 +497,68 @@ export function TuningView({
   };
 
   return (
-    <div className="grid grid-cols-12 gap-4">
+    <div className="flex flex-col gap-4">
+      {/* Open Canvas 2025 M3 Expressive Title Row */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-[22px] font-bold tracking-tight">手感调校</h1>
+          {isDirty && (
+            <span
+              style={{
+                backgroundColor: "var(--m3-warn-bg)",
+                color: "var(--m3-warn-text)",
+              }}
+              className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+            >
+              未保存修改
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {CURVE_TABS.map((tab) => {
+            const active = tab.key === selectedKey;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setSelectedKey(tab.key)}
+                style={{
+                  backgroundColor: active
+                    ? "var(--m3-primary)"
+                    : "var(--m3-surface-card)",
+                  color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
+                  boxShadow: active ? "none" : "var(--m3-card-shadow)",
+                }}
+                className="m3-morph-pill cursor-pointer px-3.5 py-1.5 text-[12px] font-semibold transition-colors"
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-12 gap-3.5">
       {/* Left: Interactive Curve Editor */}
       <motion.section
         custom={0}
         variants={BENTO_CARD_VARIANTS}
         initial="initial"
         animate="animate"
-        className="m3-bento col-span-12 flex flex-col gap-4 p-6 lg:col-span-7"
+        className="m3-bento col-span-12 flex flex-col gap-4 p-5 lg:col-span-7"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-[17px] font-bold tracking-tight">
-                非线性手感曲线编辑
-              </h2>
-              {isDirty && (
-                <span
-                  style={{
-                    backgroundColor: "var(--m3-warn-bg)",
-                    color: "var(--m3-warn-text)",
-                  }}
-                  className="rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold"
-                >
-                  未保存修改
-                </span>
-              )}
-            </div>
+            <h2 className="text-[15px] font-bold tracking-tight">
+              {activeTab.label}响应曲线
+            </h2>
             <p
               style={{ color: "var(--m3-text-subtle)" }}
-              className="mt-0.5 text-[12px]"
+              className="mt-0.5 text-[11.5px]"
             >
               {activeTab.desc}
             </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1">
-            {CURVE_TABS.map((tab) => {
-              const active = tab.key === selectedKey;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  data-active={active ? "true" : "false"}
-                  onClick={() => setSelectedKey(tab.key)}
-                  style={{
-                    backgroundColor: active
-                      ? "var(--m3-primary)"
-                      : "var(--m3-surface-recessed)",
-                    color: active ? "var(--m3-on-primary)" : "var(--m3-text-muted)",
-                  }}
-                  className="m3-seg-btn px-3.5 py-1.5 text-[11.5px] font-semibold"
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
           </div>
         </div>
 
@@ -1130,24 +1137,11 @@ export function TuningView({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => updateHaptics({ enabled: !haptics.enabled })}
-              style={
-                haptics.enabled
-                  ? {
-                      backgroundColor: "var(--m3-primary)",
-                      color: "var(--m3-on-primary)",
-                    }
-                  : {
-                      backgroundColor: "var(--m3-surface-elevated)",
-                      color: "var(--m3-text-muted)",
-                    }
-              }
-              className="m3-morph-pill px-4 py-1.5 text-[12px] font-semibold"
-            >
-              {haptics.enabled ? "已开启" : "已关闭"}
-            </button>
+            <M3Switch
+              checked={haptics.enabled}
+              ariaLabel="XInput 盲操微震反馈"
+              onChange={() => updateHaptics({ enabled: !haptics.enabled })}
+            />
           </div>
 
           <div
@@ -1261,27 +1255,15 @@ export function TuningView({
               />
             </div>
 
-            <button
-              type="button"
-              onClick={() => updateRecenterDrag({ enabled: !recenterDrag.enabled })}
-              style={
-                recenterDrag.enabled
-                  ? {
-                      backgroundColor: "var(--m3-primary)",
-                      color: "var(--m3-on-primary)",
-                    }
-                  : {
-                      backgroundColor: "var(--m3-surface-card)",
-                      color: "var(--m3-text-muted)",
-                    }
-              }
-              className="m3-morph-pill px-4 py-1.5 text-[12px] font-semibold"
-            >
-              {recenterDrag.enabled ? "已开启" : "已关闭"}
-            </button>
+            <M3Switch
+              checked={recenterDrag.enabled}
+              ariaLabel="屏幕边缘分段重抓"
+              onChange={() => updateRecenterDrag({ enabled: !recenterDrag.enabled })}
+            />
           </div>
         </div>
       </motion.section>
+      </div>
     </div>
   );
 }

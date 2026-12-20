@@ -1,13 +1,10 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime, type RuntimeState } from "../../ipc";
-import { APP_VERSION } from "../../config/release";
 import { SPRING_SNAPPY } from "../../styles";
 import xdLogo from "../../assets/xd-logo.png";
 import {
   IconClose,
-  IconFocus,
-  IconGamepad,
   IconMinimize,
   IconMoon,
   IconPause,
@@ -20,6 +17,7 @@ export type ThemeMode = "light" | "dark";
 interface TitleBarProps {
   state: RuntimeState;
   theme: ThemeMode;
+  showBrand?: boolean;
   onToggleTheme: () => void;
   onToggleSuspend: () => void;
   suspending: boolean;
@@ -28,6 +26,7 @@ interface TitleBarProps {
 export function TitleBar({
   state,
   theme,
+  showBrand = false,
   onToggleTheme,
   onToggleSuspend,
   suspending,
@@ -57,141 +56,104 @@ export function TitleBar({
   };
 
   return (
-    <header
-      style={{ backgroundColor: "var(--m3-surface)" }}
-      className="flex h-[56px] shrink-0 items-center justify-between px-4 transition-colors duration-200 select-none"
-    >
-      {/* Left draggable brand area with custom cursive XD logo */}
+    <header className="flex h-[44px] shrink-0 items-center justify-between px-4 transition-colors duration-200 select-none">
+      {/* Open seamless draggable top expanse (shows subtle brand only when sidebar is collapsed) */}
       <div
         data-tauri-drag-region
-        className="flex h-full min-w-0 flex-1 items-center gap-3"
+        className="flex h-full min-w-0 flex-1 items-center gap-2.5"
       >
-        <img
-          src={xdLogo}
-          alt="XD"
-          draggable={false}
-          data-tauri-drag-region
-          className="h-8 w-8 shrink-0 rounded-[9px] shadow-[0_2px_8px_rgba(15,23,42,0.12)]"
-        />
-        <div data-tauri-drag-region className="flex min-w-0 items-baseline gap-2">
-          <span
-            data-tauri-drag-region
-            style={{ color: "var(--m3-text)" }}
-            className="truncate text-[14px] font-semibold tracking-tight"
-          >
-            XD Resolve
-          </span>
-          <span
-            data-tauri-drag-region
-            style={{ color: "var(--m3-text-subtle)" }}
-            className="hidden font-mono text-[11px] font-medium sm:inline"
-          >
-            v{APP_VERSION}
-          </span>
-        </div>
+        <AnimatePresence initial={false}>
+          {showBrand && (
+            <motion.div
+              key="collapsed-brand"
+              initial={{ opacity: 0, x: -6 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -6 }}
+              transition={SPRING_SNAPPY}
+              data-tauri-drag-region
+              className="flex items-center gap-2"
+            >
+              <img
+                src={xdLogo}
+                alt="XD"
+                draggable={false}
+                data-tauri-drag-region
+                className="h-5 w-5 shrink-0 rounded-[6px]"
+              />
+              <span
+                data-tauri-drag-region
+                style={{ color: "var(--m3-text)" }}
+                className="truncate text-[13px] font-semibold tracking-tight"
+              >
+                XD Resolve
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Right: status chips + Light/Dark toggle + primary suspend action + window controls */}
-      <div className="flex shrink-0 items-center gap-2">
-        {/* Read-only tonal status group */}
+      {/* Right: whisper-quiet borderless status + compact controls (Antigravity-style frameless chrome) */}
+      <div className="flex shrink-0 items-center gap-1.5">
+        {/* Quiet inline runtime dots (zero capsule box) */}
         <div
-          style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-          className="flex items-center gap-1 rounded-full p-1"
+          style={{ color: "var(--m3-text-subtle)" }}
+          className="mr-1 hidden items-center gap-3 text-[11.5px] sm:flex"
         >
-          <div className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px]">
+          <span className="inline-flex items-center gap-1.5">
             <span
               style={{
                 backgroundColor: state.controllerConnected
                   ? "var(--m3-ok-dot)"
                   : "var(--m3-text-subtle)",
               }}
-              className="h-2 w-2 rounded-full"
-            />
-            <IconGamepad
-              style={{ color: "var(--m3-text-muted)" }}
-              className="h-3.5 w-3.5"
+              className={`h-1.5 w-1.5 rounded-full ${
+                state.controllerConnected ? "" : "opacity-45"
+              }`}
             />
             <span
-              style={{ color: "var(--m3-text)" }}
+              style={{
+                color: state.controllerConnected
+                  ? "var(--m3-text-muted)"
+                  : "var(--m3-text-subtle)",
+              }}
               className="font-medium"
             >
               {state.controllerConnected ? "手柄已连接" : "手柄未连接"}
             </span>
-          </div>
+          </span>
 
-          <div className="hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] md:flex">
+          <span className="hidden items-center gap-1.5 md:inline-flex">
             <span
               style={{
                 backgroundColor: state.isResolveFocused
                   ? "var(--m3-primary)"
                   : "var(--m3-text-subtle)",
               }}
-              className="h-2 w-2 rounded-full"
-            />
-            <IconFocus
-              style={{ color: "var(--m3-text-muted)" }}
-              className="h-3.5 w-3.5"
+              className={`h-1.5 w-1.5 rounded-full ${
+                state.isResolveFocused ? "" : "opacity-45"
+              }`}
             />
             <span
-              style={{ color: "var(--m3-text)" }}
+              style={{
+                color: state.isResolveFocused
+                  ? "var(--m3-text-muted)"
+                  : "var(--m3-text-subtle)",
+              }}
               className="font-medium"
             >
               {state.isResolveFocused ? "Resolve 前台" : "等待聚焦"}
             </span>
-          </div>
+          </span>
         </div>
 
-        {/* Light / Dark Mode Expressive Switch */}
-        <motion.button
-          type="button"
-          whileHover={{ scale: 1.04 }}
-          whileTap={{ scale: 0.92 }}
-          transition={SPRING_SNAPPY}
-          onClick={onToggleTheme}
-          title={theme === "light" ? "切换为深色外观" : "切换为浅色外观"}
-          style={{
-            backgroundColor: "var(--m3-surface-recessed)",
-            color: "var(--m3-text)",
-          }}
-          className="m3-morph-pill flex h-8 items-center gap-1.5 px-3 text-[11.5px] font-medium hover:opacity-85"
-        >
-          <AnimatePresence mode="wait" initial={false}>
-            {theme === "light" ? (
-              <motion.span
-                key="sun"
-                initial={{ rotate: -65, opacity: 0, scale: 0.7 }}
-                animate={{ rotate: 0, opacity: 1, scale: 1 }}
-                exit={{ rotate: 65, opacity: 0, scale: 0.7 }}
-                transition={SPRING_SNAPPY}
-                className="flex items-center gap-1.5"
-              >
-                <IconSun className="h-3.5 w-3.5 text-[#D97706]" />
-                <span className="hidden sm:inline">浅色</span>
-              </motion.span>
-            ) : (
-              <motion.span
-                key="moon"
-                initial={{ rotate: 65, opacity: 0, scale: 0.7 }}
-                animate={{ rotate: 0, opacity: 1, scale: 1 }}
-                exit={{ rotate: -65, opacity: 0, scale: 0.7 }}
-                transition={SPRING_SNAPPY}
-                className="flex items-center gap-1.5"
-              >
-                <IconMoon className="h-3.5 w-3.5 text-[#60A5FA]" />
-                <span className="hidden sm:inline">深色</span>
-              </motion.span>
-            )}
-          </AnimatePresence>
-        </motion.button>
-
-        {/* Global suspend toggle */}
+        {/* Subtle Suspend / Active toggle */}
         <motion.button
           type="button"
           disabled={suspending}
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.96 }}
+          whileTap={{ scale: 0.95 }}
           transition={SPRING_SNAPPY}
           onClick={onToggleSuspend}
+          title={isSuspended ? "恢复手柄映射" : "暂停手柄映射"}
           style={
             isSuspended
               ? {
@@ -199,49 +161,88 @@ export function TitleBar({
                   color: "var(--m3-warn-text)",
                 }
               : {
-                  backgroundColor: "var(--m3-primary)",
-                  color: "var(--m3-on-primary)",
+                  backgroundColor: "var(--m3-ok-bg)",
+                  color: "var(--m3-ok-text)",
                 }
           }
-          className="m3-morph-pill flex h-8 items-center gap-1.5 px-3.5 text-[11.5px] font-semibold"
+          className="m3-morph-pill inline-flex h-7 cursor-pointer items-center gap-1.5 px-2.5 text-[11px] font-semibold transition-opacity hover:opacity-90"
         >
           {isSuspended ? (
             <>
-              <IconPlay className="h-3 w-3" />
-              <span>已挂起 · 恢复</span>
+              <IconPlay className="h-2.5 w-2.5" />
+              <span>已挂起</span>
             </>
           ) : (
             <>
-              <IconPause className="h-3 w-3" />
-              <span>映射运行中</span>
+              <IconPause className="h-2.5 w-2.5" />
+              <span>运行中</span>
             </>
           )}
         </motion.button>
 
-        {/* Window action buttons */}
-        <div
-          style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-          className="ml-0.5 flex items-center gap-0.5 rounded-full p-1"
+        {/* Borderless icon-only Light / Dark toggle */}
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.9 }}
+          transition={SPRING_SNAPPY}
+          onClick={onToggleTheme}
+          title={theme === "light" ? "切换为深色外观" : "切换为浅色外观"}
+          style={{ color: "var(--m3-text-muted)" }}
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[9px] transition-colors hover:bg-black/5 dark:hover:bg-white/10"
         >
-          <button
-            type="button"
-            title="最小化"
-            onClick={() => void handleMinimize()}
-            style={{ color: "var(--m3-text-muted)" }}
-            className="m3-morph-pill flex h-7 w-7 items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-          >
-            <IconMinimize className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="隐藏至系统托盘"
-            onClick={() => void handleCloseToTray()}
-            style={{ color: "var(--m3-text-muted)" }}
-            className="m3-morph-pill flex h-7 w-7 items-center justify-center hover:bg-[#EF4444]/16 hover:text-[#DC2626]"
-          >
-            <IconClose className="h-3.5 w-3.5" />
-          </button>
-        </div>
+          <AnimatePresence mode="wait" initial={false}>
+            {theme === "light" ? (
+              <motion.span
+                key="sun"
+                initial={{ rotate: -60, opacity: 0, scale: 0.7 }}
+                animate={{ rotate: 0, opacity: 1, scale: 1 }}
+                exit={{ rotate: 60, opacity: 0, scale: 0.7 }}
+                transition={SPRING_SNAPPY}
+                className="flex items-center justify-center"
+              >
+                <IconSun className="h-3.5 w-3.5 text-[#D97706]" />
+              </motion.span>
+            ) : (
+              <motion.span
+                key="moon"
+                initial={{ rotate: 60, opacity: 0, scale: 0.7 }}
+                animate={{ rotate: 0, opacity: 1, scale: 1 }}
+                exit={{ rotate: -60, opacity: 0, scale: 0.7 }}
+                transition={SPRING_SNAPPY}
+                className="flex items-center justify-center"
+              >
+                <IconMoon className="h-3.5 w-3.5 text-[#60A5FA]" />
+              </motion.span>
+            )}
+          </AnimatePresence>
+        </motion.button>
+
+        {/* Subtle divider before native frameless window controls */}
+        <span
+          style={{ backgroundColor: "var(--m3-grid-line)" }}
+          className="mx-0.5 h-3.5 w-[1px] opacity-75"
+          aria-hidden="true"
+        />
+
+        {/* Borderless Window Controls */}
+        <button
+          type="button"
+          title="最小化"
+          onClick={() => void handleMinimize()}
+          style={{ color: "var(--m3-text-muted)" }}
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[9px] transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+        >
+          <IconMinimize className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="隐藏至系统托盘"
+          onClick={() => void handleCloseToTray()}
+          style={{ color: "var(--m3-text-muted)" }}
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[9px] transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626]"
+        >
+          <IconClose className="h-3.5 w-3.5" />
+        </button>
       </div>
     </header>
   );

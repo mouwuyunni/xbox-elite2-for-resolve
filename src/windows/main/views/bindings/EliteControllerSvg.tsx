@@ -1,9 +1,13 @@
-import { memo, type KeyboardEvent } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { SPRING_SNAPPY } from "../../../../styles";
-import { clampSignedUnit, clampUnit, PADDLE_META } from "./controllerDiagramUtils";
+import { memo } from "react";
+import { clampSignedUnit, clampUnit } from "./controllerDiagramUtils";
+import {
+  STAGE_VIEWBOX_HEIGHT,
+  STAGE_VIEWBOX_WIDTH,
+  type ControllerSide,
+} from "./controllerStageConfig";
 
 export interface EliteControllerSvgProps {
+  side: ControllerSide;
   rawLx: number;
   rawLy: number;
   rawRx: number;
@@ -14,380 +18,710 @@ export interface EliteControllerSvgProps {
   rightDeadzone: number;
   triggerDeadzone: number;
   pressed: Set<string>;
+  selectedKey: string | null;
   hoveredKey: string | null;
   controllerConnected: boolean;
-  onHoverKey: (key: string | null) => void;
-  onSelectKey: (key: string) => void;
 }
 
 const PRIMARY = "var(--m3-primary)";
-const PURPLE = "var(--m3-tertiary)";
-// The white Core model stays monochrome in both application themes.
-const INK = "#191919";
-const SEAM = "#747474";
-const WHITE = "#fff";
-const EDGE = "var(--elite-edge)";
-const STICK_MAX_OFFSET = 14.5;
-const STICK_WELL_R = 34;
-const STICK_CAP_R = 24;
+const TERTIARY = "var(--m3-tertiary)";
+const STICK_MAX_OFFSET = 17;
+
+/**
+ * Canonical 800x550 silhouette (16:11) matching the ergonomic Xbox Elite Series 2 Core proportions.
+ * Center X = 400; width ~574px (113..687), height ~382px (90..472).
+ */
+const FRONT_SHELL_PATH = `
+  M 314 96 H 486
+  C 526 88 588 98 622 138
+  C 640 160 650 186 662 222
+  C 683 288 696 364 684 416
+  C 676 452 648 474 614 472
+  C 582 470 546 408 504 374
+  Q 492 365 466 365 H 334 Q 308 365 296 374
+  C 254 408 218 470 186 472
+  C 152 474 124 452 116 416
+  C 104 364 117 288 138 222
+  C 150 186 160 160 178 138
+  C 212 98 274 88 314 96 Z
+`;
+
+const FRONT_GRIP_LEFT_PATH = `
+  M 176 138
+  C 156 170 140 212 146 232
+  C 152 248 168 262 188 282
+  L 268 346
+  Q 286 359 294 375
+  L 196 482 H 92 V 130 Z
+`;
+
+const BACK_GRIP_LEFT_PATH = `
+  M 192 148
+  C 188 182 204 226 226 260
+  L 278 344
+  Q 290 362 296 378
+  L 194 484 H 92 V 136 Z
+`;
 
 const FACE_BUTTONS = [
-  { key: "Y", cx: 406, cy: 93 },
-  { key: "B", cx: 439, cy: 126 },
-  { key: "X", cx: 373, cy: 126 },
-  { key: "A", cx: 406, cy: 159 },
+  { key: "Y", cx: 552, cy: 159 },
+  { key: "B", cx: 591, cy: 198 },
+  { key: "A", cx: 552, cy: 237 },
+  { key: "X", cx: 513, cy: 198 },
 ] as const;
 
-// Front elevation. Reflect only the shell and hardware, never text or input vectors.
-const SHELL = `
-  M 213 43 H 347
-  C 371 36 420 42 447 72
-  C 461 88 468 108 477 135
-  C 494 185 524 263 519 303
-  Q 516 350 473 367
-  C 450 365 412 299 378 275
-  Q 371 271 349 271 H 211 Q 189 271 182 275
-  C 148 299 110 365 87 367
-  Q 44 350 41 303
-  C 36 263 66 185 83 135
-  C 92 108 99 88 113 72
-  C 140 42 189 36 213 43 Z`;
-const GRIP = `
-  M 113 72 C 102 91 82 128 85 146
-  C 86 156 95 164 108 178 L 172 251
-  Q 182 262 181 275 L 99 379 H 26 V 70 Z`;
+const DPAD_DIRECTIONS = [
+  { key: "DPAD_UP", angle: 0 },
+  { key: "DPAD_RIGHT", angle: 90 },
+  { key: "DPAD_DOWN", angle: 180 },
+  { key: "DPAD_LEFT", angle: 270 },
+] as const;
 
-const Chassis = memo(function Chassis() {
+function FrontView(props: Omit<EliteControllerSvgProps, "side">) {
+  const {
+    rawLx,
+    rawLy,
+    rawRx,
+    rawRy,
+    rawLt,
+    rawRt,
+    leftDeadzone,
+    rightDeadzone,
+    triggerDeadzone,
+    pressed,
+    selectedKey,
+    hoveredKey,
+    controllerConnected,
+  } = props;
+
+  const lx = clampSignedUnit(rawLx);
+  const ly = clampSignedUnit(rawLy);
+  const rx = clampSignedUnit(rawRx);
+  const ry = clampSignedUnit(rawRy);
+  const lt = clampUnit(rawLt);
+  const rt = clampUnit(rawRt);
+
+  const renderStick = (
+    id: "LS" | "RS",
+    cx: number,
+    cy: number,
+    sx: number,
+    sy: number,
+    dz: number
+  ) => {
+    const down = pressed.has(id);
+    const active = down || selectedKey === id || hoveredKey === id || Math.hypot(sx, sy) > dz;
+    const dx = sx * STICK_MAX_OFFSET;
+    const dy = -sy * STICK_MAX_OFFSET;
+    const dzRadius = Math.max(5, Math.min(0.45, dz) * 41);
+
+    return (
+      <g transform={`translate(${cx} ${cy})`}>
+        {/* Metallic recessed base ring */}
+        <circle
+          r="41"
+          fill="url(#elite-front-well)"
+          stroke={active ? PRIMARY : "var(--elite-metal-dark)"}
+          strokeOpacity={active ? 0.85 : 0.45}
+          strokeWidth={active ? 2 : 1.4}
+        />
+        <circle r="35" fill="var(--elite-well-bg)" stroke="var(--elite-metal-mid)" strokeWidth="1" />
+        {/* Subtle deadzone guide */}
+        <circle
+          r={dzRadius}
+          fill="none"
+          stroke={active ? PRIMARY : "var(--elite-metal-dark)"}
+          strokeOpacity={active ? 0.5 : 0.3}
+          strokeDasharray="2.5 2.5"
+          strokeWidth="1"
+        />
+        {/* Stem shadow */}
+        <line
+          x1="0"
+          y1="0"
+          x2={dx}
+          y2={dy}
+          stroke="var(--elite-stick-bottom)"
+          strokeOpacity="0.45"
+          strokeWidth="12"
+          strokeLinecap="round"
+        />
+        {/* Thumbstick cap */}
+        <g transform={`translate(${dx} ${dy}) scale(${down ? 0.92 : 1})`}>
+          <circle
+            r="28"
+            fill="url(#elite-front-stick)"
+            stroke={down ? PRIMARY : active ? PRIMARY : "rgba(255,255,255,0.22)"}
+            strokeWidth={down ? 2.4 : active ? 1.8 : 1}
+          />
+          {/* Knurled rim ring */}
+          <circle
+            r="24.5"
+            fill="none"
+            stroke="rgba(255,255,255,0.28)"
+            strokeWidth="2.2"
+            strokeDasharray="1.2 2.4"
+          />
+          {/* Concave inner dish */}
+          <circle
+            r="20"
+            fill={down ? PRIMARY : "var(--elite-stick-bottom)"}
+            fillOpacity={down ? 0.88 : 0.9}
+            stroke="rgba(255,255,255,0.12)"
+            strokeWidth="1"
+          />
+          <text
+            y="4"
+            textAnchor="middle"
+            fill="rgba(255,255,255,0.72)"
+            fontFamily="var(--font-mono)"
+            fontWeight="700"
+            fontSize="10.5"
+          >
+            {id}
+          </text>
+        </g>
+      </g>
+    );
+  };
+
+  const renderShoulder = (right: boolean) => {
+    const trigKey = right ? "RT" : "LT";
+    const bumpKey = right ? "RB" : "LB";
+    const v = right ? rt : lt;
+    const trigActive = pressed.has(trigKey) || v >= triggerDeadzone;
+    const bumpDown = pressed.has(bumpKey);
+
+    const triggerPath = "M 218 98 Q 226 70 254 66 Q 280 62 296 76 L 310 95 L 306 108 Z";
+    const bumperPath = "M 176 138 Q 186 112 218 98 C 248 86 286 80 306 90 L 318 99 V 111 C 288 103 214 110 176 138 Z";
+
+    return (
+      <g transform={right ? `translate(${STAGE_VIEWBOX_WIDTH} 0) scale(-1 1)` : undefined}>
+        {/* Trigger peeking above shoulder */}
+        <g transform={`translate(0 ${v * 7})`}>
+          <path
+            d={triggerPath}
+            fill="url(#elite-front-shell)"
+            stroke={trigActive ? PRIMARY : "var(--elite-shell-stroke)"}
+            strokeWidth={trigActive ? 2 : 1.3}
+          />
+          {v > 0.02 && (
+            <path
+              d={triggerPath}
+              fill={PRIMARY}
+              fillOpacity={0.22 + v * 0.45}
+            />
+          )}
+        </g>
+
+        {/* Shoulder Bumper */}
+        <g transform={`translate(0 ${bumpDown ? 3 : 0})`}>
+          <path
+            d={bumperPath}
+            fill={bumpDown ? PRIMARY : "url(#elite-front-shell)"}
+            stroke={bumpDown ? PRIMARY : "var(--elite-shell-stroke)"}
+            strokeWidth={bumpDown ? 2 : 1.35}
+          />
+          <path
+            d="M 192 121 Q 226 98 282 91"
+            fill="none"
+            stroke={bumpDown ? "rgba(255,255,255,0.55)" : "var(--elite-shell-seam)"}
+            strokeWidth="1.2"
+            strokeLinecap="round"
+          />
+        </g>
+      </g>
+    );
+  };
+
   return (
-    <g pointerEvents="none">
+    <g>
       <defs>
-        <clipPath id="elite-outline-clip">
-          <path d={SHELL} />
+        <filter id="elite-front-drop" x="-12%" y="-12%" width="124%" height="130%">
+          <feDropShadow dx="0" dy="14" stdDeviation="16" floodColor="var(--elite-shadow)" />
+        </filter>
+        <linearGradient id="elite-front-shell" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="var(--elite-shell-top)" />
+          <stop offset="100%" stopColor="var(--elite-shell-bottom)" />
+        </linearGradient>
+        <linearGradient id="elite-front-grip" x1="0" y1="0" x2="0.4" y2="1">
+          <stop offset="0%" stopColor="var(--elite-grip-top)" />
+          <stop offset="100%" stopColor="var(--elite-grip-bottom)" />
+        </linearGradient>
+        <linearGradient id="elite-front-metal" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="var(--elite-metal-light)" />
+          <stop offset="52%" stopColor="var(--elite-metal-mid)" />
+          <stop offset="100%" stopColor="var(--elite-metal-dark)" />
+        </linearGradient>
+        <radialGradient id="elite-front-well" cx="45%" cy="35%" r="65%">
+          <stop offset="0%" stopColor="var(--elite-metal-light)" />
+          <stop offset="100%" stopColor="var(--elite-metal-mid)" />
+        </radialGradient>
+        <radialGradient id="elite-front-stick" cx="38%" cy="30%" r="70%">
+          <stop offset="0%" stopColor="var(--elite-stick-top)" />
+          <stop offset="100%" stopColor="var(--elite-stick-bottom)" />
+        </radialGradient>
+        <clipPath id="elite-front-shell-clip">
+          <path d={FRONT_SHELL_PATH} />
         </clipPath>
       </defs>
 
-      <path d={SHELL} fill={WHITE} />
-      <g clipPath="url(#elite-outline-clip)">
-        <path d="M181 47 H379 L332 93 Q325 101 313 101 H247 Q235 101 228 93 Z"
-          fill="none" stroke={SEAM} strokeWidth="1.1" />
-        <path d="M213 48 H347" stroke={SEAM} />
+      {/* Triggers & Bumpers behind top shell */}
+      {renderShoulder(false)}
+      {renderShoulder(true)}
+
+      {/* Main White Core Chassis */}
+      <g filter="url(#elite-front-drop)">
+        <path d={FRONT_SHELL_PATH} fill="url(#elite-front-shell)" />
+      </g>
+
+      <g clipPath="url(#elite-front-shell-clip)">
+        {/* Top guide bezel recess */}
+        <path
+          d="M 284 96 H 516 L 464 156 Q 454 166 438 166 H 362 Q 346 166 336 156 Z"
+          fill="var(--elite-shell-bottom)"
+          fillOpacity="0.45"
+          stroke="var(--elite-shell-seam)"
+          strokeWidth="1.1"
+        />
+
+        {/* Curved rubberized dark grips (left & right mirrored) */}
         {[false, true].map((right) => (
-          <g key={String(right)} transform={right ? "translate(560 0) scale(-1 1)" : undefined}>
-            <path d={GRIP} fill={INK} stroke={INK} strokeWidth="1.6" />
-            <path d="M83 157 Q85 162 103 181 L168 254 Q176 263 176 273
-                     M87 361 C118 335 138 298 170 277
-                     M48 311 C42 273 65 205 78 165"
-              fill="none" stroke={WHITE} strokeOpacity=".65" strokeWidth="1" strokeLinecap="round" />
-            <path d="M111 82 Q137 51 190 52" fill="none" stroke={SEAM} />
+          <g
+            key={String(right)}
+            transform={right ? `translate(${STAGE_VIEWBOX_WIDTH} 0) scale(-1 1)` : undefined}
+          >
+            <path d={FRONT_GRIP_LEFT_PATH} fill="url(#elite-front-grip)" />
+            {/* Soft ergonomic specular crease */}
+            <path
+              d="M 148 238 C 166 258 214 300 264 342 Q 282 356 286 372"
+              fill="none"
+              stroke="var(--elite-grip-highlight)"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+            <path
+              d="M 132 410 C 126 364 136 298 156 250"
+              fill="none"
+              stroke="var(--elite-grip-highlight)"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+            />
           </g>
         ))}
-        <path d="M180 273 Q185 268 211 268 H349 Q375 268 380 273" fill="none" stroke={SEAM} />
+
+        {/* Bottom port trim */}
+        <path
+          d="M 296 365 Q 308 359 334 359 H 466 Q 492 359 504 365"
+          fill="none"
+          stroke="var(--elite-shell-seam)"
+          strokeWidth="1.2"
+        />
       </g>
-      <path d={SHELL} fill="none" stroke={EDGE} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
 
-      {/* The center pin, profile switch and three physical slots are not XInput buttons. */}
-      <circle cx="280" cy="126" r="1.9" fill={INK} />
-      <rect x="268" y="147" width="24" height="11" rx="5.5" fill={WHITE} stroke={SEAM} />
-    </g>
-  );
-});
+      {/* Outer crisp tonal contour */}
+      <path
+        d={FRONT_SHELL_PATH}
+        fill="none"
+        stroke="var(--elite-shell-stroke)"
+        strokeWidth="1.6"
+      />
 
-function Nexus({ connected }: { connected: boolean }) {
-  return (
-    <g pointerEvents="none">
-      <circle cx="280" cy="76" r="19.5" stroke={connected ? INK : SEAM} strokeWidth="1.2" fill={WHITE} />
-      <circle cx="280" cy="76" r="17.8" fill={INK} />
-      <path fill={WHITE} d="
-        M267 64 Q269 61 272 62 Q275 62 280 65 Q285 62 288 62 Q291 61 293 64
-        Q290 62 283 69 C290 77 295 85 292 89 Q291 84 280 75
-        Q269 84 268 89 C265 85 270 77 277 69 Q270 62 267 64 Z" />
-      {[197, 205, 213].map((y) => (
-        <rect key={y} x="274.5" y={y - 1.6} width="11" height="3.2" rx="1.6"
-          fill={INK} opacity={connected ? .95 : .57} />
-      ))}
-    </g>
-  );
-}
-
-type KeyEvents = Pick<EliteControllerSvgProps, "onHoverKey" | "onSelectKey">;
-
-// Place handlers on a stable group. Moving parts and the fixed hit area share one key.
-function keyTarget({ onHoverKey, onSelectKey }: KeyEvents, key: string, label: string) {
-  return {
-    role: "button",
-    tabIndex: 0,
-    "aria-label": label,
-    className: "cursor-pointer",
-    onMouseEnter: () => onHoverKey(key),
-    onMouseLeave: () => onHoverKey(null),
-    onClick: () => onSelectKey(key),
-    onKeyDown: (e: KeyboardEvent<SVGGElement>) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        onSelectKey(key);
-      }
-    },
-  };
-}
-
-const TRIGGER = "M142 45 Q146 30 161 26 Q177 22 187 27 L202 40 L201 51 Z";
-const BUMPER = "M111 75 Q116 56 139 45 C160 35 185 28 200 35 L213 42 V51 C193 45 137 50 111 75 Z";
-
-function Shoulder({
-  right, value, deadzone, pressed, hoveredKey, ...events
-}: KeyEvents & Pick<EliteControllerSvgProps, "pressed" | "hoveredKey"> & {
-  right: boolean;
-  value: number;
-  deadzone: number;
-}) {
-  const trigger = right ? "RT" : "LT";
-  const bumper = right ? "RB" : "LB";
-  const v = clampUnit(value);
-  const active = pressed.has(trigger) || v >= deadzone;
-  const down = pressed.has(bumper);
-  const clip = "elite-" + trigger;
-  return (
-    <g transform={right ? "translate(560 0) scale(-1 1)" : undefined}>
-      <g {...keyTarget(events, trigger, `编辑 ${trigger} 扳机`)}>
-        <rect x="139" y="10" width="63" height="24" fill="transparent" />
-        <defs>
-          <clipPath id={clip}><path d={TRIGGER} /></clipPath>
-          <clipPath id={clip + "-opening"}>
-            <path d="M138 46 C160 35 185 28 200 35 L206 38 V16 H138 Z" />
-          </clipPath>
-        </defs>
-        <g clipPath={`url(#${clip}-opening)`}>
-          <g transform={`translate(0 ${v * 6.5})`}>
-            <path d={TRIGGER} fill={WHITE} />
-            <g clipPath={`url(#${clip})`}>
-              <rect x="142" y="21" width={60 * v} height="30" fill={PRIMARY} opacity={active ? 1 : .55} />
-              <path d={`M${142 + 60 * deadzone} 24v19`} stroke={active ? WHITE : SEAM} strokeOpacity=".65" />
-            </g>
-            <path d={TRIGGER} fill="none" stroke={active || hoveredKey === trigger ? PRIMARY : INK}
-              strokeWidth={active || hoveredKey === trigger ? 2.5 : 1.2} />
-          </g>
-        </g>
+      {/* Xbox Nexus Guide Button */}
+      <g transform="translate(400 132)">
+        <circle
+          r="23"
+          fill="var(--elite-shell-top)"
+          stroke={controllerConnected ? PRIMARY : "var(--elite-shell-stroke)"}
+          strokeOpacity={controllerConnected ? 0.65 : 0.9}
+          strokeWidth="1.6"
+        />
+        <circle r="19.5" fill="var(--elite-grip-bottom)" />
+        <path
+          fill={controllerConnected ? "#FFFFFF" : "rgba(255,255,255,0.78)"}
+          d="M-13 -12 Q-10 -15 -6 -14 Q-2 -14 0 -11 Q2 -14 6 -14 Q10 -15 13 -12 Q9 -14 3 -6 C10 2 14 10 11 14 Q10 9 0 0 Q-10 9 -11 14 C-14 10 -10 2 -3 -6 Q-9 -14 -13 -12 Z"
+        />
       </g>
-      <g {...keyTarget(events, bumper, `编辑 ${bumper} 肩键`)}>
-        <path d="M108 76 Q118 41 198 35 L216 42 V61 Q145 56 112 85 Z" fill="transparent" />
-        <motion.g animate={{ y: down ? 3 : 0 }} transition={SPRING_SNAPPY}>
-          <path d={BUMPER} fill={down ? PRIMARY : WHITE}
-            stroke={down || hoveredKey === bumper ? PRIMARY : INK}
-            strokeWidth={down || hoveredKey === bumper ? 2.2 : 1.25} />
-          <path d="M122 60 Q147 42 184 37" fill="none" stroke={down ? WHITE : SEAM} />
-        </motion.g>
-      </g>
-    </g>
-  );
-}
 
-const PADDLES = [
-  { key: "LB", x: 227, y: 293, right: false, upper: true },
-  { key: "RB", x: 333, y: 293, right: true, upper: true },
-  { key: "LS", x: 167, y: 341, right: false, upper: false },
-  { key: "RS", x: 393, y: 341, right: true, upper: false },
-] as const;
-
-const UPPER_PADDLE = "M-23 -6 Q-20 -11 -13 -8 L-4 -4 L18 -4 Q24 -4 24 2 Q24 8 18 8 H-17 Q-26 8 -23 -6 Z";
-const LOWER_PADDLE = "M-22 2 L-3 -17 Q0 -20 6 -20 H21 Q25 -20 22 -15 L10 -10 L-7 11 Q-15 19 -22 13 Q-27 9 -22 2 Z";
-
-function Paddles(props: EliteControllerSvgProps) {
-  return PADDLES.map(({ key, x, y, right, upper }) => {
-    const down = props.pressed.has(key);
-    const hover = props.hoveredKey === key;
-    const { paddleCode, positionLabel } = PADDLE_META[key];
-    const color = down || hover ? PURPLE : EDGE;
-    return (
-      <g key={key} transform={`translate(${x} ${y})`}
-        {...keyTarget(props, key, `${positionLabel} ${paddleCode}（联动 ${key}）`)}>
-        <rect x="-28" y={upper ? -15 : -22} width="56" height={upper ? 34 : 44} fill="transparent" />
-        <motion.g
-          animate={{ scale: down ? 1.07 : hover ? 1.03 : 1, x: down ? (right ? -2 : 2) : 0 }}
-          style={{ transformOrigin: "0px 0px" }}
-          transition={SPRING_SNAPPY}
-        >
-          <path transform={right ? "scale(-1 1)" : undefined}
-            d={upper ? UPPER_PADDLE : LOWER_PADDLE}
-            stroke={color} strokeWidth={down || hover ? 2.4 : 1.6}
-            fill={down ? PURPLE : "none"} />
-        </motion.g>
-        <text x={(right ? -1 : 1) * (upper ? 40 : 28)} y={upper ? 4 : 9}
-          textAnchor="middle" fontFamily="var(--font-mono)" fontWeight="700" fontSize="13"
-          fill={down || hover ? PURPLE : "var(--m3-text-muted)"}>{paddleCode}</text>
-      </g>
-    );
-  });
-}
-
-function Thumbstick({
-  id, cx, cy, rawX, rawY, deadzone, pressed, hovered, ...events
-}: KeyEvents & {
-  id: "LS" | "RS";
-  cx: number;
-  cy: number;
-  rawX: number;
-  rawY: number;
-  deadzone: number;
-  pressed: boolean;
-  hovered: boolean;
-}) {
-  const x = clampSignedUnit(rawX);
-  const y = clampSignedUnit(rawY);
-  const dz = Math.min(.45, Math.max(.02, deadzone));
-  const dx = x * STICK_MAX_OFFSET;
-  const dy = -y * STICK_MAX_OFFSET;
-  const active = pressed || hovered || Math.hypot(x, y) > dz;
-  return (
-    <g transform={`translate(${cx} ${cy})`} {...keyTarget(events, id, `编辑 ${id} 摇杆按键`)}>
-      <circle r={STICK_WELL_R} fill={WHITE} stroke={active ? PRIMARY : INK} strokeWidth={active ? 3 : 1.5} />
-      <circle r="30" fill="#eee" stroke={INK} />
-      <circle r={Math.max(4, STICK_WELL_R * dz)} fill="none" strokeDasharray="2 2" stroke={active ? PRIMARY : SEAM} />
-      <line x2={dx} y2={dy} stroke={active ? PRIMARY : INK} strokeWidth="9" />
-      <circle cx={dx * .42} cy={dy * .42} r="22" fill={INK} stroke={active ? PRIMARY : SEAM} />
-      <motion.g
-        animate={{ x: dx, y: dy, scale: pressed ? .89 : hovered ? 1.03 : 1 }}
-        transition={pressed ? SPRING_SNAPPY : { type: "tween", duration: .045 }}
-        style={{ transformOrigin: "0px 0px" }}
-      >
-        <circle r={STICK_CAP_R} fill={INK} stroke={active ? PRIMARY : INK} strokeWidth={active ? 2 : 1} />
-        <circle r="21.5" fill="none" stroke={WHITE} strokeOpacity=".65" strokeWidth="2.2" strokeDasharray=".7 2.37" />
-        <circle r="18" fill={pressed ? PRIMARY : INK} stroke={WHITE} strokeOpacity=".65" />
-        <text y="4" textAnchor="middle" fill={WHITE} fontWeight="600" fontSize="11" fontFamily="var(--font-mono)">{id}</text>
-        <AnimatePresence>
-          {pressed && [0, 1].map((i) => (
-            <motion.circle key={i} r={STICK_CAP_R} fill="none" pointerEvents="none"
-              stroke={i ? PURPLE : PRIMARY} strokeWidth={i ? 1.3 : 1.8}
-              initial={{ scale: .9, opacity: .85 }} animate={{ scale: i ? 1.75 : 2.15, opacity: 0 }}
-              exit={{ opacity: 0 }} transition={{ duration: i ? .34 : .48, ease: "easeOut" }} />
-          ))}
-        </AnimatePresence>
-      </motion.g>
-    </g>
-  );
-}
-
-const DIRECTIONS = [
-  { key: "DPAD_UP", angle: 0, label: "上" },
-  { key: "DPAD_RIGHT", angle: 90, label: "右" },
-  { key: "DPAD_DOWN", angle: 180, label: "下" },
-  { key: "DPAD_LEFT", angle: 270, label: "左" },
-] as const;
-
-const Disc = memo(function Disc() {
-  return (
-    <g pointerEvents="none">
-      {Array.from({ length: 16 }, (_, i) => (
-        <path key={i} transform={`rotate(${i * 22.5})`}
-          d={i % 4 ? "M0 -43v-3" : "M0 -43v-5"} stroke={SEAM} strokeWidth={i % 4 ? 1 : 1.6} />
+      {/* Center Status Dot, Profile Button & 3 Profile LEDs */}
+      <circle cx="400" cy="198" r="2.2" fill="var(--elite-metal-dark)" />
+      <rect
+        x="386"
+        y="218"
+        width="28"
+        height="11"
+        rx="5.5"
+        fill="var(--elite-cap-bg)"
+        stroke="var(--elite-shell-stroke)"
+        strokeWidth="1.1"
+      />
+      {[264, 275, 286].map((y, i) => (
+        <rect
+          key={y}
+          x="393"
+          y={y}
+          width="14"
+          height="4"
+          rx="2"
+          fill={controllerConnected && i === 0 ? PRIMARY : "var(--elite-metal-dark)"}
+          fillOpacity={controllerConnected && i === 0 ? 0.95 : 0.45}
+        />
       ))}
-      <circle r="40" fill={WHITE} />
-      <circle r="37" fill="#efefef" stroke={SEAM} />
-      {/* Four radial faces meet a square center. The corner facets stay unshaded. */}
-      {[0, 90, 180, 270].map((angle) => (
-        <path key={angle} transform={`rotate(${angle})`}
-          d="M-13 -34.64 A37 37 0 0 1 13 -34.64 V-13 H-13 Z"
-          fill={WHITE} stroke={SEAM} strokeWidth="1.1" />
-      ))}
-    </g>
-  );
-});
 
-function Dpad(props: EliteControllerSvgProps) {
-  const active = DIRECTIONS.some(({ key }) => props.pressed.has(key) || props.hoveredKey === key);
-  return (
-    <g transform="translate(215 205)">
-      <Disc />
-      <circle r="40" fill="none" stroke={active ? PRIMARY : INK} strokeWidth={active ? 2.4 : 1.6} />
-      {DIRECTIONS.map(({ key, label, angle }) => {
-        const down = props.pressed.has(key);
-        const hover = props.hoveredKey === key;
-        return (
-          <g key={key} transform={`rotate(${angle})`} {...keyTarget(props, key, `编辑十字键${label}`)}>
-            <path d="M0 0 L-29 -29 A41 41 0 0 1 29 -29 Z" fill="transparent" />
-            <motion.path
-              d="M-13 -35.7 A38 38 0 0 1 13 -35.7 V-13 H-13 Z"
-              animate={{ y: down ? 1.6 : 0 }} transition={SPRING_SNAPPY}
-              fill={PRIMARY} fillOpacity={down ? .96 : hover ? .35 : 0}
-              stroke={down || hover ? PRIMARY : "none"} strokeWidth="1.8" />
-          </g>
-        );
-      })}
-    </g>
-  );
-}
-
-const CENTER_KEYS = [
-  { key: "VIEW", cx: 244, label: "视图键" },
-  { key: "MENU", cx: 316, label: "菜单键" },
-] as const;
-
-const ANCHORS = [
-  ["LT", 152, 28], ["LB", 115, 64], ["LS", 118, 126], ["DPAD", 174, 205],
-  ["VIEW", 244, 113], ["MENU", 316, 113],
-  ["RT", 408, 28], ["RB", 445, 64], ["ABXY", 457, 126], ["RS", 381, 201],
-] as const;
-
-export const EliteControllerSvg = memo(function EliteControllerSvg(props: EliteControllerSvgProps) {
-  const {
-    rawLx, rawLy, rawRx, rawRy, rawLt, rawRt, leftDeadzone, rightDeadzone,
-    triggerDeadzone, pressed, hoveredKey, controllerConnected, onHoverKey, onSelectKey,
-  } = props;
-  const events = { onHoverKey, onSelectKey };
-  return (
-    <svg viewBox="0 0 560 392" className="h-auto w-full select-none overflow-visible"
-      aria-label="Xbox 精英二代实时按键图">
-      <Chassis />
-      <Paddles {...props} />
-      {[false, true].map((right) => (
-        <Shoulder key={String(right)} right={right} value={right ? rawRt : rawLt}
-          deadzone={triggerDeadzone} pressed={pressed} hoveredKey={hoveredKey} {...events} />
-      ))}
-      <Nexus connected={controllerConnected} />
-      {CENTER_KEYS.map(({ key, cx, label }) => {
+      {/* View & Menu buttons */}
+      {[
+        { key: "VIEW", cx: 352 },
+        { key: "MENU", cx: 448 },
+      ].map(({ key, cx }) => {
         const down = pressed.has(key);
-        const hover = hoveredKey === key;
         return (
-          <g key={key} transform={`translate(${cx} 126)`} {...keyTarget(events, key, `编辑 ${key} ${label}`)}>
-            <circle r="15" fill="transparent" />
-            <motion.g
-              animate={{ y: down ? 2 : 0, scale: down ? .9 : hover ? 1.08 : 1 }}
-              transition={SPRING_SNAPPY} style={{ transformOrigin: "0px 0px" }}
-            >
-              <circle r="11" fill={down ? PRIMARY : WHITE} stroke={down || hover ? PRIMARY : INK}
-                strokeWidth={down || hover ? 2 : 1} />
-              <path d={key === "VIEW" ? "M-3 1H-5V-5H2V-3 M-1 -1H6V5H-1Z" : "M-5 -4H5 M-5 0H5 M-5 4H5"}
-                fill="none" stroke={down ? WHITE : INK} strokeWidth="1.4" strokeLinecap="round" />
-            </motion.g>
+          <g key={key} transform={`translate(${cx} 200) scale(${down ? 0.92 : 1})`}>
+            <circle
+              r="14.5"
+              fill={down ? PRIMARY : "var(--elite-cap-bg)"}
+              stroke={down ? PRIMARY : "var(--elite-shell-stroke)"}
+              strokeWidth="1.4"
+            />
+            <path
+              d={
+                key === "VIEW"
+                  ? "M-4 1.5H-6.5V-5.5H1.5V-3 M-1.5 -1.5H6.5V5.5H-1.5Z"
+                  : "M-5.5 -4H5.5 M-5.5 0H5.5 M-5.5 4H5.5"
+              }
+              fill="none"
+              stroke={down ? "#FFFFFF" : "var(--elite-cap-text)"}
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
           </g>
         );
       })}
-      <Thumbstick id="LS" cx={154} cy={126} rawX={rawLx} rawY={rawLy} deadzone={leftDeadzone}
-        pressed={pressed.has("LS")} hovered={hoveredKey === "LS"} {...events} />
-      <Thumbstick id="RS" cx={345} cy={201} rawX={rawRx} rawY={rawRy} deadzone={rightDeadzone}
-        pressed={pressed.has("RS")} hovered={hoveredKey === "RS"} {...events} />
-      <Dpad {...props} />
+
+      {/* 9-Faceted Brushed Metal D-Pad */}
+      <g transform="translate(318 294)">
+        <circle
+          r="46"
+          fill="url(#elite-front-metal)"
+          stroke="var(--elite-metal-dark)"
+          strokeOpacity="0.6"
+          strokeWidth="1.4"
+        />
+        <circle r="41" fill="var(--elite-metal-mid)" fillOpacity="0.45" />
+        {/* Metallic faceted cross arms + center dish */}
+        {DPAD_DIRECTIONS.map(({ key, angle }) => {
+          const down = pressed.has(key);
+          return (
+            <path
+              key={key}
+              transform={`rotate(${angle})`}
+              d="M -15 -39 A 41 41 0 0 1 15 -39 L 13 -13 H -13 Z"
+              fill={down ? PRIMARY : "var(--elite-metal-light)"}
+              fillOpacity={down ? 0.85 : 0.85}
+              stroke="var(--elite-metal-dark)"
+              strokeOpacity="0.42"
+              strokeWidth="1"
+            />
+          );
+        })}
+        <rect
+          x="-13"
+          y="-13"
+          width="26"
+          height="26"
+          rx="3"
+          fill="var(--elite-metal-mid)"
+          stroke="var(--elite-metal-dark)"
+          strokeOpacity="0.38"
+          strokeWidth="1"
+        />
+      </g>
+
+      {/* Left & Right Thumbsticks */}
+      {renderStick("LS", 248, 198, lx, ly, leftDeadzone)}
+      {renderStick("RS", 482, 294, rx, ry, rightDeadzone)}
+
+      {/* Clear Glossy ABXY Buttons */}
       {FACE_BUTTONS.map(({ key, cx, cy }) => {
         const down = pressed.has(key);
-        const hover = hoveredKey === key;
         return (
-          <g key={key} transform={`translate(${cx} ${cy})`} {...keyTarget(events, key, `编辑 ${key} 键`)}>
-            <circle r="19" fill={down ? INK : "transparent"} />
-            <motion.g
-              animate={{ y: down ? 2.2 : 0, scale: down ? .9 : hover ? 1.07 : 1 }}
-              transition={SPRING_SNAPPY} style={{ transformOrigin: "0px 0px" }}
+          <g key={key} transform={`translate(${cx} ${cy}) scale(${down ? 0.91 : 1})`}>
+            <circle
+              r="19"
+              fill={down ? PRIMARY : "var(--elite-cap-bg)"}
+              stroke={down ? PRIMARY : "var(--elite-metal-dark)"}
+              strokeOpacity={down ? 1 : 0.55}
+              strokeWidth="1.5"
+            />
+            <circle
+              r="15.5"
+              fill="none"
+              stroke="rgba(255,255,255,0.65)"
+              strokeWidth="1"
+            />
+            <text
+              y="6"
+              textAnchor="middle"
+              fontSize="16"
+              fontWeight="700"
+              fill={down ? "#FFFFFF" : "var(--elite-cap-text)"}
             >
-              <circle r="16.5" fill={WHITE} stroke={INK} strokeWidth={hover || down ? 2.6 : 1.5} />
-              <text y="5.75" textAnchor="middle" fontSize="17" fontWeight="650" fill={INK}>{key}</text>
-            </motion.g>
+              {key}
+            </text>
           </g>
         );
       })}
-      {/* Keep measurement independent of stick travel, spring transforms and hover. */}
-      <g pointerEvents="none" fill="transparent">
-        {ANCHORS.map(([key, cx, cy]) => (
-          <circle key={key} data-ctrl-anchor={key} cx={cx} cy={cy} r="2" />
-        ))}
+    </g>
+  );
+}
+
+function BackView(props: Omit<EliteControllerSvgProps, "side">) {
+  const { rawLt, rawRt, triggerDeadzone, pressed, selectedKey, hoveredKey } = props;
+  const lt = clampUnit(rawLt);
+  const rt = clampUnit(rawRt);
+
+  // Rear view mirrors left/right: left side = RT/RB/P1/P2, right side = LT/LB/P3/P4
+  const renderRearShoulder = (isRightSideOfBack: boolean) => {
+    const trigKey = isRightSideOfBack ? "LT" : "RT";
+    const bumpKey = isRightSideOfBack ? "LB" : "RB";
+    const v = isRightSideOfBack ? lt : rt;
+    const trigActive = pressed.has(trigKey) || v >= triggerDeadzone;
+    const bumpDown = pressed.has(bumpKey);
+
+    const triggerPath = "M 218 112 Q 224 68 256 64 Q 286 64 298 88 L 306 114 Z";
+    const bumperPath = "M 182 146 Q 196 118 228 106 C 254 98 286 96 306 106 L 314 122 C 276 116 218 124 182 146 Z";
+
+    return (
+      <g
+        transform={
+          isRightSideOfBack ? `translate(${STAGE_VIEWBOX_WIDTH} 0) scale(-1 1)` : undefined
+        }
+      >
+        <g transform={`translate(0 ${v * 6})`}>
+          <path
+            d={triggerPath}
+            fill="url(#elite-back-shell)"
+            stroke={trigActive ? PRIMARY : "var(--elite-shell-stroke)"}
+            strokeWidth={trigActive ? 2 : 1.35}
+          />
+          {v > 0.02 && (
+            <path d={triggerPath} fill={PRIMARY} fillOpacity={0.22 + v * 0.45} />
+          )}
+        </g>
+        <g transform={`translate(0 ${bumpDown ? 3 : 0})`}>
+          <path
+            d={bumperPath}
+            fill={bumpDown ? PRIMARY : "url(#elite-back-shell)"}
+            stroke={bumpDown ? PRIMARY : "var(--elite-shell-stroke)"}
+            strokeWidth={bumpDown ? 2 : 1.3}
+          />
+        </g>
       </g>
+    );
+  };
+
+  const renderPaddle = (
+    paddleCode: "P1" | "P2" | "P3" | "P4",
+    linkedKey: string,
+    rightSideOfBack: boolean,
+    upper: boolean
+  ) => {
+    const down = pressed.has(linkedKey);
+    const active = down || selectedKey === linkedKey || hoveredKey === linkedKey;
+
+    // Drawn in left-of-back space (P1/P2), mirrored horizontally around X=400 for right-of-back (P3/P4)
+    const upperPath =
+      "M 342 268 H 276 Q 262 268 260 280 Q 260 292 276 292 H 342 Q 348 292 348 280 Q 348 268 342 268 Z";
+    const lowerPath =
+      "M 342 308 H 286 Q 272 308 262 320 L 240 356 Q 234 368 246 374 Q 258 378 268 366 L 288 334 Q 294 326 308 326 H 342 Q 348 326 348 317 Q 348 308 342 308 Z";
+
+    const labelX = rightSideOfBack ? (upper ? 444 : 444) : (upper ? 356 : 356);
+    const labelY = upper ? 284 : 321;
+
+    return (
+      <g key={paddleCode}>
+        <g
+          transform={
+            rightSideOfBack ? `translate(${STAGE_VIEWBOX_WIDTH} 0) scale(-1 1)` : undefined
+          }
+        >
+          <path
+            d={upper ? upperPath : lowerPath}
+            fill={down ? TERTIARY : "url(#elite-back-paddle)"}
+            stroke={active ? TERTIARY : "var(--elite-metal-dark)"}
+            strokeWidth={active ? 2.2 : 1.4}
+          />
+          {/* Subtle brushed metal bevel */}
+          {!down && (
+            <path
+              d={upper ? "M 272 275 H 338" : "M 284 315 H 338"}
+              stroke="rgba(255,255,255,0.55)"
+              strokeWidth="1.2"
+              strokeLinecap="round"
+            />
+          )}
+        </g>
+        <text
+          x={labelX}
+          y={labelY}
+          textAnchor="middle"
+          fontFamily="var(--font-mono)"
+          fontWeight="700"
+          fontSize="10.5"
+          fill={active ? TERTIARY : "var(--m3-text-subtle)"}
+        >
+          {paddleCode}
+        </text>
+      </g>
+    );
+  };
+
+  return (
+    <g>
+      <defs>
+        <filter id="elite-back-drop" x="-12%" y="-12%" width="124%" height="130%">
+          <feDropShadow dx="0" dy="14" stdDeviation="16" floodColor="var(--elite-shadow)" />
+        </filter>
+        <linearGradient id="elite-back-shell" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="var(--elite-shell-top)" />
+          <stop offset="100%" stopColor="var(--elite-shell-bottom)" />
+        </linearGradient>
+        <linearGradient id="elite-back-grip" x1="0" y1="0" x2="0.4" y2="1">
+          <stop offset="0%" stopColor="var(--elite-grip-top)" />
+          <stop offset="100%" stopColor="var(--elite-grip-bottom)" />
+        </linearGradient>
+        <linearGradient id="elite-back-paddle" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="var(--elite-metal-light)" />
+          <stop offset="55%" stopColor="var(--elite-metal-mid)" />
+          <stop offset="100%" stopColor="var(--elite-metal-dark)" />
+        </linearGradient>
+        <clipPath id="elite-back-shell-clip">
+          <path d={FRONT_SHELL_PATH} />
+        </clipPath>
+      </defs>
+
+      {/* Rear Triggers & Bumpers */}
+      {renderRearShoulder(false)}
+      {renderRearShoulder(true)}
+
+      {/* Main Rear Shell */}
+      <g filter="url(#elite-back-drop)">
+        <path d={FRONT_SHELL_PATH} fill="url(#elite-back-shell)" />
+      </g>
+
+      <g clipPath="url(#elite-back-shell-clip)">
+        {/* Rear rubber grips wrapping sides */}
+        {[false, true].map((right) => (
+          <g
+            key={String(right)}
+            transform={right ? `translate(${STAGE_VIEWBOX_WIDTH} 0) scale(-1 1)` : undefined}
+          >
+            <path d={BACK_GRIP_LEFT_PATH} fill="url(#elite-back-grip)" />
+            <path
+              d="M 196 164 C 194 198 212 240 238 278 L 284 352"
+              fill="none"
+              stroke="var(--elite-grip-highlight)"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </g>
+        ))}
+
+        {/* Subtle recessed backplate */}
+        <rect
+          x="306"
+          y="160"
+          width="188"
+          height="198"
+          rx="22"
+          fill="var(--elite-shell-bottom)"
+          fillOpacity="0.4"
+          stroke="var(--elite-shell-seam)"
+          strokeOpacity="0.65"
+          strokeWidth="1.1"
+        />
+      </g>
+
+      {/* Outer crisp tonal contour */}
+      <path
+        d={FRONT_SHELL_PATH}
+        fill="none"
+        stroke="var(--elite-shell-stroke)"
+        strokeWidth="1.6"
+      />
+
+      {/* Top subtle XBOX wordmark */}
+      <text
+        x="400"
+        y="126"
+        textAnchor="middle"
+        fontFamily="var(--font-sans)"
+        fontWeight="700"
+        fontSize="11"
+        letterSpacing="3"
+        fill="var(--elite-metal-dark)"
+        opacity="0.65"
+      >
+        XBOX
+      </text>
+
+      {/* Dual 3-step Hair-Trigger Lock Sliders */}
+      {[286, 514].map((x) => (
+        <g key={x} transform={`translate(${x} 222)`}>
+          <rect
+            x="-7"
+            y="-16"
+            width="14"
+            height="32"
+            rx="7"
+            fill="var(--elite-well-bg)"
+            stroke="var(--elite-shell-seam)"
+            strokeWidth="1.1"
+          />
+          <circle cy="-7" r="4.5" fill="var(--elite-grip-bottom)" />
+        </g>
+      ))}
+
+      {/* 4 Magnetic Charging Contacts & Center Serial Slot */}
+      {[376, 392, 408, 424].map((x) => (
+        <circle
+          key={x}
+          cx={x}
+          cy="242"
+          r="3.2"
+          fill="var(--elite-metal-dark)"
+          opacity="0.6"
+        />
+      ))}
+      <rect
+        x="386"
+        y="302"
+        width="28"
+        height="5"
+        rx="2.5"
+        fill="var(--elite-metal-dark)"
+        opacity="0.45"
+      />
+
+      {/* 4 Brushed Metal Paddles: P1 (RB), P2 (RS) on left; P3 (LB), P4 (LS) on right */}
+      {renderPaddle("P1", "RB", false, true)}
+      {renderPaddle("P2", "RS", false, false)}
+      {renderPaddle("P3", "LB", true, true)}
+      {renderPaddle("P4", "LS", true, false)}
+    </g>
+  );
+}
+
+export const EliteControllerSvg = memo(function EliteControllerSvg(
+  props: EliteControllerSvgProps
+) {
+  const { side, ...rest } = props;
+  return (
+    <svg
+      viewBox={`0 0 ${STAGE_VIEWBOX_WIDTH} ${STAGE_VIEWBOX_HEIGHT}`}
+      className="pointer-events-none h-full w-full select-none"
+      aria-hidden="true"
+    >
+      {side === "front" ? <FrontView {...rest} /> : <BackView {...rest} />}
     </svg>
   );
 });
