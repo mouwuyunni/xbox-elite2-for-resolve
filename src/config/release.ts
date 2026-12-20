@@ -6,7 +6,7 @@ import {
 
 export type { UpdateCheckResult, UpdateProgressEvent };
 
-export const APP_VERSION = "0.2.4";
+export const APP_VERSION = "0.2.5";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -24,6 +24,15 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.2.5",
+    date: "2026-12-20",
+    items: [
+      { kind: "优化", text: "全站升级 2025 Material 3 Expressive 视觉语言：采用极净中性冷灰白与高纯电光蓝配色，引入 10 瓣花瓣主控大按钮、正弦波浪进度条与饱满现代开关，并优化中英统一字重与排版" },
+      { kind: "优化", text: "重构通顶极简侧栏与 44px 无边界轻顶栏，移除多余的窗口标题外框与重胶囊包裹，为配置画布释放更大视觉空间" },
+      { kind: "优化", text: "键位映射页重构为无界开放画布：支持「手柄视图 / 列表视图」二选一与「正面 / 背面 · 背键」翻转，替换为透明去背归一化 Xbox 精英二代 Core 正/背面高清图并精准校准全部热区与聚光极细引线" },
+    ],
+  },
   {
     version: "v0.2.4",
     date: "2026-12-12",
