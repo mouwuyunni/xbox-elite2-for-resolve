@@ -41,25 +41,25 @@ const STICK_RETICLE_MAX = 18;
  * Works identically for both the M3 vector backdrop and future Blender orthographic renders.
  */
 const FRONT_LEADER_ANCHORS: ReadonlyArray<readonly [string, number, number]> = [
-  ["LT", 262, 58],
-  ["LB", 196, 90],
+  ["LT", 262, 54],
+  ["LB", 196, 96],
   ["LS", 188, 175],
   ["DPAD", 262, 281],
   ["VIEW", 353, 160],
   ["MENU", 447, 160],
-  ["RT", 538, 58],
-  ["RB", 604, 90],
+  ["RT", 538, 54],
+  ["RB", 604, 96],
   ["ABXY", 632, 177],
   ["RS", 528, 273],
 ];
 
 const BACK_LEADER_ANCHORS: ReadonlyArray<readonly [string, number, number]> = [
-  ["BACK_RT", 194, 88],
   ["BACK_RB", 266, 68],
+  ["BACK_RT", 194, 88],
   ["P1", 276, 278],
   ["P2", 276, 310],
-  ["BACK_LT", 606, 88],
   ["BACK_LB", 534, 68],
+  ["BACK_LT", 606, 88],
   ["P3", 524, 278],
   ["P4", 524, 310],
 ];
@@ -104,8 +104,8 @@ export const EliteControllerStage = memo(function EliteControllerStage(
     if (pressed.has(spot.buttonKey)) return true;
     if (spot.buttonKey === "LT" && lt >= triggerDeadzone) return true;
     if (spot.buttonKey === "RT" && rt >= triggerDeadzone) return true;
-    if (spot.buttonKey === "LS" && Math.hypot(lx, ly) > leftDeadzone) return true;
-    if (spot.buttonKey === "RS" && Math.hypot(rx, ry) > rightDeadzone) return true;
+    if (!spot.isPaddle && spot.buttonKey === "LS" && Math.hypot(lx, ly) > leftDeadzone) return true;
+    if (!spot.isPaddle && spot.buttonKey === "RS" && Math.hypot(rx, ry) > rightDeadzone) return true;
     return false;
   };
 
@@ -232,11 +232,11 @@ export const EliteControllerStage = memo(function EliteControllerStage(
                     <circle r={spot.rx + 5} fill="transparent" />
                   ) : (
                     <rect
-                      x={-(spot.rx + 5)}
-                      y={-(spot.ry + 5)}
-                      width={(spot.rx + 5) * 2}
-                      height={(spot.ry + 5) * 2}
-                      rx={spot.ry + 5}
+                      x={-(spot.rx + 2)}
+                      y={-(spot.ry + 2)}
+                      width={(spot.rx + 2) * 2}
+                      height={(spot.ry + 2) * 2}
+                      rx={spot.ry + 2}
                       fill="transparent"
                     />
                   )}

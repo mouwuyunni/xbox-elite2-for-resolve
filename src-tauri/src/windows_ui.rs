@@ -10,8 +10,8 @@ use windows::Win32::{
         MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     },
     UI::WindowsAndMessaging::{
-        GetWindowRect, SetWindowPos, ShowWindowAsync, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+        GetWindowRect, IsIconic, IsWindowVisible, SetWindowPos, ShowWindowAsync,
+        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
     },
 };
 
@@ -29,7 +29,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Query the HWND directly. A synchronous WebviewWindow query from the input
+// worker could block while the UI thread is joining that same worker.
+#[derive(Clone, Copy)]
+pub(crate) struct MainWindow(usize);
+
+impl MainWindow {
+    pub(crate) fn new(handle: *mut std::ffi::c_void) -> Self {
+        Self(handle as usize)
+    }
+
+    pub(crate) fn is_presented(self) -> bool {
+        let hwnd = native(self.0);
+        unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+    }
+}
+
 pub(crate) struct OverlayWindows {
+    pub(crate) main: MainWindow,
     hud: usize,
     halo: usize,
     hud_visible: bool,
@@ -40,9 +57,13 @@ pub(crate) struct OverlayWindows {
 
 impl OverlayWindows {
     pub(crate) fn configure(app: &App) -> tauri::Result<Self> {
+        let main = app
+            .get_webview_window("main")
+            .ok_or(tauri::Error::WindowNotFound)?;
         let hud = configure_overlay(app, "hud", 360.0, 48.0)?;
         let halo = configure_overlay(app, "cursor-halo", 64.0, 64.0)?;
         Ok(Self {
+            main: MainWindow::new(main.hwnd()?.0),
             hud,
             halo,
             hud_visible: false,
@@ -244,6 +265,23 @@ fn toggle_main(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_window_has_a_minimum_size_below_its_initial_size() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = config["app"]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["label"] == "main")
+            .unwrap();
+        assert_eq!(main["minWidth"], 880);
+        assert_eq!(main["minHeight"], 620);
+        assert!(main["width"].as_u64().unwrap() >= 880);
+        assert!(main["height"].as_u64().unwrap() >= 620);
+    }
+
     #[test]
     fn hud_uses_work_area_origin_actual_size_and_calibration_fallback() {
         let work = RECT {

@@ -164,6 +164,17 @@ fn native_hit_testing_ignores_transparent_halo_and_blocks_covering_windows() {
             None,
         );
         assert!(!second.target().hits_editing_client(point));
+
+        // Exercise the telemetry gate on a real HWND without touching the input desktop.
+        let window = crate::windows_ui::MainWindow::new(main.0 .0);
+        assert!(window.is_presented());
+        let _ = ShowWindow(main.0, SW_HIDE);
+        assert!(!window.is_presented());
+        let _ = ShowWindow(main.0, SW_SHOWMINNOACTIVE);
+        assert!(IsWindowVisible(main.0).as_bool() && IsIconic(main.0).as_bool());
+        assert!(!window.is_presented());
+        let _ = ShowWindow(main.0, SW_RESTORE);
+        assert!(window.is_presented());
     })
     .join()
     .unwrap();

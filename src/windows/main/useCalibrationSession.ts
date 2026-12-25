@@ -153,7 +153,13 @@ export function useCalibrationSession({
             activePickTargetRef.current = null;
             activePickSessionRef.current = null;
           }
-          void ipc.cancelCoordPick().catch(() => {});
+          // Only cancel backend calibration if no newer pick session has taken over.
+          if (
+            activePickSessionRef.current === null &&
+            currentItemRef.current === null
+          ) {
+            void ipc.cancelCoordPick().catch(() => {});
+          }
           return;
         }
         setPendingPick({
@@ -358,16 +364,36 @@ export function useCalibrationSession({
           resetSessionLocal();
           return;
         }
-        const nextItem = queueRef.current.shift();
-        setGuidedQueueRemaining(queueRef.current.length);
-        if (nextItem) {
+        if (queueRef.current.length > 0) {
+          setGuidedQueueRemaining(queueRef.current.length);
           clearScheduledAdvance();
           nextTimerRef.current = window.setTimeout(() => {
             nextTimerRef.current = null;
-            if (sessionIdRef.current !== activeSession) return;
+            if (
+              sessionIdRef.current !== activeSession ||
+              isGuidedPausedRef.current
+            ) {
+              return;
+            }
+            const nextItem = queueRef.current.shift();
+            setGuidedQueueRemaining(queueRef.current.length);
+            if (!nextItem) {
+              advancingRef.current = false;
+              sawCalibratingRef.current = false;
+              isGuidedSessionRef.current = false;
+              isGuidedPausedRef.current = false;
+              setIsGuidedSession(false);
+              setIsGuidedPaused(false);
+              setGuidedTotal(0);
+              setGuidedCompleted(0);
+              setNextGuidedItem(null);
+              setPendingPick(null);
+              return;
+            }
             void startStep(nextItem.slot, nextItem.field, activeSession);
           }, 180);
         } else {
+          setGuidedQueueRemaining(0);
           advancingRef.current = false;
           sawCalibratingRef.current = false;
           isGuidedSessionRef.current = false;
@@ -496,16 +522,16 @@ export function useCalibrationSession({
   );
 
   const changeSlotScale = useCallback(
-    (slot: AnchorSlot, scale: number | undefined) => {
+    async (slot: AnchorSlot, scale: number | undefined): Promise<boolean> => {
       const current = profileRef.current;
-      if (!current) return;
+      if (!current) return false;
       const normalized = normalizeSlotSensitivityEdit(scale);
       const next = updateSlotSensitivityScale(current, slot.id, normalized);
       const display =
         normalized === undefined
           ? "1.0× (默认)"
           : formatSlotSensitivityScale(normalized);
-      void saveProfile(next, `${slot.label} 灵敏度已调整为 ${display}`);
+      return saveProfile(next, `${slot.label} 灵敏度已调整为 ${display}`);
     },
     [saveProfile]
   );

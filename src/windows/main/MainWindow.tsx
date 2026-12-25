@@ -47,6 +47,54 @@ import { BindingsView, type ViewDirtyReport } from "./views/BindingsView";
 import { SettingsView } from "./views/SettingsView";
 
 const THEME_STORAGE_KEY = "xd-resolve-theme";
+const TOAST_DEFAULT_MS = 3600;
+const TOAST_ERROR_MS = 5500;
+const TOAST_RESUME_MIN_MS = 800;
+
+interface ToastTimerEntry {
+  timer: number | null;
+  startedAt: number;
+  remainingMs: number;
+}
+
+function sanitizeFilenamePart(value: string): string {
+  const cleaned = value.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim();
+  return cleaned || "profile";
+}
+
+function collectPanelSwitchSignature(profile: AppProfile | null): string {
+  if (!profile) return "";
+  const pagePoints: string[] = [];
+  for (const page of profile.pages) {
+    for (const slot of page.slots) {
+      if (slot.panelSwitchPos) {
+        pagePoints.push(
+          `${slot.id}:${slot.panelSwitchPos.relX.toFixed(6)},${slot.panelSwitchPos.relY.toFixed(6)}`
+        );
+      }
+    }
+  }
+  const layoutPoints: string[] = [];
+  for (const layout of profile.layouts ?? []) {
+    const entries: string[] = [];
+    for (const [slotId, coords] of Object.entries(layout.coords).sort(([a], [b]) =>
+      a.localeCompare(b)
+    )) {
+      if (coords.panelSwitchPos) {
+        entries.push(
+          `${slotId}:${coords.panelSwitchPos.relX.toFixed(6)},${coords.panelSwitchPos.relY.toFixed(6)}`
+        );
+      }
+    }
+    layoutPoints.push(`${layout.id}[${entries.join("|")}]`);
+  }
+  return `${profile.activeLayoutId}#${pagePoints.join(";")}#${layoutPoints.join(";")}`;
+}
+
+function hasPanelSwitchPosChange(prev: AppProfile | null, next: AppProfile): boolean {
+  if (!prev) return false;
+  return collectPanelSwitchSignature(prev) !== collectPanelSwitchSignature(next);
+}
 
 function loadInitialTheme(): ThemeMode {
   try {
@@ -71,11 +119,24 @@ export function MainWindow() {
   const [suspending, setSuspending] = useState(false);
   const [restartingAdmin, setRestartingAdmin] = useState(false);
   const [saving, setSaving] = useState(false);
+  const dirtySaveRef = useRef<() => Promise<boolean>>(async () => false);
   const [viewDirty, setViewDirty] = useState<ViewDirtyReport>({
     dirty: false,
     canSave: false,
-    save: async () => false,
+    save: () => dirtySaveRef.current(),
   });
+  const handleDirtyStateChange = useCallback((report: ViewDirtyReport) => {
+    dirtySaveRef.current = report.save;
+    setViewDirty((prev) =>
+      prev.dirty === report.dirty && prev.canSave === report.canSave
+        ? prev
+        : {
+            dirty: report.dirty,
+            canSave: report.canSave,
+            save: () => dirtySaveRef.current(),
+          }
+    );
+  }, []);
   const [pendingNavView, setPendingNavView] = useState<MainViewId | null>(null);
 
   // Update checker & changelog dialog state
@@ -92,7 +153,7 @@ export function MainWindow() {
   profileRef.current = profile;
 
   const toastIdRef = useRef(0);
-  const toastTimersRef = useRef<Map<number, number>>(new Map());
+  const toastTimersRef = useRef<Map<number, ToastTimerEntry>>(new Map());
 
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -107,31 +168,82 @@ export function MainWindow() {
   }, []);
 
   const dismissToast = useCallback((id: number) => {
-    const timer = toastTimersRef.current.get(id);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      toastTimersRef.current.delete(id);
+    const entry = toastTimersRef.current.get(id);
+    if (entry && entry.timer !== null) {
+      window.clearTimeout(entry.timer);
     }
+    toastTimersRef.current.delete(id);
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const scheduleToastDismiss = useCallback(
+    (id: number, delayMs: number) => {
+      const existing = toastTimersRef.current.get(id);
+      if (existing && existing.timer !== null) {
+        window.clearTimeout(existing.timer);
+      }
+      const timer = window.setTimeout(() => {
+        dismissToast(id);
+      }, delayMs);
+      toastTimersRef.current.set(id, {
+        timer,
+        startedAt: Date.now(),
+        remainingMs: delayMs,
+      });
+    },
+    [dismissToast]
+  );
+
+  const pauseToast = useCallback((id: number) => {
+    const entry = toastTimersRef.current.get(id);
+    if (!entry || entry.timer === null) return;
+    window.clearTimeout(entry.timer);
+    const elapsed = Math.max(0, Date.now() - entry.startedAt);
+    toastTimersRef.current.set(id, {
+      timer: null,
+      startedAt: entry.startedAt,
+      remainingMs: Math.max(TOAST_RESUME_MIN_MS, entry.remainingMs - elapsed),
+    });
+  }, []);
+
+  const resumeToast = useCallback(
+    (id: number) => {
+      const entry = toastTimersRef.current.get(id);
+      if (!entry || entry.timer !== null) return;
+      scheduleToastDismiss(id, Math.max(TOAST_RESUME_MIN_MS, entry.remainingMs));
+    },
+    [scheduleToastDismiss]
+  );
 
   const pushToast = useCallback(
     (tone: ToastTone, title: string, detail?: string) => {
       const id = ++toastIdRef.current;
-      setToasts((prev) => [...prev.slice(-2), { id, tone, title, detail }]);
-      const timer = window.setTimeout(() => {
-        dismissToast(id);
-      }, 3600);
-      toastTimersRef.current.set(id, timer);
+      const durationMs = tone === "error" ? TOAST_ERROR_MS : TOAST_DEFAULT_MS;
+      setToasts((prev) => {
+        const next = [...prev.slice(-2), { id, tone, title, detail }];
+        const keptIds = new Set(next.map((item) => item.id));
+        for (const [existingId, entry] of toastTimersRef.current.entries()) {
+          if (!keptIds.has(existingId)) {
+            if (entry.timer !== null) {
+              window.clearTimeout(entry.timer);
+            }
+            toastTimersRef.current.delete(existingId);
+          }
+        }
+        return next;
+      });
+      scheduleToastDismiss(id, durationMs);
     },
-    [dismissToast]
+    [scheduleToastDismiss]
   );
 
   useEffect(() => {
     const timers = toastTimersRef.current;
     return () => {
-      for (const timer of timers.values()) {
-        window.clearTimeout(timer);
+      for (const entry of timers.values()) {
+        if (entry.timer !== null) {
+          window.clearTimeout(entry.timer);
+        }
       }
       timers.clear();
     };
@@ -143,11 +255,17 @@ export function MainWindow() {
       successTitle?: string,
       successDetail?: string
     ): Promise<boolean> => {
+      const shouldReloadSamples =
+        hasPanelSwitchPosChange(profileRef.current, next) ||
+        Boolean(successTitle?.includes("切页"));
       setSaving(true);
       try {
         await save(next);
         if (successTitle) {
           pushToast("success", successTitle, successDetail);
+        }
+        if (shouldReloadSamples) {
+          await reload();
         }
         return true;
       } catch (err) {
@@ -158,7 +276,7 @@ export function MainWindow() {
         setSaving(false);
       }
     },
-    [save, pushToast]
+    [save, reload, pushToast]
   );
 
   const handleResetDefault = useCallback(async (): Promise<boolean> => {
@@ -249,23 +367,25 @@ export function MainWindow() {
     ensureCalibrationExited(true);
     return handleResetDefault();
   }, [ensureCalibrationExited, handleResetDefault]);
-  const lastSyncedLayoutIdRef = useRef<string | null>(null);
+  const prevRuntimeLayoutIdRef = useRef<string | null>(null);
   const profileActiveLayoutId = profile?.activeLayoutId;
 
-  // Keep open configurator snapshot synced when the controller switches layouts (prev_layout / next_layout)
+  // Keep open configurator snapshot synced only when the runtime layout itself changes externally
   useEffect(() => {
     const runtimeLayoutId = state.activeLayoutId;
     if (!runtimeLayoutId || !profileActiveLayoutId) return;
+    if (saving) return;
 
+    const prevRuntimeLayoutId = prevRuntimeLayoutIdRef.current;
+    prevRuntimeLayoutIdRef.current = runtimeLayoutId;
+
+    if (prevRuntimeLayoutId === null || prevRuntimeLayoutId === runtimeLayoutId) {
+      return;
+    }
     if (profileActiveLayoutId === runtimeLayoutId) {
-      lastSyncedLayoutIdRef.current = null;
       return;
     }
 
-    if (saving) return;
-    if (lastSyncedLayoutIdRef.current === runtimeLayoutId) return;
-
-    lastSyncedLayoutIdRef.current = runtimeLayoutId;
     ensureCalibrationExited(true);
     void reload();
   }, [
@@ -293,44 +413,48 @@ export function MainWindow() {
   );
 
   const handleCreateLayout = useCallback(
-    (name: string, copyCurrent: boolean) => {
+    async (name: string, copyCurrent: boolean): Promise<boolean> => {
       const current = profileRef.current;
-      if (!current) return;
+      if (!current) return false;
+      ensureCalibrationExited(true);
       const created = createLayoutPreset(current, name, copyCurrent);
-      if (!created) return;
-      void handleSaveProfile(
+      if (!created) return false;
+      return handleSaveProfile(
         created.nextProfile,
         `已新建布局：${created.layout.name}`,
         copyCurrent ? "已复制当前布局坐标作为初始点位" : "已切换至新布局，可开始标定"
       );
     },
-    [handleSaveProfile]
+    [ensureCalibrationExited, handleSaveProfile]
   );
 
   const handleDeleteLayout = useCallback(
-    (layoutId: string) => {
+    async (layoutId: string): Promise<boolean> => {
       const current = profileRef.current;
-      if (!current) return;
+      if (!current) return false;
       const deleted = deleteLayoutPreset(current, layoutId);
       if (!deleted) {
         pushToast("warn", "无法删除最后一个布局");
-        return;
+        return false;
       }
-      void handleSaveProfile(
+      if (current.activeLayoutId === layoutId) {
+        ensureCalibrationExited(true);
+      }
+      return handleSaveProfile(
         deleted.nextProfile,
         `已删除布局：${deleted.removedName}`
       );
     },
-    [handleSaveProfile, pushToast]
+    [ensureCalibrationExited, handleSaveProfile, pushToast]
   );
 
   const handleRenameLayout = useCallback(
-    (layoutId: string, newName: string) => {
+    async (layoutId: string, newName: string): Promise<boolean> => {
       const current = profileRef.current;
-      if (!current) return;
+      if (!current) return false;
       const renamed = renameLayoutPreset(current, layoutId, newName);
-      if (!renamed) return;
-      void handleSaveProfile(
+      if (!renamed) return false;
+      return handleSaveProfile(
         renamed.nextProfile,
         `已重命名布局：${renamed.newName}`,
         `原名称：${renamed.oldName}`
@@ -340,7 +464,7 @@ export function MainWindow() {
   );
 
   useEffect(() => {
-    if (!profile || onboardingCheckedRef.current) return;
+    if (!profile || onboardingCheckedRef.current || updateModalOpen) return;
     onboardingCheckedRef.current = true;
     try {
       if (window.localStorage.getItem("xd-resolve.onboarding.v1") === "done") {
@@ -357,7 +481,7 @@ export function MainWindow() {
     if (!hasAnyCalibrated) {
       setOnboardingOpen(true);
     }
-  }, [profile]);
+  }, [profile, updateModalOpen]);
 
   const dismissOnboarding = useCallback(() => {
     setOnboardingOpen(false);
@@ -449,7 +573,7 @@ export function MainWindow() {
   );
 
   const handleInstallUpdate = useCallback(async () => {
-    if (installingUpdate) return;
+    if (installingUpdate || checkingUpdate) return;
     setInstallingUpdate(true);
     setUpdateProgress({
       stage: "downloading",
@@ -469,7 +593,7 @@ export function MainWindow() {
       });
       pushToast("error", "自动更新失败", detail);
     }
-  }, [installingUpdate, pushToast]);
+  }, [installingUpdate, checkingUpdate, pushToast]);
 
   const handleCopyDownloadUrl = useCallback(
     (url: string) => {
@@ -488,10 +612,13 @@ export function MainWindow() {
     const blob = new Blob([json], { type: "application/json;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
+    const safeLayout = sanitizeFilenamePart(current.activeLayoutId || "profile");
     link.href = url;
-    link.download = `xbox-elite2-resolve-${current.activeLayoutId || "profile"}.json`;
+    link.download = `xbox-elite2-resolve-${safeLayout}.json`;
     link.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
     pushToast("success", "已导出配置 JSON", link.download);
   }, [pushToast]);
 
@@ -562,7 +689,6 @@ export function MainWindow() {
         updateResult={updateResult}
         onSelect={requestSelectView}
         onToggleCollapse={() => setRailCollapsed((prev) => !prev)}
-        onQuickCalibrate={() => requestSelectView("calibration")}
         onCheckUpdate={() => {
           ensureCalibrationExited(true);
           void handleCheckUpdate(true);
@@ -626,7 +752,11 @@ export function MainWindow() {
                     whileTap={{ scale: 0.96 }}
                     transition={SPRING_SNAPPY}
                     onClick={() => void handleRestartAsAdmin()}
-                    className="m3-morph-pill bg-[#F59E0B] px-4 py-1.5 text-[12px] font-semibold text-white hover:bg-[#D97706]"
+                    style={{
+                      backgroundColor: "var(--m3-warn-solid)",
+                      color: "var(--m3-on-warn-solid)",
+                    }}
+                    className="m3-morph-pill px-4 py-1.5 text-[12px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-55"
                   >
                     {restartingAdmin ? "正在请求提权..." : "以管理员重启"}
                   </motion.button>
@@ -723,6 +853,7 @@ export function MainWindow() {
                     onSwitchLayout={handleSwitchLayout}
                     onExportProfile={handleExportProfile}
                     onImportProfileText={handleImportProfileText}
+                    onImportError={(title, detail) => pushToast("error", title, detail)}
                     onResetDefault={handleResetDefaultSafe}
                   />
                 )}
@@ -757,9 +888,9 @@ export function MainWindow() {
                   <TuningView
                     profile={profile}
                     saving={saving}
-                    onSaveProfile={(next, title) => handleSaveProfile(next, title)}
+                    onSaveProfile={handleSaveProfile}
                     onResetDefault={handleResetDefaultSafe}
-                    onDirtyStateChange={setViewDirty}
+                    onDirtyStateChange={handleDirtyStateChange}
                   />
                 )}
                 {activeView === "bindings" && (
@@ -768,8 +899,8 @@ export function MainWindow() {
                     runtimeMode={state.mode}
                     controllerConnected={state.controllerConnected}
                     saving={saving}
-                    onSaveProfile={(next, title) => handleSaveProfile(next, title)}
-                    onDirtyStateChange={setViewDirty}
+                    onSaveProfile={handleSaveProfile}
+                    onDirtyStateChange={handleDirtyStateChange}
                   />
                 )}
                 {activeView === "settings" && (
@@ -865,10 +996,11 @@ export function MainWindow() {
                   disabled={saving}
                   onClick={() => {
                     const target = pendingNavView;
+                    dirtySaveRef.current = async () => false;
                     setViewDirty({
                       dirty: false,
                       canSave: false,
-                      save: async () => false,
+                      save: () => dirtySaveRef.current(),
                     });
                     commitNavigate(target);
                   }}
@@ -931,7 +1063,12 @@ export function MainWindow() {
         onInstallUpdate={() => void handleInstallUpdate()}
         onCopyUrl={handleCopyDownloadUrl}
       />
-      <ToastViewport toasts={toasts} onDismiss={dismissToast} />
+      <ToastViewport
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onPause={pauseToast}
+        onResume={resumeToast}
+      />
       <MockControlBar windowLabel="main" state={state} />
     </div>
   );

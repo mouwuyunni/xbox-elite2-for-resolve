@@ -58,6 +58,7 @@ export function OnboardingModal({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onDismiss();
@@ -75,14 +76,19 @@ export function OnboardingModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
+          onClick={onDismiss}
           style={{ backgroundColor: "var(--m3-scrim)" }}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="欢迎使用 XD Resolve"
             initial={{ opacity: 0, scale: 0.94, y: 14 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 10 }}
             transition={SPRING_EXPRESSIVE}
+            onClick={(e) => e.stopPropagation()}
             style={{
               backgroundColor: "var(--m3-surface-card)",
               boxShadow: "var(--m3-float-shadow)",

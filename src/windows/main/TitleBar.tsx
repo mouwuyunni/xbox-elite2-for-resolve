@@ -238,8 +238,7 @@ export function TitleBar({
           type="button"
           title="隐藏至系统托盘"
           onClick={() => void handleCloseToTray()}
-          style={{ color: "var(--m3-text-muted)" }}
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[9px] transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626]"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[9px] text-[var(--m3-text-muted)] transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626]"
         >
           <IconClose className="h-3.5 w-3.5" />
         </button>

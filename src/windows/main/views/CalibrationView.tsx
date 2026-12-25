@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   isCalibratableSlot,
@@ -31,6 +31,7 @@ import {
   COORD_FIELD_META,
   countLayoutCalibratedSlots,
   PANEL_SWITCH_ACTIVE_HINT,
+  validateLayoutName,
   type CoordField,
   type PendingCoordPick,
 } from "../calibrationUtils";
@@ -55,12 +56,21 @@ interface CalibrationViewProps {
   onCancelPick: () => void;
   onClearCoord: (slot: AnchorSlot, field: CoordField) => void;
   onApplyPanelSwitchToPage: (pageId: string, point: RelativePoint) => void;
-  onChangeSlotScale: (slot: AnchorSlot, scale: number | undefined) => void;
+  onChangeSlotScale: (
+    slot: AnchorSlot,
+    scale: number | undefined
+  ) => void | Promise<boolean>;
   onReorderSlot: (pageId: string, fromIndex: number, toIndex: number) => void;
   onSwitchLayout: (layoutId: string) => void;
-  onCreateLayout: (name: string, copyCurrent: boolean) => void;
-  onRenameLayout: (layoutId: string, newName: string) => void;
-  onDeleteLayout: (layoutId: string) => void;
+  onCreateLayout: (
+    name: string,
+    copyCurrent: boolean
+  ) => void | boolean | Promise<boolean>;
+  onRenameLayout: (
+    layoutId: string,
+    newName: string
+  ) => void | boolean | Promise<boolean>;
+  onDeleteLayout: (layoutId: string) => void | boolean | Promise<boolean>;
 }
 
 function formatPoint(point?: RelativePoint): string {
@@ -103,16 +113,24 @@ export function CalibrationView({
   const [selectedPageId, setSelectedPageId] = useState<string>("all");
   const [creatingLayout, setCreatingLayout] = useState(false);
   const [newLayoutName, setNewLayoutName] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
   const [copyCurrentCoords, setCopyCurrentCoords] = useState(true);
   const [confirmDeleteLayoutId, setConfirmDeleteLayoutId] = useState<string | null>(null);
   const [renamingLayoutId, setRenamingLayoutId] = useState<string | null>(null);
   const [renameLayoutValue, setRenameLayoutValue] = useState("");
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [dragHandleSlotId, setDragHandleSlotId] = useState<string | null>(null);
   const [dragState, setDragState] = useState<{
     pageId: string;
     fromIndex: number;
   } | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const pendingLayoutActionRef = useRef<
+    | { kind: "create"; name: string; prevIds: Set<string> }
+    | { kind: "rename"; layoutId: string; newName: string }
+    | null
+  >(null);
+  const prevSavingRef = useRef(saving);
 
   const isCalibrating = state.mode === "calibrating";
   const reorderDisabled = saving || isCalibrating || isGuidedPaused;
@@ -122,12 +140,85 @@ export function CalibrationView({
   const layouts = useMemo(() => resolveLayouts(profile), [profile]);
   const activeLayoutId = profile?.activeLayoutId ?? "default";
 
-  const handleCreateSubmit = () => {
+  useEffect(() => {
+    if (!dragHandleSlotId) return;
+    const clearHandle = () => setDragHandleSlotId(null);
+    window.addEventListener("pointerup", clearHandle);
+    window.addEventListener("pointercancel", clearHandle);
+    return () => {
+      window.removeEventListener("pointerup", clearHandle);
+      window.removeEventListener("pointercancel", clearHandle);
+    };
+  }, [dragHandleSlotId]);
+
+  useEffect(() => {
+    const pending = pendingLayoutActionRef.current;
+    const wasSaving = prevSavingRef.current;
+    prevSavingRef.current = saving;
+    if (!pending) return;
+
+    if (pending.kind === "create") {
+      const created = layouts.some(
+        (l) => !pending.prevIds.has(l.id) && l.name === pending.name
+      );
+      if (created) {
+        pendingLayoutActionRef.current = null;
+        setNewLayoutName("");
+        setCreateError(null);
+        setCreatingLayout(false);
+        return;
+      }
+      if (wasSaving && !saving) {
+        pendingLayoutActionRef.current = null;
+      }
+    } else if (pending.kind === "rename") {
+      const renamed = layouts.some(
+        (l) => l.id === pending.layoutId && l.name === pending.newName
+      );
+      if (renamed) {
+        pendingLayoutActionRef.current = null;
+        setRenamingLayoutId(null);
+        setRenameLayoutValue("");
+        setRenameError(null);
+        return;
+      }
+      if (wasSaving && !saving) {
+        pendingLayoutActionRef.current = null;
+      }
+    }
+  }, [layouts, saving]);
+
+  const handleCreateSubmit = async () => {
     const trimmed = newLayoutName.trim();
-    if (!trimmed) return;
-    onCreateLayout(trimmed, copyCurrentCoords);
-    setNewLayoutName("");
-    setCreatingLayout(false);
+    const error = validateLayoutName(trimmed, layouts);
+    if (error) {
+      setCreateError(error);
+      return;
+    }
+    setCreateError(null);
+    const prevIds = new Set(layouts.map((l) => l.id));
+    const result = onCreateLayout(trimmed, copyCurrentCoords);
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      typeof (result as PromiseLike<boolean>).then === "function"
+    ) {
+      const ok = await result;
+      if (ok) {
+        setNewLayoutName("");
+        setCreateError(null);
+        setCreatingLayout(false);
+      }
+      return;
+    }
+    if (result === true) {
+      setNewLayoutName("");
+      setCreateError(null);
+      setCreatingLayout(false);
+      return;
+    }
+    if (result === false) return;
+    pendingLayoutActionRef.current = { kind: "create", name: trimmed, prevIds };
   };
 
   const startRenamingLayout = (layoutId: string, currentName: string) => {
@@ -139,21 +230,19 @@ export function CalibrationView({
     }
     setConfirmDeleteLayoutId(null);
     setCreatingLayout(false);
+    setCreateError(null);
     setRenamingLayoutId(layoutId);
     setRenameLayoutValue(currentName);
     setRenameError(null);
   };
 
-  const handleRenameSubmit = () => {
+  const handleRenameSubmit = async () => {
     if (!renamingLayoutId) return;
     const trimmed = renameLayoutValue.trim();
-    if (!trimmed) {
-      setRenameError("布局名称不能为空");
-      return;
-    }
     const target = layouts.find((l) => l.id === renamingLayoutId);
     if (!target) {
       setRenamingLayoutId(null);
+      setRenameError(null);
       return;
     }
     if (trimmed === target.name) {
@@ -161,10 +250,38 @@ export function CalibrationView({
       setRenameError(null);
       return;
     }
-    onRenameLayout(renamingLayoutId, trimmed);
-    setRenamingLayoutId(null);
-    setRenameLayoutValue("");
+    const error = validateLayoutName(trimmed, layouts, renamingLayoutId);
+    if (error) {
+      setRenameError(error);
+      return;
+    }
     setRenameError(null);
+    const result = onRenameLayout(renamingLayoutId, trimmed);
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      typeof (result as PromiseLike<boolean>).then === "function"
+    ) {
+      const ok = await result;
+      if (ok) {
+        setRenamingLayoutId(null);
+        setRenameLayoutValue("");
+        setRenameError(null);
+      }
+      return;
+    }
+    if (result === true) {
+      setRenamingLayoutId(null);
+      setRenameLayoutValue("");
+      setRenameError(null);
+      return;
+    }
+    if (result === false) return;
+    pendingLayoutActionRef.current = {
+      kind: "rename",
+      layoutId: renamingLayoutId,
+      newName: trimmed,
+    };
   };
 
   const pages = profile?.pages ?? [];
@@ -316,8 +433,7 @@ export function CalibrationView({
                             prev === layout.id ? null : layout.id
                           );
                         }}
-                        style={{ color: "var(--m3-text-subtle)" }}
-                        className="flex h-5 w-5 items-center justify-center rounded-full opacity-65 transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626] hover:opacity-100"
+                        className="flex h-5 w-5 items-center justify-center rounded-full text-[var(--m3-text-muted)] opacity-75 transition-colors hover:bg-[#EF4444]/16 hover:text-[#DC2626] hover:opacity-100"
                       >
                         <IconClose className="h-2.5 w-2.5" />
                       </button>
@@ -334,6 +450,7 @@ export function CalibrationView({
                 setRenamingLayoutId(null);
                 setRenameError(null);
                 setConfirmDeleteLayoutId(null);
+                setCreateError(null);
                 setCreatingLayout((prev) => !prev);
               }}
               style={{
@@ -377,9 +494,11 @@ export function CalibrationView({
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
                           e.preventDefault();
-                          handleRenameSubmit();
+                          void handleRenameSubmit();
                         } else if (e.key === "Escape") {
                           e.preventDefault();
+                          e.stopPropagation();
+                          e.nativeEvent.stopPropagation();
                           setRenamingLayoutId(null);
                           setRenameError(null);
                         }
@@ -394,7 +513,7 @@ export function CalibrationView({
                     <button
                       type="button"
                       disabled={!renameLayoutValue.trim() || saving}
-                      onClick={handleRenameSubmit}
+                      onClick={() => void handleRenameSubmit()}
                       style={{
                         backgroundColor: "var(--m3-primary)",
                         color: "var(--m3-on-primary)",
@@ -463,10 +582,10 @@ export function CalibrationView({
                         onDeleteLayout(targetId);
                       }}
                       style={{
-                        backgroundColor: "var(--m3-danger-text)",
-                        color: "#FFFFFF",
+                        backgroundColor: "var(--m3-danger-solid, #DC2626)",
+                        color: "var(--m3-on-danger-solid, #FFFFFF)",
                       }}
-                      className="m3-morph-pill px-3 py-1 text-[11px] font-semibold disabled:opacity-50"
+                      className="m3-morph-pill shrink-0 whitespace-nowrap px-3 py-1 text-[11px] font-semibold disabled:opacity-50"
                     >
                       确认删除
                     </button>
@@ -496,45 +615,68 @@ export function CalibrationView({
                 transition={SPRING_EXPRESSIVE}
                 className="overflow-hidden"
               >
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={newLayoutName}
-                    onChange={(e) => setNewLayoutName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") handleCreateSubmit();
-                    }}
-                    placeholder="输入布局名称（如：双屏展开节点）"
-                    style={{
-                      backgroundColor: "var(--m3-surface-card)",
-                      color: "var(--m3-text)",
-                    }}
-                    className="min-w-[200px] flex-1 rounded-full px-3.5 py-1.5 text-[12px] outline-none placeholder:opacity-55"
-                  />
-                  <label
-                    style={{ color: "var(--m3-text-muted)" }}
-                    className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px]"
-                  >
+                <div className="flex flex-col gap-1.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
-                      type="checkbox"
-                      checked={copyCurrentCoords}
-                      onChange={(e) => setCopyCurrentCoords(e.target.checked)}
-                      className="accent-[#2563EB]"
+                      type="text"
+                      autoFocus
+                      value={newLayoutName}
+                      onChange={(e) => {
+                        setNewLayoutName(e.target.value);
+                        if (createError) setCreateError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleCreateSubmit();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.nativeEvent.stopPropagation();
+                          setCreatingLayout(false);
+                          setCreateError(null);
+                        }
+                      }}
+                      placeholder="输入布局名称（如：双屏展开节点）"
+                      style={{
+                        backgroundColor: "var(--m3-surface-card)",
+                        color: "var(--m3-text)",
+                      }}
+                      className="min-w-[200px] flex-1 rounded-full px-3.5 py-1.5 text-[12px] outline-none placeholder:opacity-55"
                     />
-                    <span>复制当前坐标</span>
-                  </label>
-                  <button
-                    type="button"
-                    disabled={!newLayoutName.trim() || saving}
-                    onClick={handleCreateSubmit}
-                    style={{
-                      backgroundColor: "var(--m3-primary)",
-                      color: "var(--m3-on-primary)",
-                    }}
-                    className="m3-morph-pill px-3.5 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
-                  >
-                    创建并切换
-                  </button>
+                    <label
+                      style={{ color: "var(--m3-text-muted)" }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={copyCurrentCoords}
+                        onChange={(e) => setCopyCurrentCoords(e.target.checked)}
+                        className="accent-[var(--m3-primary)]"
+                      />
+                      <span>复制当前坐标</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={!newLayoutName.trim() || saving}
+                      onClick={() => void handleCreateSubmit()}
+                      style={{
+                        backgroundColor: "var(--m3-primary)",
+                        color: "var(--m3-on-primary)",
+                      }}
+                      className="m3-morph-pill shrink-0 whitespace-nowrap px-3.5 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
+                    >
+                      创建并切换
+                    </button>
+                  </div>
+                  {createError && (
+                    <div
+                      style={{ color: "var(--m3-danger-text)" }}
+                      className="text-[11px] font-semibold"
+                    >
+                      {createError}
+                    </div>
+                  )}
                 </div>
               </motion.div>
             )}
@@ -834,7 +976,9 @@ export function CalibrationView({
                   const isRepeatSlot = !isCalibratableSlot(slot);
                   const calibrated = isRepeatSlot || slot.calibrated !== false;
                   const isSlotPicking =
-                    isCalibrating && pendingPick?.slotId === slot.id;
+                    isCalibrating &&
+                    pendingPick?.slotId === slot.id &&
+                    pendingPick?.field === "pos";
                   const isActiveRuntime = state.activeSlotId === slot.id;
                   const isDraggingThis =
                     dragState?.pageId === page.id &&
@@ -847,14 +991,22 @@ export function CalibrationView({
                   return (
                     <div
                       key={slot.id}
-                      draggable={!reorderDisabled && page.slots.length > 1}
+                      draggable={
+                        !reorderDisabled &&
+                        page.slots.length > 1 &&
+                        dragHandleSlotId === slot.id
+                      }
                       onDragStart={(e) => {
-                        if (reorderDisabled || page.slots.length <= 1) {
+                        if (
+                          reorderDisabled ||
+                          page.slots.length <= 1 ||
+                          dragHandleSlotId !== slot.id
+                        ) {
                           e.preventDefault();
                           return;
                         }
                         const target = e.target as HTMLElement | null;
-                        if (target?.closest("input, select, textarea")) {
+                        if (target?.closest("input, select, textarea, button")) {
                           e.preventDefault();
                           return;
                         }
@@ -875,6 +1027,7 @@ export function CalibrationView({
                         if (!dragState || dragState.pageId !== page.id) return;
                         e.preventDefault();
                         const fromIndex = dragState.fromIndex;
+                        setDragHandleSlotId(null);
                         setDragState(null);
                         setDragOverIndex(null);
                         if (fromIndex !== slotIdx) {
@@ -882,6 +1035,7 @@ export function CalibrationView({
                         }
                       }}
                       onDragEnd={() => {
+                        setDragHandleSlotId(null);
                         setDragState(null);
                         setDragOverIndex(null);
                       }}
@@ -906,8 +1060,15 @@ export function CalibrationView({
                               title={
                                 reorderDisabled
                                   ? "标定期间暂不可拖动排序"
-                                  : "拖拽卡片调整槽位顺序"
+                                  : "按住手柄拖拽调整槽位顺序"
                               }
+                              onPointerDown={() => {
+                                if (!reorderDisabled && page.slots.length > 1) {
+                                  setDragHandleSlotId(slot.id);
+                                }
+                              }}
+                              onPointerUp={() => setDragHandleSlotId(null)}
+                              onPointerCancel={() => setDragHandleSlotId(null)}
                               style={{ color: "var(--m3-text-subtle)" }}
                               className={`mt-0.5 flex h-5 w-4 shrink-0 items-center justify-center opacity-55 transition-opacity hover:opacity-100 ${
                                 reorderDisabled
@@ -1179,8 +1340,7 @@ export function CalibrationView({
                                       disabled={saving}
                                       title={`清除${meta.label}`}
                                       onClick={() => onClearCoord(slot, field)}
-                                      style={{ color: "var(--m3-text-subtle)" }}
-                                      className="flex h-4 w-4 items-center justify-center rounded-full opacity-75 transition-colors hover:bg-[#EF4444]/18 hover:text-[#DC2626] hover:opacity-100"
+                                      className="flex h-4 w-4 items-center justify-center rounded-full text-[var(--m3-text-muted)] opacity-75 transition-colors hover:bg-[#EF4444]/18 hover:text-[#DC2626] hover:opacity-100"
                                     >
                                       <IconClose className="h-2.5 w-2.5" />
                                     </button>

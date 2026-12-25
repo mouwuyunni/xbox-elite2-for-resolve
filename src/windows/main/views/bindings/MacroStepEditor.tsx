@@ -64,6 +64,31 @@ const ALL_CATALOG_PRIMARY_KEYS = new Set(
   PRIMARY_KEY_GROUPS.flatMap((g) => g.keys)
 );
 
+/**
+ * Module-level singleton coordinator ensuring only one keyboard shortcut recorder
+ * can be active across the entire UI (macro steps, standalone slot repeat pickers, etc.).
+ */
+let activeCaptureToken: symbol | null = null;
+let activeCaptureCancel: (() => void) | null = null;
+
+function claimKeyboardCapture(token: symbol, cancel: () => void): void {
+  if (activeCaptureToken && activeCaptureToken !== token && activeCaptureCancel) {
+    const prevCancel = activeCaptureCancel;
+    activeCaptureToken = null;
+    activeCaptureCancel = null;
+    prevCancel();
+  }
+  activeCaptureToken = token;
+  activeCaptureCancel = cancel;
+}
+
+function releaseKeyboardCapture(token: symbol): void {
+  if (activeCaptureToken === token) {
+    activeCaptureToken = null;
+    activeCaptureCancel = null;
+  }
+}
+
 export interface BufferedNumberInputProps {
   value: number;
   min?: number;
@@ -71,6 +96,7 @@ export interface BufferedNumberInputProps {
   step?: number;
   integer?: boolean;
   onChange: (next: number) => void;
+  onCommit?: (next: number) => void;
   style?: CSSProperties;
   className?: string;
 }
@@ -82,6 +108,7 @@ export function BufferedNumberInput({
   step,
   integer = false,
   onChange,
+  onCommit,
   style,
   className,
 }: BufferedNumberInputProps) {
@@ -140,10 +167,15 @@ export function BufferedNumberInput({
         const parsed = Number(trimmed);
         if (!trimmed || !Number.isFinite(parsed)) {
           setText(String(value));
+          onCommit?.(value);
           return;
         }
         const clamped = clampVal(parsed);
-        onChange(clamped);
+        if (onCommit) {
+          onCommit(clamped);
+        } else {
+          onChange(clamped);
+        }
         setText(String(clamped));
       }}
       onKeyDown={(e) => {
@@ -169,6 +201,11 @@ export function MacroStepEditor({
   stepsRef.current = steps;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const captureTokenRef = useRef<symbol | null>(null);
+  if (!captureTokenRef.current) {
+    captureTokenRef.current = Symbol("macro-step-capture");
+  }
+  const captureBtnRefs = useRef<Map<number, HTMLButtonElement | null>>(new Map());
 
   const cancelIfEditorPicking = () => {
     if (
@@ -181,31 +218,59 @@ export function MacroStepEditor({
 
   useEffect(() => {
     if (capturingIndex === null) return;
+    const token = captureTokenRef.current!;
+    claimKeyboardCapture(token, () => setCapturingIndex(null));
+
     const handleKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      if (event.key === "Escape" && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.stopImmediatePropagation();
+      if (
+        event.key === "Escape" &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.metaKey
+      ) {
         setCapturingIndex(null);
         return;
       }
       const chord = keyboardEventToChord(event);
       if (!chord) return;
-      const next = steps.map((step, i) =>
+      const latest = stepsRef.current;
+      const next = latest.map((step, i) =>
         i === capturingIndex ? ({ type: "keyChord", keys: chord } as MacroStep) : step
       );
-      onChange(next);
+      onChangeRef.current(next);
       setCapturingIndex(null);
     };
+
+    const handleOutside = (event: MouseEvent | FocusEvent) => {
+      const target = event.target;
+      const activeBtn = captureBtnRefs.current.get(capturingIndex);
+      if (activeBtn && target instanceof Node && activeBtn.contains(target)) {
+        return;
+      }
+      setCapturingIndex(null);
+    };
+
     window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [capturingIndex, steps, onChange]);
+    window.addEventListener("mousedown", handleOutside, true);
+    window.addEventListener("focusin", handleOutside, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("mousedown", handleOutside, true);
+      window.removeEventListener("focusin", handleOutside, true);
+      releaseKeyboardCapture(token);
+    };
+  }, [capturingIndex]);
 
   const updateStep = (index: number, nextStep: MacroStep) => {
     onChange(steps.map((s, i) => (i === index ? nextStep : s)));
   };
 
   const removeStep = (index: number) => {
-    if (capturingIndex === index) setCapturingIndex(null);
+    setCapturingIndex(null);
     cancelIfEditorPicking();
     onChange(steps.filter((_, i) => i !== index));
   };
@@ -213,6 +278,7 @@ export function MacroStepEditor({
   const moveStep = (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= steps.length) return;
+    setCapturingIndex(null);
     cancelIfEditorPicking();
     const next = [...steps];
     const [item] = next.splice(index, 1);
@@ -290,6 +356,7 @@ export function MacroStepEditor({
                   <select
                     value={step.type}
                     onChange={(e) => {
+                      setCapturingIndex(null);
                       cancelIfEditorPicking();
                       updateStep(index, createDefaultStep(e.target.value as MacroStep["type"]));
                     }}
@@ -354,6 +421,9 @@ export function MacroStepEditor({
                 <KeyChordRow
                   keys={step.keys}
                   capturing={capturingIndex === index}
+                  captureButtonRef={(el) => {
+                    captureBtnRefs.current.set(index, el);
+                  }}
                   onToggleCapture={() =>
                     setCapturingIndex((prev) => (prev === index ? null : index))
                   }
@@ -604,6 +674,9 @@ export function MacroStepEditor({
                           onChange={(e) => {
                             const preset = presets.find((p) => p.id === e.target.value);
                             if (!preset) return;
+                            if (coordPick.activePickKey) {
+                              coordPick.onCancelCoordPick();
+                            }
                             updateStep(index, {
                               ...step,
                               pos: {
@@ -703,34 +776,69 @@ export function StandaloneKeyChordPicker({
   onChange: (keys: string[]) => void;
 }) {
   const [capturing, setCapturing] = useState(false);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const captureTokenRef = useRef<symbol | null>(null);
+  if (!captureTokenRef.current) {
+    captureTokenRef.current = Symbol("standalone-chord-capture");
+  }
+  const captureBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!capturing) return;
+    const token = captureTokenRef.current!;
+    claimKeyboardCapture(token, () => setCapturing(false));
+
     const handleKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation();
       if (
         event.key === "Escape" &&
         !event.ctrlKey &&
         !event.shiftKey &&
-        !event.altKey
+        !event.altKey &&
+        !event.metaKey
       ) {
         setCapturing(false);
         return;
       }
       const chord = keyboardEventToChord(event);
       if (!chord) return;
-      onChange(chord);
+      onChangeRef.current(chord);
       setCapturing(false);
     };
+
+    const handleOutside = (event: MouseEvent | FocusEvent) => {
+      const target = event.target;
+      if (
+        captureBtnRef.current &&
+        target instanceof Node &&
+        captureBtnRef.current.contains(target)
+      ) {
+        return;
+      }
+      setCapturing(false);
+    };
+
     window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [capturing, onChange]);
+    window.addEventListener("mousedown", handleOutside, true);
+    window.addEventListener("focusin", handleOutside, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("mousedown", handleOutside, true);
+      window.removeEventListener("focusin", handleOutside, true);
+      releaseKeyboardCapture(token);
+    };
+  }, [capturing]);
 
   return (
     <KeyChordRow
       keys={keys}
       capturing={capturing}
+      captureButtonRef={(el) => {
+        captureBtnRef.current = el;
+      }}
       onToggleCapture={() => setCapturing((prev) => !prev)}
       onChange={onChange}
     />
@@ -740,11 +848,13 @@ export function StandaloneKeyChordPicker({
 function KeyChordRow({
   keys,
   capturing,
+  captureButtonRef,
   onToggleCapture,
   onChange,
 }: {
   keys: string[];
   capturing: boolean;
+  captureButtonRef?: (el: HTMLButtonElement | null) => void;
   onToggleCapture: () => void;
   onChange: (keys: string[]) => void;
 }) {
@@ -829,6 +939,7 @@ function KeyChordRow({
       </select>
 
       <button
+        ref={captureButtonRef}
         type="button"
         onClick={onToggleCapture}
         style={

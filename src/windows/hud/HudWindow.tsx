@@ -95,6 +95,7 @@ interface HudCapsuleProps {
 export function HudCapsule({ state, alert, ready = true }: HudCapsuleProps) {
   const [layoutNotice, setLayoutNotice] = useState<string | null>(null);
   const prevLayoutIdRef = useRef<string | null>(null);
+  const layoutNoticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!ready || !state.activeLayoutId) return;
@@ -102,15 +103,31 @@ export function HudCapsule({ state, alert, ready = true }: HudCapsuleProps) {
       prevLayoutIdRef.current = state.activeLayoutId;
       return;
     }
-    if (prevLayoutIdRef.current === state.activeLayoutId) return;
-    prevLayoutIdRef.current = state.activeLayoutId;
     const label = state.activeLayoutName || state.activeLayoutId;
+    if (prevLayoutIdRef.current === state.activeLayoutId) {
+      // Keep the running countdown intact if the layout is renamed while the notice is visible
+      setLayoutNotice((prev) => (prev !== null ? label : prev));
+      return;
+    }
+    prevLayoutIdRef.current = state.activeLayoutId;
     setLayoutNotice(label);
-    const timer = window.setTimeout(() => {
+    if (layoutNoticeTimerRef.current !== null) {
+      window.clearTimeout(layoutNoticeTimerRef.current);
+    }
+    layoutNoticeTimerRef.current = window.setTimeout(() => {
+      layoutNoticeTimerRef.current = null;
       setLayoutNotice(null);
     }, 1800);
-    return () => window.clearTimeout(timer);
   }, [ready, state.activeLayoutId, state.activeLayoutName]);
+
+  useEffect(() => {
+    return () => {
+      if (layoutNoticeTimerRef.current !== null) {
+        window.clearTimeout(layoutNoticeTimerRef.current);
+        layoutNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const modeSpec = getModeBadge(state.mode);
   const lock = getLockTag(state.cursorLockOwner);
@@ -143,8 +160,20 @@ export function HudCapsule({ state, alert, ready = true }: HudCapsuleProps) {
     return "未选择槽位";
   })();
 
-  const visibleHints = state.activeHints.slice(0, 3);
+  const visibleHints = state.activeHints.slice(0, 2);
   const hiddenHintCount = Math.max(0, state.activeHints.length - visibleHints.length);
+
+  const calibratingTarget = (() => {
+    const raw = (state.activeSlotLabel || "").trim();
+    if (!raw) return { name: "目标坐标", field: null as string | null };
+    const sep = raw.lastIndexOf(" · ");
+    if (sep <= 0) return { name: raw, field: null as string | null };
+    const field = raw.slice(sep + 3).trim();
+    return {
+      name: raw.slice(0, sep).trim() || raw,
+      field: field.length > 0 ? field : null,
+    };
+  })();
 
   const surfaceTint = isCalibrating
     ? "bg-[#1A2232]/92 shadow-[0_8px_24px_rgba(0,0,0,0.48),inset_0_0_0_1px_rgba(59,130,246,0.28)]"
@@ -162,7 +191,7 @@ export function HudCapsule({ state, alert, ready = true }: HudCapsuleProps) {
       animate="animate"
       exit="exit"
       transition={SPRING_GENTLE}
-      className={`pointer-events-none flex h-[40px] max-w-[354px] items-center gap-2 overflow-hidden rounded-full px-2.5 backdrop-blur-xl ${surfaceTint}`}
+      className={`pointer-events-none flex h-[40px] max-w-[min(100%,354px)] items-center gap-2 overflow-hidden rounded-full px-2.5 backdrop-blur-xl ${surfaceTint}`}
     >
       <AnimatePresence mode="popLayout" initial={false}>
         {isCalibrating ? (
@@ -187,11 +216,16 @@ export function HudCapsule({ state, alert, ready = true }: HudCapsuleProps) {
                 <span>标定</span>
               </span>
               <span className="truncate text-[12px] font-medium text-[#F2F4F8]">
-                {state.activeSlotLabel || "目标坐标"}
+                {calibratingTarget.name}
               </span>
+              {calibratingTarget.field && (
+                <span className="shrink-0 rounded-full bg-[#3B82F6]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#93C5FD]">
+                  {calibratingTarget.field}
+                </span>
+              )}
             </div>
             <span className="shrink-0 rounded-full bg-[#282A2E]/90 px-2 py-0.5 text-[10px] font-medium text-[#A1A7B3]">
-              左键点击 · ESC取消
+              左键 · ESC取消
             </span>
           </motion.div>
         ) : showUipiWarning ? (
@@ -260,43 +294,45 @@ export function HudCapsule({ state, alert, ready = true }: HudCapsuleProps) {
             transition={SPRING_EXPRESSIVE}
             className="flex w-full min-w-0 items-center gap-1.5"
           >
-            <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-[#3B82F6] px-2.5 text-[11px] font-semibold text-white">
-              <IconLayers className="h-3 w-3" />
-              <span>{state.activeLayerLabel}</span>
+            <span
+              title={state.activeLayerLabel ?? undefined}
+              className="flex h-6 max-w-[96px] shrink-0 items-center gap-1 rounded-full bg-[#3B82F6] px-2 text-[11px] font-semibold text-white"
+            >
+              <IconLayers className="h-3 w-3 shrink-0" />
+              <span className="truncate">{state.activeLayerLabel}</span>
             </span>
 
             <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
               {visibleHints.length > 0 ? (
-                <>
-                  {visibleHints.map((hint) => (
-                    <motion.span
-                      key={`${hint.key}-${hint.label}`}
-                      layout
-                      initial={{ opacity: 0, scale: 0.9 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      transition={SPRING_SNAPPY}
-                      className="flex shrink-0 items-center gap-1 rounded-full bg-[#282A2E]/95 px-2 py-0.5 text-[10px]"
-                    >
-                      <span className="font-mono font-semibold text-[#60A5FA]">
-                        {hint.key}
-                      </span>
-                      <span className="max-w-[64px] truncate text-[#D5DAE3]">
-                        {hint.label}
-                      </span>
-                    </motion.span>
-                  ))}
-                  {hiddenHintCount > 0 && (
-                    <span className="shrink-0 rounded-full bg-[#282A2E]/80 px-1.5 py-0.5 text-[10px] font-medium text-[#A1A7B3]">
-                      +{hiddenHintCount}
+                visibleHints.map((hint) => (
+                  <motion.span
+                    key={`${hint.key}-${hint.label}`}
+                    layout
+                    initial={{ opacity: 0, scale: 0.9 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    transition={SPRING_SNAPPY}
+                    className="flex min-w-0 shrink items-center gap-1 rounded-full bg-[#282A2E]/95 px-1.5 py-0.5 text-[10px]"
+                  >
+                    <span className="shrink-0 font-mono font-semibold text-[#60A5FA]">
+                      {hint.key}
                     </span>
-                  )}
-                </>
+                    <span className="max-w-[52px] truncate text-[#D5DAE3]">
+                      {hint.label}
+                    </span>
+                  </motion.span>
+                ))
               ) : (
                 <span className="truncate text-[11.5px] text-[#A1A7B3]">
                   {slotTitle}
                 </span>
               )}
             </div>
+
+            {hiddenHintCount > 0 && visibleHints.length > 0 && (
+              <span className="shrink-0 rounded-full bg-[#282A2E]/80 px-1.5 py-0.5 text-[10px] font-medium text-[#A1A7B3]">
+                +{hiddenHintCount}
+              </span>
+            )}
 
             <CursorLockIndicator active={lock.active} short={lock.short} title={lock.title} />
           </motion.div>

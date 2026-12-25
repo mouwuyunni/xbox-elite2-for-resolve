@@ -108,7 +108,7 @@ pub(crate) async fn restart_as_admin(
         let was_suspended = backend.call(|engine| engine.set_suspended(true))?;
         match launch_successor() {
             Ok(()) => {
-                backend.stop(&app)?;
+                backend.stop(&app).map_err(restart_stop_error)?;
                 app.exit(0);
                 Ok(())
             }
@@ -119,4 +119,20 @@ pub(crate) async fn restart_as_admin(
         }
     })
     .await
+}
+
+fn restart_stop_error(error: String) -> String {
+    format!("管理员重启未完成，映射已停止。{error}请从托盘选择「安全退出」，若未自动重启，请手动以管理员身份启动 XD Resolve。")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn restart_failure_preserves_cause_and_explains_recovery() {
+        let message = super::restart_stop_error("输入释放失败。".into());
+        for part in ["输入释放失败", "映射已停止", "安全退出", "以管理员身份启动"]
+        {
+            assert!(message.contains(part));
+        }
+    }
 }

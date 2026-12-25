@@ -34,6 +34,20 @@ const ACTIVATE: PCWSTR = w!("Local\\io.github.mouwuyunni.resolve.show");
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const HANDOFF_ARG: &str = "--take-output-from";
 
+pub(crate) fn start_hidden(
+    preference: bool,
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) -> bool {
+    let mut hidden = preference;
+    for arg in args {
+        if arg.as_ref() == HANDOFF_ARG {
+            return false;
+        }
+        hidden |= arg.as_ref() == "--minimized";
+    }
+    hidden
+}
+
 fn native(handle: &OwnedHandle) -> HANDLE {
     HANDLE(handle.as_raw_handle())
 }
@@ -203,6 +217,16 @@ pub(crate) fn launch_successor() -> Result<(), String> {
 mod tests {
     use super::*;
     use std::{sync::mpsc, thread};
+
+    #[test]
+    fn elevation_always_shows_main_but_normal_launch_respects_tray_settings() {
+        assert!(!start_hidden(false, Vec::<String>::new()));
+        assert!(start_hidden(true, Vec::<String>::new()));
+        assert!(start_hidden(false, ["--minimized"]));
+        assert!(!start_hidden(true, [HANDOFF_ARG, "42"]));
+        assert!(!start_hidden(true, ["--minimized", HANDOFF_ARG, "42"]));
+        assert!(!start_hidden(false, [HANDOFF_ARG, "42", "--minimized"]));
+    }
 
     #[test]
     fn duplicate_wakes_owner_and_successor_waits_for_explicit_release() {

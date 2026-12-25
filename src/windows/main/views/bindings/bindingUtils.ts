@@ -135,13 +135,18 @@ const MODIFIER_ALIAS_MAP: Record<string, (typeof MODIFIER_KEYS)[number]> = {
   CTRL: "Ctrl",
   CONTROL: "Ctrl",
   LCTRL: "Ctrl",
+  RCTRL: "Ctrl",
   SHIFT: "Shift",
   LSHIFT: "Shift",
+  RSHIFT: "Shift",
   ALT: "Alt",
   LALT: "Alt",
+  RALT: "Alt",
+  ALTGR: "Alt",
   WIN: "Win",
   SUPER: "Win",
   LWIN: "Win",
+  RWIN: "Win",
 };
 
 const PRIMARY_ALIAS_MAP: Record<string, string> = {
@@ -225,6 +230,59 @@ export const RESOLVE_CHORD_PRESETS: Array<{ label: string; keys: string[] }> = [
   { label: "参考划像", keys: ["Ctrl", "W"] },
 ];
 
+const CODE_TO_SCANCODE_MAP: Record<string, string> = {
+  Space: "Space",
+  Enter: "Enter",
+  NumpadEnter: "Enter",
+  Escape: "Esc",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Insert: "Insert",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Backquote: "`",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+};
+
+function mapEventCodeToScanCode(code: string): string | null {
+  if (!code) return null;
+  if (CODE_TO_SCANCODE_MAP[code]) return CODE_TO_SCANCODE_MAP[code];
+  if (/^Key([A-Z])$/.test(code)) return code.slice(3);
+  if (/^Digit([0-9])$/.test(code)) return code.slice(5);
+  if (/^Numpad([0-9])$/.test(code)) return code.slice(6);
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  return null;
+}
+
+const MODIFIER_EVENT_CODES = new Set([
+  "ControlLeft",
+  "ControlRight",
+  "ShiftLeft",
+  "ShiftRight",
+  "AltLeft",
+  "AltRight",
+  "MetaLeft",
+  "MetaRight",
+  "OSLeft",
+  "OSRight",
+]);
+
 export function keyboardEventToChord(event: KeyboardEvent): string[] | null {
   const mods: string[] = [];
   if (event.ctrlKey) mods.push("Ctrl");
@@ -237,68 +295,73 @@ export function keyboardEventToChord(event: KeyboardEvent): string[] | null {
     rawKey === "Control" ||
     rawKey === "Shift" ||
     rawKey === "Alt" ||
-    rawKey === "Meta"
+    rawKey === "AltGraph" ||
+    rawKey === "Meta" ||
+    MODIFIER_EVENT_CODES.has(event.code)
   ) {
     return null;
   }
 
-  let primary: string | null = null;
-  switch (rawKey) {
-    case " ":
-      primary = "Space";
-      break;
-    case "Enter":
-      primary = "Enter";
-      break;
-    case "Escape":
-      primary = "Esc";
-      break;
-    case "Tab":
-      primary = "Tab";
-      break;
-    case "Backspace":
-      primary = "Backspace";
-      break;
-    case "Delete":
-      primary = "Delete";
-      break;
-    case "Insert":
-      primary = "Insert";
-      break;
-    case "Home":
-      primary = "Home";
-      break;
-    case "End":
-      primary = "End";
-      break;
-    case "PageUp":
-      primary = "PageUp";
-      break;
-    case "PageDown":
-      primary = "PageDown";
-      break;
-    case "ArrowUp":
-      primary = "Up";
-      break;
-    case "ArrowDown":
-      primary = "Down";
-      break;
-    case "ArrowLeft":
-      primary = "Left";
-      break;
-    case "ArrowRight":
-      primary = "Right";
-      break;
-    default: {
-      const upper = rawKey.length === 1 ? rawKey.toUpperCase() : rawKey;
-      if (isSupportedScanCodeKey(upper)) {
-        primary = upper;
+  let primary: string | null = mapEventCodeToScanCode(event.code);
+
+  if (!primary) {
+    switch (rawKey) {
+      case " ":
+        primary = "Space";
+        break;
+      case "Enter":
+        primary = "Enter";
+        break;
+      case "Escape":
+        primary = "Esc";
+        break;
+      case "Tab":
+        primary = "Tab";
+        break;
+      case "Backspace":
+        primary = "Backspace";
+        break;
+      case "Delete":
+        primary = "Delete";
+        break;
+      case "Insert":
+        primary = "Insert";
+        break;
+      case "Home":
+        primary = "Home";
+        break;
+      case "End":
+        primary = "End";
+        break;
+      case "PageUp":
+        primary = "PageUp";
+        break;
+      case "PageDown":
+        primary = "PageDown";
+        break;
+      case "ArrowUp":
+        primary = "Up";
+        break;
+      case "ArrowDown":
+        primary = "Down";
+        break;
+      case "ArrowLeft":
+        primary = "Left";
+        break;
+      case "ArrowRight":
+        primary = "Right";
+        break;
+      default: {
+        const upper = rawKey.length === 1 ? rawKey.toUpperCase() : rawKey;
+        if (isSupportedScanCodeKey(upper)) {
+          primary = upper;
+        }
+        break;
       }
-      break;
     }
   }
 
-  if (!primary) return null;
+  if (!primary || !isSupportedScanCodeKey(primary)) return null;
   return [...mods, primary];
 }
 
@@ -448,6 +511,30 @@ export function getUsedLayerIdsInScope(
     const found = extractTriggerHoldLayer(trigger);
     if (found) {
       used.add(found.layer.layerId);
+    }
+  }
+  return used;
+}
+
+/**
+ * Collects all `layerId`s occupied across BOTH `bindings` (base) and `cursorOverrides`.
+ * Excludes only the same buttonKey (so a key like `A` can keep its sibling hold layer
+ * shared between base and cursor mode, while any other key is forbidden from reusing it).
+ */
+export function getUsedLayerIdsAcrossScopes(
+  profile: AppProfile | null,
+  excludeButtonKey?: string
+): Set<string> {
+  const used = new Set<string>();
+  if (!profile) return used;
+  const excluded = excludeButtonKey?.trim().toUpperCase();
+  for (const table of [profile.bindings, profile.cursorOverrides ?? {}]) {
+    for (const [key, trigger] of Object.entries(table)) {
+      if (excluded && key.toUpperCase() === excluded) continue;
+      const found = extractTriggerHoldLayer(trigger);
+      if (found) {
+        used.add(found.layer.layerId);
+      }
     }
   }
   return used;

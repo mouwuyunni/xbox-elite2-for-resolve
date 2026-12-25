@@ -134,8 +134,17 @@ export function BindingEditModal({
       setActivePickKey(pickKey);
       try {
         await ipc.startCoordPick(targetId, MACRO_PICK_DISPLAY_LABEL);
-        if (pickSessionRef.current !== session || !openRef.current) {
+        if (pickSessionRef.current !== session) {
+          if (activePickRef.current === null) {
+            setMacroCoordPickActive(false);
+            void ipc.cancelCoordPick().catch(() => {});
+          }
+          return;
+        }
+        if (!openRef.current) {
+          activePickRef.current = null;
           setMacroCoordPickActive(false);
+          setActivePickKey(null);
           void ipc.cancelCoordPick().catch(() => {});
           return;
         }
@@ -672,6 +681,9 @@ export function BindingEditModal({
                           type="button"
                           onClick={() => {
                             if (trigger.onHoldLayer) {
+                              if (isWaitingResolvePickRef.current) {
+                                void handleCancelCoordPick();
+                              }
                               savedHoldLayerRef.current = structuredClone(
                                 trigger.onHoldLayer
                               );

@@ -253,6 +253,30 @@ export function switchActiveLayout(
   return { nextProfile, layoutName: target.name };
 }
 
+export const MAX_LAYOUT_NAME_LENGTH = 24;
+
+export function validateLayoutName(
+  rawName: string,
+  layouts: ReadonlyArray<LayoutPreset>,
+  excludeLayoutId?: string
+): string | null {
+  const trimmed = rawName.trim();
+  if (!trimmed) return "布局名称不能为空";
+  if (trimmed.length > MAX_LAYOUT_NAME_LENGTH) {
+    return `布局名称不能超过 ${MAX_LAYOUT_NAME_LENGTH} 个字符`;
+  }
+  const lowered = trimmed.toLowerCase();
+  const duplicate = layouts.find(
+    (layout) =>
+      layout.id !== excludeLayoutId &&
+      layout.name.trim().toLowerCase() === lowered
+  );
+  if (duplicate) {
+    return `已存在同名布局「${duplicate.name}」`;
+  }
+  return null;
+}
+
 export function createLayoutPreset(
   profile: AppProfile,
   rawName: string,
@@ -262,6 +286,7 @@ export function createLayoutPreset(
   if (!name) return null;
   const nextProfile = cloneProfile(profile);
   const current = ensureLayoutsMut(nextProfile);
+  if (validateLayoutName(name, nextProfile.layouts!)) return null;
   const existingIds = new Set(nextProfile.layouts!.map((l) => l.id));
 
   let candidate = `layout_${Date.now().toString(36)}`;
@@ -317,6 +342,7 @@ export function renameLayoutPreset(
   if (!target) return null;
   const oldName = target.name;
   if (oldName === newName) return null;
+  if (validateLayoutName(newName, nextProfile.layouts!, layoutId)) return null;
   target.name = newName;
   return { nextProfile, oldName, newName };
 }

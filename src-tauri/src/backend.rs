@@ -45,11 +45,39 @@ const OWNERS: [CursorLockOwner; 3] = [
 const TELEMETRY_PERIOD: Duration = Duration::from_nanos(33_333_334);
 const WORKER_STOPPED: &str = "映射线程已停止";
 
+#[derive(Default)]
+struct Shutdown {
+    worker: Option<JoinHandle<()>>,
+    released: bool,
+}
+
+// ExitRequested, Exit and explicit handoffs can all stop the same instance.
+// Only a successful input release is final. A failed release must be retried.
+fn stop_once(
+    state: &Mutex<Shutdown>,
+    release: impl FnOnce(Option<JoinHandle<()>>) -> bool,
+    notify: impl FnOnce(bool),
+) -> Result<(), String> {
+    let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+    if state.released {
+        return Ok(());
+    }
+    let released = release(state.worker.take());
+    state.released = released;
+    drop(state);
+    notify(released);
+    if released {
+        Ok(())
+    } else {
+        Err("Windows 拒绝释放部分输入。请返回普通桌面后重试。".into())
+    }
+}
+
 pub(crate) struct Backend {
     jobs: mpsc::Sender<Job>,
     wake: Arc<WakeEvent>,
     safety: Arc<InputSafety>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    shutdown: Mutex<Shutdown>,
     motors: Arc<Motors>,
     store: Arc<ProfileStore>,
     // Serializes atomic file replacements. A full IPC save supersedes layout
@@ -156,7 +184,10 @@ impl Backend {
             jobs,
             wake,
             safety,
-            worker: Mutex::new(Some(worker)),
+            shutdown: Mutex::new(Shutdown {
+                worker: Some(worker),
+                released: false,
+            }),
             motors,
             store,
             profile_write,
@@ -194,38 +225,11 @@ impl Backend {
         }
         let updated_epoch = epoch.wrapping_add(1);
         let profile = self.call(move |engine| {
-            // An older frontend may save a draft created before the pick was acknowledged.
-            for sample in &engine.machine.profile().panel_samples {
-                let referenced = profile.layouts.iter().flatten().any(|layout| {
-                    layout.id == sample.layout_id
-                        && layout
-                            .coords
-                            .values()
-                            .any(|c| c.panel_switch_pos == Some(sample.pos))
-                });
-                if referenced
-                    && !profile
-                        .panel_samples
-                        .iter()
-                        .any(|s| s.pos == sample.pos && s.layout_id == sample.layout_id)
-                {
-                    profile.panel_samples.push(sample.clone());
-                }
-            }
-            if let Some(sample) = &engine.picked_sample {
-                let matches = profile.active_layout_id == sample.layout_id
-                    && profile
-                        .pages
-                        .iter()
-                        .flat_map(|p| &p.slots)
-                        .any(|slot| slot.coords.panel_switch_pos == Some(sample.pos));
-                if matches {
-                    profile
-                        .panel_samples
-                        .retain(|old| old.layout_id != sample.layout_id || old.pos != sample.pos);
-                    profile.panel_samples.push(sample.clone());
-                }
-            }
+            merge_panel_samples(
+                &mut profile,
+                engine.machine.profile(),
+                engine.picked_sample.as_ref(),
+            );
             profile
         })?;
         let runtime_profile = profile.clone();
@@ -233,7 +237,12 @@ impl Backend {
             self.store.save_then(&profile, || {
                 self.call(move |engine| {
                     engine.profile_epoch = updated_epoch;
-                    let actions = engine.machine.replace_profile(runtime_profile);
+                    let actions = apply_saved_profile(
+                        &mut engine.machine,
+                        runtime_profile,
+                        &mut engine.picked_sample,
+                    );
+                    engine.pending_panel = None;
                     engine.dispatch(actions);
                 })
                 .map_err(std::io::Error::other)
@@ -268,37 +277,77 @@ impl Backend {
     }
 
     pub(crate) fn stop(&self, app: &AppHandle) -> Result<(), String> {
-        let mut worker = self
-            .worker
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(thread) = worker.take() {
-            self.motors.shutdown();
-            self.safety.shutdown();
-            self.wake.signal();
-            let _ = thread.join();
-        }
-        // Let an IPC save finish its registry/file rollback before releasing the session.
-        drop(
-            self.profile_write
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
-        );
-        let released = self.safety.finish_shutdown();
-        drop(worker);
-        let _ = app.emit(
-            "watchdog_alert",
-            WatchdogAlert {
-                code: "app_exit".into(),
-                message: release_message("应用退出，已执行输入释放", released),
+        stop_once(
+            &self.shutdown,
+            |worker| {
+                if let Some(thread) = worker {
+                    self.motors.shutdown();
+                    self.safety.shutdown();
+                    self.wake.signal();
+                    let _ = thread.join();
+                }
+                // Let an IPC save finish its registry/file rollback before releasing the session.
+                drop(
+                    self.profile_write
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()),
+                );
+                self.safety.finish_shutdown()
             },
-        );
-        if released {
-            Ok(())
-        } else {
-            Err("Windows 拒绝释放部分输入。请返回普通桌面后重试退出或安装。".into())
+            |released| {
+                let _ = app.emit(
+                    "watchdog_alert",
+                    WatchdogAlert {
+                        code: "app_exit".into(),
+                        message: release_message("应用退出，已执行输入释放", released),
+                    },
+                );
+            },
+        )
+    }
+}
+
+fn merge_panel_samples(
+    profile: &mut AppProfile,
+    previous: &AppProfile,
+    picked: Option<&PanelSample>,
+) {
+    let layouts = profile.layouts.as_deref().unwrap_or_default();
+    let referenced = |sample: &PanelSample| {
+        layouts.iter().any(|layout| {
+            layout.id == sample.layout_id
+                && layout
+                    .coords
+                    .values()
+                    .any(|c| c.panel_switch_pos == Some(sample.pos))
+        })
+    };
+    let same_point =
+        |a: &PanelSample, b: &PanelSample| a.layout_id == b.layout_id && a.pos == b.pos;
+    profile.panel_samples.retain(referenced);
+    // Older drafts can lack acknowledged samples. Never replace an explicit import.
+    for sample in previous.panel_samples.iter().filter(|s| referenced(s)) {
+        if !profile.panel_samples.iter().any(|s| same_point(s, sample)) {
+            profile.panel_samples.push(sample.clone());
         }
     }
+    if let Some(sample) =
+        picked.filter(|s| s.layout_id == profile.active_layout_id && referenced(s))
+    {
+        profile.panel_samples.retain(|s| !same_point(s, sample));
+        profile.panel_samples.push(sample.clone());
+    }
+}
+
+fn apply_saved_profile(
+    machine: &mut Machine,
+    profile: AppProfile,
+    picked: &mut Option<PanelSample>,
+) -> Vec<Action> {
+    let actions = machine.replace_profile(profile);
+    // Consume only after persistence succeeds, so a failed save can be retried.
+    *picked = None;
+    actions
 }
 
 fn write_layouts(
@@ -406,6 +455,28 @@ impl RepeatPhase {
             false
         }
     }
+}
+
+const PANEL_SAMPLE_DELAY: Duration = Duration::from_millis(120);
+
+fn poll_panel_sample(
+    focused: bool,
+    now: Instant,
+    due: Instant,
+    read: impl FnOnce() -> Option<[u8; 3]>,
+) -> Result<Option<[u8; 3]>, WatchdogAlert> {
+    if focused {
+        if now < due {
+            return Ok(None);
+        }
+        if let Some(rgb) = read() {
+            return Ok(Some(rgb));
+        }
+    }
+    Err(WatchdogAlert {
+        code: "panel_sample_failed".into(),
+        message: "切页图标激活态采样中断，请在点击后保持达芬奇前台约 0.2 秒重试。".into(),
+    })
 }
 
 struct PanelCheck {
@@ -524,6 +595,27 @@ impl Axis {
     }
 }
 
+struct TelemetryTimer {
+    due: Instant,
+    sleeping: bool,
+}
+
+impl TelemetryTimer {
+    fn tick(&mut self, now: Instant, presented: impl FnOnce() -> bool) -> bool {
+        if now < self.due {
+            return false;
+        }
+        self.due = now + TELEMETRY_PERIOD;
+        self.sleeping = !presented();
+        !self.sleeping
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        // While hidden, piggyback on controller polls without adding timer wakeups.
+        (!self.sleeping).then_some(self.due)
+    }
+}
+
 pub(crate) struct Engine {
     app: AppHandle,
     machine: Machine,
@@ -551,7 +643,7 @@ pub(crate) struct Engine {
     moving: bool,
     last_state: Option<RuntimeState>,
     latest_telemetry: (ControllerSample, Vector),
-    next_telemetry: Option<Instant>,
+    telemetry: Option<TelemetryTimer>,
     telemetry_generation: Arc<AtomicU64>,
 }
 
@@ -592,7 +684,7 @@ impl Engine {
             moving: false,
             last_state: None,
             latest_telemetry: (ControllerSample::default(), Vector::ZERO),
-            next_telemetry: None,
+            telemetry: None,
             telemetry_generation: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -636,11 +728,12 @@ impl Engine {
                 if input.escape {
                     self.cancel_coord_pick();
                 } else if let Some((due, target, pos, w, h)) = self.pending_panel {
-                    if self.target != Some(target) {
-                        self.cancel_coord_pick();
-                    } else if now >= due {
-                        self.pending_panel = None;
-                        if let Some(rgb) = target.panel_color(pos) {
+                    let focused = self.target == Some(target)
+                        && !input.foreground.visited_other_window(target.hwnd);
+                    match poll_panel_sample(focused, now, due, || target.panel_color(pos)) {
+                        Ok(None) => {}
+                        Ok(Some(rgb)) => {
+                            self.pending_panel = None;
                             self.picked_sample = Some(PanelSample {
                                 layout_id: self.machine.profile().active_layout_id.clone(),
                                 pos,
@@ -649,7 +742,9 @@ impl Engine {
                             if let Some(action) = self.machine.pick_coordinate(pos, w, h) {
                                 self.dispatch(vec![action]);
                             }
-                        } else {
+                        }
+                        Err(alert) => {
+                            post(&self.app, "watchdog_alert", alert);
                             self.cancel_coord_pick();
                         }
                     }
@@ -676,7 +771,7 @@ impl Engine {
                                 };
                                 self.pending_panel = self.target.map(|t| {
                                     (
-                                        now + Duration::from_millis(120),
+                                        now + PANEL_SAMPLE_DELAY,
                                         t,
                                         relative,
                                         rect.width,
@@ -749,7 +844,7 @@ impl Engine {
                 .executor
                 .deadline()
                 .into_iter()
-                .chain(self.next_telemetry)
+                .chain(self.telemetry.as_ref().and_then(TelemetryTimer::deadline))
                 .fold(next_poll, Instant::min);
             clock.wait(wake, deadline.saturating_duration_since(Instant::now()))?;
         }
@@ -791,26 +886,32 @@ impl Engine {
     }
 
     pub(crate) fn set_telemetry_enabled(&mut self, enabled: bool) {
-        if enabled != self.next_telemetry.is_some() {
+        if enabled != self.telemetry.is_some() {
             self.telemetry_generation.fetch_add(1, Ordering::SeqCst);
-            self.next_telemetry = enabled.then(Instant::now);
+            self.telemetry = enabled.then(|| TelemetryTimer {
+                due: Instant::now(),
+                sleeping: false,
+            });
         }
     }
 
     fn publish_telemetry(&mut self) {
-        let now = Instant::now();
-        if self.next_telemetry.is_none_or(|due| now < due) {
+        let main = self.overlays.main;
+        if !self
+            .telemetry
+            .as_mut()
+            .is_some_and(|timer| timer.tick(Instant::now(), || main.is_presented()))
+        {
             return;
         }
-        self.next_telemetry = Some(now + TELEMETRY_PERIOD);
         let generation = Arc::clone(&self.telemetry_generation);
         let epoch = generation.load(Ordering::SeqCst);
         let app = self.app.clone();
         let (sample, motion) = self.latest_telemetry;
         let payload = frame(sample, motion, self.edges.pressed_buttons());
         let _ = self.app.run_on_main_thread(move || {
-            if generation.load(Ordering::SeqCst) == epoch {
-                let _ = app.emit("telemetry_frame", payload);
+            if generation.load(Ordering::SeqCst) == epoch && main.is_presented() {
+                let _ = app.emit_to("main", "telemetry_frame", payload);
             }
         });
     }
@@ -1315,6 +1416,163 @@ fn reason_message(reason: SafetyReason) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_pick_waits_for_activation_and_alerts_on_focus_loss_or_read_failure() {
+        let start = Instant::now();
+        let due = start + PANEL_SAMPLE_DELAY;
+        let early = start + Duration::from_millis(119);
+        assert!(matches!(
+            poll_panel_sample(true, early, due, || panic!()),
+            Ok(None)
+        ));
+        assert!(matches!(
+            poll_panel_sample(true, due, due, || Some([1, 2, 3])),
+            Ok(Some([1, 2, 3]))
+        ));
+        for alert in [
+            poll_panel_sample(false, early, due, || panic!()).unwrap_err(),
+            poll_panel_sample(true, due, due, || None).unwrap_err(),
+        ] {
+            assert_eq!(alert.code, "panel_sample_failed");
+            assert!(alert.message.contains("0.2 秒重试"));
+        }
+    }
+
+    #[test]
+    fn saved_pick_is_consumed_once_and_same_point_import_wins() {
+        let mut profile = crate::state::profile::default_profile();
+        let pos = RelativePoint {
+            rel_x: 0.25,
+            rel_y: 0.5,
+        };
+        profile.layouts.as_mut().unwrap()[0]
+            .coords
+            .get_mut("primary_lift")
+            .unwrap()
+            .panel_switch_pos = Some(pos);
+        profile.sync_layout();
+        let mut machine = Machine::new(profile.clone()).unwrap();
+        let mut picked = Some(PanelSample {
+            layout_id: "default".into(),
+            pos,
+            rgb: [10; 3],
+        });
+        merge_panel_samples(&mut profile, machine.profile(), picked.as_ref());
+        assert_eq!(profile.panel_samples, [picked.clone().unwrap()]);
+        let dir = std::env::temp_dir().join(format!("xd-panel-pick-{}", std::process::id()));
+        let store = ProfileStore::in_app_data(&dir);
+        let mut invalid = profile.clone();
+        invalid.version = 0;
+        assert!(store
+            .save_then(&invalid, || panic!("failed save cannot apply"))
+            .is_err());
+        assert!(picked.is_some());
+        store
+            .save_then(&profile, || {
+                apply_saved_profile(&mut machine, profile.clone(), &mut picked);
+                Ok(())
+            })
+            .unwrap();
+        assert!(picked.is_none());
+        let mut imported = store.load().unwrap();
+        assert_eq!(&imported, machine.profile());
+        imported.panel_samples[0].rgb = [99; 3];
+        merge_panel_samples(&mut imported, machine.profile(), picked.as_ref());
+        assert_eq!(imported.panel_samples.len(), 1);
+        assert_eq!(imported.panel_samples[0].rgb, [99; 3]);
+        std::fs::remove_file(dir.join("profile.json")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn samples_follow_layout_and_survive_only_while_a_slot_references_them() {
+        let mut profile = crate::state::profile::default_profile();
+        let pos = RelativePoint {
+            rel_x: 0.1,
+            rel_y: 0.2,
+        };
+        let layouts = profile.layouts.as_mut().unwrap();
+        for coords in layouts[0].coords.values_mut().take(2) {
+            coords.panel_switch_pos = Some(pos);
+        }
+        layouts[1].coords = layouts[0].coords.clone();
+        for layout in layouts.iter().take(2) {
+            profile.panel_samples.push(PanelSample {
+                layout_id: layout.id.clone(),
+                pos,
+                rgb: [1; 3],
+            });
+        }
+        let previous = profile.clone();
+        profile.layouts.as_mut().unwrap().remove(1);
+        profile.layouts.as_mut().unwrap()[0]
+            .coords
+            .values_mut()
+            .next()
+            .unwrap()
+            .panel_switch_pos = None;
+        merge_panel_samples(&mut profile, &previous, None);
+        assert_eq!(profile.panel_samples, previous.panel_samples[..1]);
+        profile.panel_samples.clear();
+        merge_panel_samples(&mut profile, &previous, None);
+        assert_eq!(profile.panel_samples, previous.panel_samples[..1]);
+        for coords in profile.layouts.as_mut().unwrap()[0].coords.values_mut() {
+            coords.panel_switch_pos = None;
+        }
+        merge_panel_samples(&mut profile, &previous, previous.panel_samples.first());
+        assert!(profile.panel_samples.is_empty());
+    }
+
+    #[test]
+    fn telemetry_sleeps_without_extra_wakeups_and_resumes_at_30hz() {
+        let start = Instant::now();
+        let mut timer = TelemetryTimer {
+            due: start,
+            sleeping: false,
+        };
+        assert!(timer.tick(start, || true));
+        assert_eq!(timer.deadline(), Some(start + TELEMETRY_PERIOD));
+        assert!(!timer.tick(start + Duration::from_millis(33), || panic!("too early")));
+        for n in 1..=3 {
+            assert!(!timer.tick(start + n * TELEMETRY_PERIOD, || false));
+            assert_eq!(timer.deadline(), None);
+        }
+        let restored = start + 4 * TELEMETRY_PERIOD;
+        assert!(timer.tick(restored, || true));
+        assert_eq!(timer.deadline(), Some(restored + TELEMETRY_PERIOD));
+        assert!(!timer.tick(restored, || true));
+    }
+
+    #[test]
+    fn shutdown_retries_failures_but_success_only_notifies_once() {
+        let state = Mutex::new(Shutdown {
+            worker: Some(thread::spawn(|| {})),
+            released: false,
+        });
+        let mut alerts = vec![];
+        assert!(stop_once(
+            &state,
+            |worker| {
+                worker.unwrap().join().unwrap();
+                false
+            },
+            |ok| alerts.push(ok)
+        )
+        .is_err());
+        for _ in 0..3 {
+            stop_once(
+                &state,
+                |worker| {
+                    assert!(worker.is_none());
+                    true
+                },
+                |ok| alerts.push(ok),
+            )
+            .unwrap();
+        }
+        assert_eq!(alerts, [false, true]);
+    }
 
     #[test]
     fn pending_panel_check_is_one_shot_and_neutral_discards_the_reply() {

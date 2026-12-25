@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { motion } from "framer-motion";
 import type {
   AnchorKind,
@@ -6,6 +6,7 @@ import type {
   AppProfile,
   KeyRepeatConfig,
   MouseButton,
+  SlotPage,
   StickBinding,
 } from "../../../../ipc";
 import { BENTO_CARD_VARIANTS, SPRING_SNAPPY } from "../../../../styles";
@@ -37,6 +38,94 @@ const KIND_LABELS: Record<AnchorKind, string> = {
   key_repeat_1d: "1D 变频连发（剪辑穿梭 / 键盘步进）",
 };
 
+function slotHasCalibratedCoords(profile: AppProfile, slot: AnchorSlot): boolean {
+  if (slot.kind === "key_repeat_1d") return false;
+  if (
+    slot.calibrated !== false ||
+    Boolean(slot.secondaryPos || slot.resetPos || slot.panelSwitchPos)
+  ) {
+    return true;
+  }
+  for (const layout of profile.layouts ?? []) {
+    const entry = layout.coords[slot.id];
+    if (
+      entry &&
+      (entry.calibrated !== false ||
+        Boolean(entry.secondaryPos || entry.resetPos || entry.panelSwitchPos))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function pageHasCalibratedCoords(profile: AppProfile, page: SlotPage): boolean {
+  return page.slots.some((slot) => slotHasCalibratedCoords(profile, slot));
+}
+
+function RequiredNameInput({
+  value,
+  placeholder,
+  onChange,
+  style,
+  className,
+}: {
+  value: string;
+  placeholder: string;
+  onChange: (next: string) => void;
+  style?: CSSProperties;
+  className?: string;
+}) {
+  const lastValidRef = useRef(value.trim() || placeholder);
+  useEffect(() => {
+    const trimmed = value.trim();
+    if (trimmed) {
+      lastValidRef.current = trimmed;
+    }
+  }, [value]);
+
+  const isEmpty = value.trim().length === 0;
+
+  return (
+    <div className="flex flex-col gap-0.5">
+      <input
+        type="text"
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={(e) => {
+          const trimmed = e.target.value.trim();
+          if (!trimmed) {
+            onChange(lastValidRef.current);
+          } else if (trimmed !== value) {
+            onChange(trimmed);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.currentTarget.blur();
+          }
+        }}
+        style={{
+          ...style,
+          boxShadow: isEmpty
+            ? "0 0 0 1.5px var(--m3-danger-solid, #DC2626)"
+            : style?.boxShadow,
+        }}
+        className={className}
+      />
+      {isEmpty && (
+        <span
+          style={{ color: "var(--m3-danger-text)" }}
+          className="text-[10.5px] font-medium"
+        >
+          名称不能为空，失焦将恢复原名称
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function SlotManagerSection({
   profile,
   onChangeProfile,
@@ -53,6 +142,29 @@ export function SlotManagerSection({
     pageId: string;
     slotId: string;
   } | null>(null);
+
+  const [confirmDeletePageId, setConfirmDeletePageId] = useState<string | null>(null);
+  const [confirmDeleteSlotKey, setConfirmDeleteSlotKey] = useState<string | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (confirmTimerRef.current !== null) {
+        window.clearTimeout(confirmTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleConfirmReset = () => {
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+    }
+    confirmTimerRef.current = window.setTimeout(() => {
+      setConfirmDeletePageId(null);
+      setConfirmDeleteSlotKey(null);
+      confirmTimerRef.current = null;
+    }, 3500);
+  };
 
   const rightStickPages = profile.pages.filter((p) => p.stickBinding === "right");
   const primaryRightPage = rightStickPages[0];
@@ -169,23 +281,14 @@ export function SlotManagerSection({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
+              <RequiredNameInput
                 value={page.name}
                 placeholder="槽位页名称"
-                onChange={(e) =>
+                onChange={(nextName) =>
                   onChangeProfile(
-                    updateSlotPage(profile, page.id, { name: e.target.value })
+                    updateSlotPage(profile, page.id, { name: nextName })
                   )
                 }
-                onBlur={(e) => {
-                  const trimmed = e.target.value.trim();
-                  if (trimmed && trimmed !== page.name) {
-                    onChangeProfile(
-                      updateSlotPage(profile, page.id, { name: trimmed })
-                    );
-                  }
-                }}
                 style={{
                   backgroundColor: "var(--m3-surface-recessed)",
                   color: "var(--m3-text)",
@@ -259,22 +362,40 @@ export function SlotManagerSection({
               >
                 + 新增槽位
               </button>
-              {profile.pages.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const res = deleteSlotPage(profile, page.id);
-                    if (res) onChangeProfile(res.nextProfile);
-                  }}
-                  style={{
-                    backgroundColor: "var(--m3-danger-bg)",
-                    color: "var(--m3-danger-text)",
-                  }}
-                  className="m3-morph-pill px-3 py-1 text-[11.5px] font-semibold"
-                >
-                  删除页
-                </button>
-              )}
+              {profile.pages.length > 1 && (() => {
+                const needsConfirm = pageHasCalibratedCoords(profile, page);
+                const armed = confirmDeletePageId === page.id;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (needsConfirm && !armed) {
+                        setConfirmDeleteSlotKey(null);
+                        setConfirmDeletePageId(page.id);
+                        scheduleConfirmReset();
+                        return;
+                      }
+                      setConfirmDeletePageId(null);
+                      const res = deleteSlotPage(profile, page.id);
+                      if (res) onChangeProfile(res.nextProfile);
+                    }}
+                    style={
+                      armed
+                        ? {
+                            backgroundColor: "var(--m3-danger-solid, #DC2626)",
+                            color: "var(--m3-on-danger-solid, #FFFFFF)",
+                          }
+                        : {
+                            backgroundColor: "var(--m3-danger-bg)",
+                            color: "var(--m3-danger-text)",
+                          }
+                    }
+                    className="m3-morph-pill shrink-0 whitespace-nowrap px-3 py-1 text-[11.5px] font-semibold"
+                  >
+                    {armed ? "确认删除？" : "删除页"}
+                  </button>
+                );
+              })()}
             </div>
           </div>
 
@@ -357,6 +478,9 @@ export function SlotManagerSection({
                 const isEditing =
                   editingSlot?.pageId === page.id &&
                   editingSlot?.slotId === slot.id;
+                const slotKey = `${page.id}:${slot.id}`;
+                const needsConfirm = slotHasCalibratedCoords(profile, slot);
+                const armedDelete = confirmDeleteSlotKey === slotKey;
                 return (
                   <SlotRow
                     key={slot.id}
@@ -364,6 +488,7 @@ export function SlotManagerSection({
                     index={slotIdx}
                     total={page.slots.length}
                     expanded={isEditing}
+                    confirmingDelete={armedDelete}
                     onToggleExpand={() =>
                       setEditingSlot(
                         isEditing ? null : { pageId: page.id, slotId: slot.id }
@@ -380,6 +505,13 @@ export function SlotManagerSection({
                       )
                     }
                     onDelete={() => {
+                      if (needsConfirm && !armedDelete) {
+                        setConfirmDeletePageId(null);
+                        setConfirmDeleteSlotKey(slotKey);
+                        scheduleConfirmReset();
+                        return;
+                      }
+                      setConfirmDeleteSlotKey(null);
                       const res = deleteAnchorSlot(profile, page.id, slot.id);
                       if (res) onChangeProfile(res.nextProfile);
                       if (isEditing) setEditingSlot(null);
@@ -400,6 +532,7 @@ function SlotRow({
   index,
   total,
   expanded,
+  confirmingDelete,
   onToggleExpand,
   onMove,
   onUpdate,
@@ -409,6 +542,7 @@ function SlotRow({
   index: number;
   total: number;
   expanded: boolean;
+  confirmingDelete: boolean;
   onToggleExpand: () => void;
   onMove: (delta: -1 | 1) => void;
   onUpdate: (patch: {
@@ -530,13 +664,20 @@ function SlotRow({
           <button
             type="button"
             onClick={onDelete}
-            style={{
-              backgroundColor: "var(--m3-danger-bg)",
-              color: "var(--m3-danger-text)",
-            }}
-            className="rounded-[8px] px-2 py-0.5 text-[11px] font-semibold"
+            style={
+              confirmingDelete
+                ? {
+                    backgroundColor: "var(--m3-danger-solid, #DC2626)",
+                    color: "var(--m3-on-danger-solid, #FFFFFF)",
+                  }
+                : {
+                    backgroundColor: "var(--m3-danger-bg)",
+                    color: "var(--m3-danger-text)",
+                  }
+            }
+            className="shrink-0 whitespace-nowrap rounded-[8px] px-2 py-0.5 text-[11px] font-semibold"
           >
-            删除
+            {confirmingDelete ? "确认删除？" : "删除"}
           </button>
         </div>
       </div>
@@ -554,22 +695,15 @@ function SlotRow({
               >
                 显示名称
               </span>
-              <input
-                type="text"
+              <RequiredNameInput
                 value={slot.label}
                 placeholder="槽位显示名称"
-                onChange={(e) => onUpdate({ label: e.target.value })}
-                onBlur={(e) => {
-                  const trimmed = e.target.value.trim();
-                  if (trimmed && trimmed !== slot.label) {
-                    onUpdate({ label: trimmed });
-                  }
-                }}
+                onChange={(nextLabel) => onUpdate({ label: nextLabel })}
                 style={{
                   backgroundColor: "var(--m3-surface-recessed)",
                   color: "var(--m3-text)",
                 }}
-                className="rounded-[10px] px-2.5 py-1.5 outline-none"
+                className="w-full rounded-[10px] px-2.5 py-1.5 outline-none"
               />
             </label>
 
@@ -719,6 +853,17 @@ function SlotRow({
                     step={0.5}
                     value={repeat.minRateHz}
                     onChange={(val) => {
+                      const clamped = Number(
+                        Math.max(0.5, Math.min(60, val)).toFixed(2)
+                      );
+                      onUpdate({
+                        repeatConfig: {
+                          ...repeat,
+                          minRateHz: clamped,
+                        },
+                      });
+                    }}
+                    onCommit={(val) => {
                       const clamped = Number(
                         Math.max(0.5, Math.min(60, val)).toFixed(2)
                       );

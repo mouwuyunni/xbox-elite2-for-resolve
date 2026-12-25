@@ -85,8 +85,10 @@ pub fn run() {
                 {
                     diagnostics::record(app.handle(), &format!("登录启动项同步失败：{error}"));
                 }
-                let hidden = profile.startup.unwrap_or_default().start_minimized_to_tray
-                    || std::env::args_os().skip(1).any(|arg| arg == "--minimized");
+                let hidden = instance::start_hidden(
+                    profile.startup.unwrap_or_default().start_minimized_to_tray,
+                    std::env::args_os().skip(1),
+                );
                 let overlays = OverlayWindows::configure(app)?;
                 configure_tray(app)?;
                 let backend =

@@ -14,6 +14,8 @@ export interface ToastItem {
 interface ToastViewportProps {
   toasts: ToastItem[];
   onDismiss: (id: number) => void;
+  onPause?: (id: number) => void;
+  onResume?: (id: number) => void;
 }
 
 const TONE_VARS: Record<
@@ -42,7 +44,12 @@ const TONE_VARS: Record<
   },
 };
 
-export function ToastViewport({ toasts, onDismiss }: ToastViewportProps) {
+export function ToastViewport({
+  toasts,
+  onDismiss,
+  onPause,
+  onResume,
+}: ToastViewportProps) {
   return (
     <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 flex w-full max-w-[440px] -translate-x-1/2 flex-col gap-2 px-4">
       <AnimatePresence mode="popLayout">
@@ -56,6 +63,8 @@ export function ToastViewport({ toasts, onDismiss }: ToastViewportProps) {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 12, scale: 0.95 }}
               transition={SPRING_EXPRESSIVE}
+              onMouseEnter={() => onPause?.(toast.id)}
+              onMouseLeave={() => onResume?.(toast.id)}
               style={{
                 backgroundColor: "var(--m3-surface-card)",
                 boxShadow: "var(--m3-float-shadow)",
@@ -82,8 +91,9 @@ export function ToastViewport({ toasts, onDismiss }: ToastViewportProps) {
                   </div>
                   {toast.detail && (
                     <div
+                      title={toast.detail}
                       style={{ color: "var(--m3-text-muted)" }}
-                      className="truncate text-[11px]"
+                      className="line-clamp-2 break-words text-[11px]"
                     >
                       {toast.detail}
                     </div>
@@ -92,6 +102,7 @@ export function ToastViewport({ toasts, onDismiss }: ToastViewportProps) {
               </div>
               <button
                 type="button"
+                aria-label="关闭通知"
                 onClick={() => onDismiss(toast.id)}
                 style={{ color: "var(--m3-text-muted)" }}
                 className="m3-morph-pill flex h-6 w-6 shrink-0 items-center justify-center hover:opacity-75"

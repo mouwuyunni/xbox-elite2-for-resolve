@@ -6,7 +6,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   cloneProfile,
   hudPositionsEqual,
@@ -188,6 +188,8 @@ export function TuningView({
   const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
   const curveSvgRef = useRef<SVGSVGElement | null>(null);
   const prevProfileRef = useRef<AppProfile | null>(profile);
+  const draftRef = useRef<AppProfile | null>(draft);
+  draftRef.current = draft;
   const isDirtyRef = useRef(false);
 
   const telemetry = useTelemetry(true);
@@ -197,39 +199,42 @@ export function TuningView({
     prevProfileRef.current = profile;
     if (!profile) {
       setDraft(null);
-      return;
-    }
-    setDraft((currentDraft) => {
-      // Preserve unsaved tuning sliders/splines if an external layout switch refreshed `profile`
-      if (
-        currentDraft &&
-        isDirtyRef.current &&
-        prevProfile &&
-        tuningFieldsEqual(prevProfile, profile)
-      ) {
-        return {
-          ...cloneProfile(profile),
-          leftStickCurve: structuredClone(currentDraft.leftStickCurve),
-          rightStickCurve: structuredClone(currentDraft.rightStickCurve),
-          triggerCurve: structuredClone(currentDraft.triggerCurve),
-          cursorCurve: structuredClone(currentDraft.cursorCurve),
-          haptics: currentDraft.haptics
-            ? structuredClone(currentDraft.haptics)
-            : undefined,
-          hudPosition:
-            currentDraft.hudPosition !== undefined
-              ? structuredClone(currentDraft.hudPosition)
-              : undefined,
-          recenterDrag: currentDraft.recenterDrag
-            ? structuredClone(currentDraft.recenterDrag)
-            : undefined,
-        };
-      }
       setConfirmReset(false);
       setDraggingPointIdx(null);
       setSelectedPointIdx(null);
-      return cloneProfile(profile);
-    });
+      return;
+    }
+    const currentDraft = draftRef.current;
+    // Preserve unsaved tuning sliders/splines if an external layout switch refreshed `profile`
+    if (
+      currentDraft &&
+      isDirtyRef.current &&
+      prevProfile &&
+      tuningFieldsEqual(prevProfile, profile)
+    ) {
+      setDraft({
+        ...cloneProfile(profile),
+        leftStickCurve: structuredClone(currentDraft.leftStickCurve),
+        rightStickCurve: structuredClone(currentDraft.rightStickCurve),
+        triggerCurve: structuredClone(currentDraft.triggerCurve),
+        cursorCurve: structuredClone(currentDraft.cursorCurve),
+        haptics: currentDraft.haptics
+          ? structuredClone(currentDraft.haptics)
+          : undefined,
+        hudPosition:
+          currentDraft.hudPosition !== undefined
+            ? structuredClone(currentDraft.hudPosition)
+            : undefined,
+        recenterDrag: currentDraft.recenterDrag
+          ? structuredClone(currentDraft.recenterDrag)
+          : undefined,
+      });
+      return;
+    }
+    setConfirmReset(false);
+    setDraggingPointIdx(null);
+    setSelectedPointIdx(null);
+    setDraft(cloneProfile(profile));
   }, [profile]);
 
   useEffect(() => {
@@ -295,10 +300,29 @@ export function TuningView({
   ): { u: number; y: number } | null => {
     const svg = curveSvgRef.current;
     if (!svg) return null;
-    const rect = svg.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    const svgX = ((clientX - rect.left) / rect.width) * SVG_WIDTH;
-    const svgY = ((clientY - rect.top) / rect.height) * SVG_HEIGHT;
+    let svgX: number | null = null;
+    let svgY: number | null = null;
+    const ctm = typeof svg.getScreenCTM === "function" ? svg.getScreenCTM() : null;
+    if (ctm && ctm.a * ctm.d - ctm.b * ctm.c !== 0) {
+      try {
+        const point = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+        svgX = point.x;
+        svgY = point.y;
+      } catch {
+        svgX = null;
+        svgY = null;
+      }
+    }
+    if (svgX === null || svgY === null) {
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const scale = Math.min(rect.width / SVG_WIDTH, rect.height / SVG_HEIGHT);
+      if (scale <= 0) return null;
+      const offsetX = (rect.width - SVG_WIDTH * scale) / 2;
+      const offsetY = (rect.height - SVG_HEIGHT * scale) / 2;
+      svgX = (clientX - rect.left - offsetX) / scale;
+      svgY = (clientY - rect.top - offsetY) / scale;
+    }
     const xTotal = (svgX - PLOT_LEFT) / PLOT_WIDTH;
     const u = (xTotal - deadzone) / Math.max(0.001, 1 - deadzone);
     const y = (PLOT_BOTTOM - svgY) / PLOT_HEIGHT;
@@ -489,9 +513,9 @@ export function TuningView({
   };
 
   const handleConfirmReset = async () => {
-    isDirtyRef.current = false;
     const ok = await onResetDefault();
     if (ok) {
+      isDirtyRef.current = false;
       setConfirmReset(false);
     }
   };
@@ -848,6 +872,7 @@ export function TuningView({
               max={4}
               step={0.05}
               display={hasCustomPoints ? "自定义" : curve.exponent.toFixed(2)}
+              disabled={hasCustomPoints}
               onChange={(v) => updateCurveField("exponent", Number(v.toFixed(2)))}
             />
             <CurveSlider
@@ -912,10 +937,10 @@ export function TuningView({
                   disabled={saving}
                   onClick={() => void handleConfirmReset()}
                   style={{
-                    backgroundColor: "var(--m3-danger-text)",
-                    color: "#FFFFFF",
+                    backgroundColor: "var(--m3-danger-solid, #DC2626)",
+                    color: "var(--m3-on-danger-solid, #FFFFFF)",
                   }}
-                  className="m3-morph-pill px-3 py-1 text-[11px] font-semibold"
+                  className="m3-morph-pill shrink-0 whitespace-nowrap px-3 py-1 text-[11px] font-semibold"
                 >
                   确认恢复
                 </button>
@@ -926,7 +951,7 @@ export function TuningView({
                     backgroundColor: "var(--m3-surface-card)",
                     color: "var(--m3-text-muted)",
                   }}
-                  className="m3-morph-pill px-2.5 py-1 text-[11px]"
+                  className="m3-morph-pill shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px]"
                 >
                   取消
                 </button>
@@ -1013,7 +1038,7 @@ export function TuningView({
               backgroundColor: "var(--m3-ok-bg)",
               color: "var(--m3-ok-text)",
             }}
-            className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10.5px] font-semibold"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[10.5px] font-semibold"
           >
             <span
               style={{ backgroundColor: "var(--m3-ok-dot)" }}
@@ -1157,12 +1182,14 @@ export function TuningView({
               max={1}
               step={0.05}
               display={`${Math.round(haptics.intensity * 100)}%`}
+              disabled={!haptics.enabled}
               onChange={(v) => updateHaptics({ intensity: Number(v.toFixed(2)) })}
             />
 
             <div className="flex flex-wrap items-center gap-2">
               <HapticToggleChip
                 active={haptics.onSlotSwitch}
+                disabled={!haptics.enabled}
                 label="切色轮 / 槽位微震"
                 hint="回到首槽位双脉冲"
                 onClick={() =>
@@ -1171,6 +1198,7 @@ export function TuningView({
               />
               <HapticToggleChip
                 active={haptics.onLayerSwitch}
+                disabled={!haptics.enabled}
                 label="按住层 / 光标切换"
                 hint="LS 精调与模式切换"
                 onClick={() =>
@@ -1179,6 +1207,7 @@ export function TuningView({
               />
               <HapticToggleChip
                 active={haptics.onSafetyAlert}
+                disabled={!haptics.enabled}
                 label="安全与未标定提醒"
                 hint="看门狗 / UIPI / 未标定拦截"
                 onClick={() =>
@@ -1244,6 +1273,7 @@ export function TuningView({
                 min={8}
                 max={120}
                 step={2}
+                disabled={!recenterDrag.enabled}
                 value={recenterDrag.edgeMarginPx}
                 onChange={(e) =>
                   updateRecenterDrag({ edgeMarginPx: Math.round(Number(e.target.value)) })
@@ -1251,7 +1281,7 @@ export function TuningView({
                 style={{
                   background: `linear-gradient(to right, var(--m3-primary) 0%, var(--m3-primary) ${((recenterDrag.edgeMarginPx - 8) / 112) * 100}%, var(--m3-track) ${((recenterDrag.edgeMarginPx - 8) / 112) * 100}%, var(--m3-track) 100%)`,
                 }}
-                className="m3-slider mt-1.5"
+                className="m3-slider mt-1.5 disabled:opacity-60"
               />
             </div>
 
@@ -1264,17 +1294,76 @@ export function TuningView({
         </div>
       </motion.section>
       </div>
+
+      {/* Sticky floating action bar when scrolled down with unsaved changes */}
+      <AnimatePresence>
+        {isDirty && (
+          <motion.div
+            initial={{ opacity: 0, y: 12, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.98 }}
+            transition={SPRING_SNAPPY}
+            style={{
+              backgroundColor: "var(--m3-surface-card)",
+              boxShadow: "0 10px 28px rgba(15, 23, 42, 0.16), var(--m3-card-shadow)",
+            }}
+            className="sticky bottom-3 z-20 mx-auto flex w-fit max-w-full flex-wrap items-center justify-between gap-3 rounded-full px-4 py-2"
+          >
+            <span
+              style={{
+                backgroundColor: "var(--m3-warn-bg)",
+                color: "var(--m3-warn-text)",
+              }}
+              className="shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+            >
+              有未保存修改
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleRevert}
+                style={{
+                  backgroundColor: "var(--m3-surface-recessed)",
+                  color: "var(--m3-text-muted)",
+                }}
+                className="m3-morph-pill shrink-0 whitespace-nowrap px-3.5 py-1.5 text-[11.5px] font-semibold disabled:opacity-50"
+              >
+                撤销修改
+              </button>
+              <motion.button
+                type="button"
+                disabled={saving}
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.96 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => void handleSave()}
+                style={{
+                  backgroundColor: "var(--m3-primary)",
+                  color: "var(--m3-on-primary)",
+                }}
+                className="m3-morph-pill flex shrink-0 items-center gap-1.5 whitespace-nowrap px-4 py-1.5 text-[12px] font-semibold disabled:opacity-60"
+              >
+                <IconCheck className="h-3.5 w-3.5" />
+                <span>{saving ? "保存中..." : "应用并保存"}</span>
+              </motion.button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
 
 function HapticToggleChip({
   active,
+  disabled = false,
   label,
   hint,
   onClick,
 }: {
   active: boolean;
+  disabled?: boolean;
   label: string;
   hint: string;
   onClick: () => void;
@@ -1282,6 +1371,7 @@ function HapticToggleChip({
   return (
     <button
       type="button"
+      disabled={disabled}
       title={hint}
       onClick={onClick}
       style={
@@ -1295,7 +1385,7 @@ function HapticToggleChip({
               color: "var(--m3-text-subtle)",
             }
       }
-      className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold"
+      className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-semibold disabled:cursor-not-allowed"
     >
       <span
         style={{
@@ -1316,6 +1406,7 @@ interface CurveSliderProps {
   max: number;
   step: number;
   display: string;
+  disabled?: boolean;
   onChange: (value: number) => void;
 }
 
@@ -1327,6 +1418,7 @@ function CurveSlider({
   max,
   step,
   display,
+  disabled = false,
   onChange,
 }: CurveSliderProps) {
   const pct = Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
@@ -1334,12 +1426,16 @@ function CurveSlider({
   return (
     <div
       style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-      className="rounded-[20px] px-4 py-3"
+      className={`rounded-[20px] px-4 py-3 transition-opacity ${
+        disabled ? "opacity-60" : ""
+      }`}
     >
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-[12.5px] font-semibold">{label}</span>
         <span
-          style={{ color: "var(--m3-primary)" }}
+          style={{
+            color: disabled ? "var(--m3-text-subtle)" : "var(--m3-primary)",
+          }}
           className="font-mono text-[13px] font-bold"
         >
           {display}
@@ -1356,12 +1452,18 @@ function CurveSlider({
         min={min}
         max={max}
         step={step}
+        disabled={disabled}
         value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        style={{
-          background: `linear-gradient(to right, var(--m3-primary) 0%, var(--m3-primary) ${pct}%, var(--m3-track) ${pct}%, var(--m3-track) 100%)`,
+        onChange={(e) => {
+          if (disabled) return;
+          onChange(Number(e.target.value));
         }}
-        className="m3-slider mt-3"
+        style={{
+          background: disabled
+            ? "var(--m3-track)"
+            : `linear-gradient(to right, var(--m3-primary) 0%, var(--m3-primary) ${pct}%, var(--m3-track) ${pct}%, var(--m3-track) 100%)`,
+        }}
+        className="m3-slider mt-3 disabled:cursor-not-allowed disabled:opacity-65"
       />
     </div>
   );

@@ -53,6 +53,12 @@ export function MockControlBar(props: MockControlBarProps) {
   if (!isMockMode()) {
     return null;
   }
+  if (
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("clean") === "1"
+  ) {
+    return null;
+  }
   return <MockControlBarInner {...props} />;
 }
 

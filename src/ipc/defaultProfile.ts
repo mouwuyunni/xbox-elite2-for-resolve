@@ -195,11 +195,18 @@ export function syncProfileLayouts(profile: AppProfile): AppProfile {
   if (activeLayout) {
     for (const page of next.pages) {
       for (const slot of page.slots) {
+        if (slot.kind === "key_repeat_1d") {
+          slot.pos = { relX: 0, relY: 0 };
+          slot.calibrated = true;
+          delete slot.secondaryPos;
+          delete slot.resetPos;
+          delete slot.panelSwitchPos;
+          continue;
+        }
         const entry = activeLayout.coords[slot.id];
         if (entry) {
           slot.pos = { relX: entry.pos.relX, relY: entry.pos.relY };
-          slot.calibrated =
-            slot.kind === "key_repeat_1d" ? true : entry.calibrated !== false;
+          slot.calibrated = entry.calibrated !== false;
           if (entry.secondaryPos) slot.secondaryPos = { ...entry.secondaryPos };
           else delete slot.secondaryPos;
           if (entry.resetPos) slot.resetPos = { ...entry.resetPos };
@@ -208,7 +215,7 @@ export function syncProfileLayouts(profile: AppProfile): AppProfile {
           else delete slot.panelSwitchPos;
         } else {
           slot.pos = { relX: 0, relY: 0 };
-          slot.calibrated = slot.kind === "key_repeat_1d" ? true : false;
+          slot.calibrated = false;
           delete slot.secondaryPos;
           delete slot.resetPos;
           delete slot.panelSwitchPos;

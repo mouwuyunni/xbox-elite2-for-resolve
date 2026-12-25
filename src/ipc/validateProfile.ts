@@ -83,6 +83,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Normalizes explicit JSON `null` values on optional (Rust `Option<T>`) fields to `undefined`
+ * so exported/hand-edited configs deserialize consistently across frontend and serde.
+ */
+function normalizeNullOptional(obj: Record<string, unknown>, key: string): void {
+  if (obj[key] === null && !Object.isFrozen(obj)) {
+    delete obj[key];
+  }
+}
+
+function isPresent(value: unknown): boolean {
+  return value !== undefined && value !== null;
+}
+
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -138,13 +152,13 @@ function validateControlPoints(
     if (!isFiniteNumber(pt.x) || pt.x < 0.02 || pt.x > 0.98) {
       return `${ptPath}.x 必须在 0.02 ~ 0.98 之间`;
     }
-    if (i > 0 && pt.x - prevX < 0.02 - 1e-9) {
+    if (i > 0 && pt.x - prevX + Number.EPSILON < 0.02) {
       return `${ptPath}.x 必须严格递增且与前一点间距不小于 0.02`;
     }
     if (!isFiniteNumber(pt.y) || pt.y < 0 || pt.y > 1) {
       return `${ptPath}.y 必须在 0.0 ~ 1.0 之间`;
     }
-    if (i > 0 && pt.y < prevY - 1e-9) {
+    if (i > 0 && pt.y < prevY) {
       return `${ptPath}.y 必须单调非降`;
     }
     prevX = pt.x;
@@ -176,7 +190,8 @@ function validateRepeatConfig(value: unknown, path: string): string | null {
   ) {
     return `${path}.maxRateHz 必须在 minRateHz ~ 60.0 Hz 之间`;
   }
-  if (rc.axis !== undefined && rc.axis !== "x" && rc.axis !== "y") {
+  normalizeNullOptional(value, "axis");
+  if (isPresent(rc.axis) && rc.axis !== "x" && rc.axis !== "y") {
     return `${path}.axis 必须为 "x" 或 "y"`;
   }
   return null;
@@ -216,7 +231,8 @@ function validateCurve(value: unknown, path: string): string | null {
   ) {
     return `${path}.handshakeDelayMs 必须为 0 ~ ${MAX_HANDSHAKE_DELAY_MS}ms 之间的整数`;
   }
-  if (curve.controlPoints !== undefined) {
+  normalizeNullOptional(value, "controlPoints");
+  if (isPresent(curve.controlPoints)) {
     const err = validateControlPoints(curve.controlPoints, `${path}.controlPoints`);
     if (err) return err;
   }
@@ -307,28 +323,33 @@ function validateHoldLayer(
   if (typeof layer.layerLabel !== "string" || layer.layerLabel.trim().length === 0) {
     return `${path}.layerLabel 不能为空`;
   }
+  normalizeNullOptional(value, "sensitivityScale");
   if (
-    layer.sensitivityScale !== undefined &&
+    isPresent(layer.sensitivityScale) &&
     (!isFiniteNumber(layer.sensitivityScale) ||
       layer.sensitivityScale <= 0 ||
       layer.sensitivityScale > MAX_SENSITIVITY_SCALE)
   ) {
     return `${path}.sensitivityScale 必须大于 0 且不超过 ${MAX_SENSITIVITY_SCALE}`;
   }
-  if (layer.lockAxes !== undefined && typeof layer.lockAxes !== "boolean") {
+  normalizeNullOptional(value, "lockAxes");
+  if (isPresent(layer.lockAxes) && typeof layer.lockAxes !== "boolean") {
     return `${path}.lockAxes 必须为布尔值`;
   }
-  if (layer.onEnter !== undefined) {
+  normalizeNullOptional(value, "onEnter");
+  if (isPresent(layer.onEnter)) {
     const err = validateMacroSteps(layer.onEnter, `${path}.onEnter`);
     if (err) return err;
   }
-  if (layer.onExit !== undefined) {
+  normalizeNullOptional(value, "onExit");
+  if (isPresent(layer.onExit)) {
     const err = validateMacroSteps(layer.onExit, `${path}.onExit`);
     if (err) return err;
   }
   const overridesErr = validateBindings(layer.overrides, `${path}.overrides`);
   if (overridesErr) return overridesErr;
-  if (layer.cursorOverrides !== undefined) {
+  normalizeNullOptional(value, "cursorOverrides");
+  if (isPresent(layer.cursorOverrides)) {
     const cursorErr = validateBindings(
       layer.cursorOverrides,
       `${path}.cursorOverrides`
@@ -358,14 +379,16 @@ function validateTrigger(
       if (tapErr) return tapErr;
       const holdErr = validateMacroSteps(trigger.onHold, `${path}.onHold`);
       if (holdErr) return holdErr;
-      if (trigger.onDoubleTap !== undefined) {
+      normalizeNullOptional(value, "onDoubleTap");
+      if (isPresent(trigger.onDoubleTap)) {
         const dblErr = validateMacroSteps(
           trigger.onDoubleTap,
           `${path}.onDoubleTap`
         );
         if (dblErr) return dblErr;
       }
-      if (trigger.onHoldLayer !== undefined) {
+      normalizeNullOptional(value, "onHoldLayer");
+      if (isPresent(trigger.onHoldLayer)) {
         const layerErr = validateHoldLayer(
           trigger.onHoldLayer,
           `${path}.onHoldLayer`,
@@ -469,13 +492,14 @@ export function validateAppProfile(input: unknown): string | null {
       ) {
         return `${slotPath}.kind 必须为 "drag_2d"、"drag_1d" 或 "key_repeat_1d"`;
       }
+      normalizeNullOptional(slot, "repeatConfig");
       if (slot.kind === "key_repeat_1d") {
         const repeatErr = validateRepeatConfig(
           slot.repeatConfig,
           `${slotPath}.repeatConfig`
         );
         if (repeatErr) return repeatErr;
-      } else if (slot.repeatConfig !== undefined) {
+      } else if (isPresent(slot.repeatConfig)) {
         const repeatErr = validateRepeatConfig(
           slot.repeatConfig,
           `${slotPath}.repeatConfig`
@@ -487,7 +511,8 @@ export function validateAppProfile(input: unknown): string | null {
       }
       const posErr = validateRelativePoint(slot.pos, `${slotPath}.pos`);
       if (posErr) return posErr;
-      if (slot.calibrated !== undefined && typeof slot.calibrated !== "boolean") {
+      normalizeNullOptional(slot, "calibrated");
+      if (isPresent(slot.calibrated) && typeof slot.calibrated !== "boolean") {
         return `${slotPath}.calibrated 必须为布尔值`;
       }
       for (const optField of [
@@ -495,7 +520,8 @@ export function validateAppProfile(input: unknown): string | null {
         "resetPos",
         "panelSwitchPos",
       ] as const) {
-        if (slot[optField] !== undefined) {
+        normalizeNullOptional(slot, optField);
+        if (isPresent(slot[optField])) {
           const err = validateRelativePoint(
             slot[optField],
             `${slotPath}.${optField}`
@@ -503,8 +529,9 @@ export function validateAppProfile(input: unknown): string | null {
           if (err) return err;
         }
       }
+      normalizeNullOptional(slot, "sensitivityScale");
       if (
-        slot.sensitivityScale !== undefined &&
+        isPresent(slot.sensitivityScale) &&
         (!isFiniteNumber(slot.sensitivityScale) ||
           slot.sensitivityScale <= 0 ||
           slot.sensitivityScale > MAX_SENSITIVITY_SCALE)
@@ -516,7 +543,8 @@ export function validateAppProfile(input: unknown): string | null {
 
   const bindingsErr = validateBindings(profile.bindings, "bindings");
   if (bindingsErr) return bindingsErr;
-  if (profile.cursorOverrides !== undefined) {
+  normalizeNullOptional(input, "cursorOverrides");
+  if (isPresent(profile.cursorOverrides)) {
     const cursorErr = validateBindings(
       profile.cursorOverrides,
       "cursorOverrides"
@@ -524,7 +552,8 @@ export function validateAppProfile(input: unknown): string | null {
     if (cursorErr) return cursorErr;
   }
 
-  if (profile.haptics !== undefined) {
+  normalizeNullOptional(input, "haptics");
+  if (isPresent(profile.haptics)) {
     if (!isRecord(profile.haptics)) return "haptics 必须为对象";
     const h = profile.haptics;
     if (typeof h.enabled !== "boolean") return "haptics.enabled 必须为布尔值";
@@ -536,7 +565,8 @@ export function validateAppProfile(input: unknown): string | null {
     if (typeof h.onSafetyAlert !== "boolean") return "haptics.onSafetyAlert 必须为布尔值";
   }
 
-  if (profile.panelSamples !== undefined) {
+  normalizeNullOptional(input, "panelSamples");
+  if (isPresent(profile.panelSamples)) {
     if (!Array.isArray(profile.panelSamples)) return "panelSamples 必须为数组";
     for (let i = 0; i < profile.panelSamples.length; i++) {
       const sample = profile.panelSamples[i];
@@ -557,7 +587,8 @@ export function validateAppProfile(input: unknown): string | null {
     }
   }
 
-  if (profile.hudPosition !== undefined) {
+  normalizeNullOptional(input, "hudPosition");
+  if (isPresent(profile.hudPosition)) {
     const hp = profile.hudPosition;
     const isPreset = hp === "bottom" || hp === "top" || hp === "hidden";
     if (!isPreset) {
@@ -577,7 +608,8 @@ export function validateAppProfile(input: unknown): string | null {
     }
   }
 
-  if (profile.recenterDrag !== undefined) {
+  normalizeNullOptional(input, "recenterDrag");
+  if (isPresent(profile.recenterDrag)) {
     if (!isRecord(profile.recenterDrag)) return "recenterDrag 必须为对象";
     const rc = profile.recenterDrag;
     if (typeof rc.enabled !== "boolean") return "recenterDrag.enabled 必须为布尔值";
@@ -590,7 +622,8 @@ export function validateAppProfile(input: unknown): string | null {
     }
   }
 
-  if (profile.layouts !== undefined) {
+  normalizeNullOptional(input, "layouts");
+  if (isPresent(profile.layouts)) {
     if (!Array.isArray(profile.layouts)) return "layouts 必须为数组";
     const layoutIds = new Set<string>();
     for (let i = 0; i < profile.layouts.length; i++) {
@@ -613,7 +646,8 @@ export function validateAppProfile(input: unknown): string | null {
         if (!isRecord(coords)) return `${cPath} 必须为对象`;
         const posErr = validateRelativePoint(coords.pos, `${cPath}.pos`);
         if (posErr) return posErr;
-        if (coords.calibrated !== undefined && typeof coords.calibrated !== "boolean") {
+        normalizeNullOptional(coords, "calibrated");
+        if (isPresent(coords.calibrated) && typeof coords.calibrated !== "boolean") {
           return `${cPath}.calibrated 必须为布尔值`;
         }
         for (const optField of [
@@ -621,7 +655,8 @@ export function validateAppProfile(input: unknown): string | null {
           "resetPos",
           "panelSwitchPos",
         ] as const) {
-          if (coords[optField] !== undefined) {
+          normalizeNullOptional(coords, optField);
+          if (isPresent(coords[optField])) {
             const err = validateRelativePoint(
               coords[optField],
               `${cPath}.${optField}`
@@ -636,7 +671,8 @@ export function validateAppProfile(input: unknown): string | null {
     }
   }
 
-  if (profile.startup !== undefined) {
+  normalizeNullOptional(input, "startup");
+  if (isPresent(profile.startup)) {
     if (!isRecord(profile.startup)) return "startup 必须为对象";
     if (typeof profile.startup.launchOnBoot !== "boolean") {
       return "startup.launchOnBoot 必须为布尔值";

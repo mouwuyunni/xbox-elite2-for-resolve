@@ -155,6 +155,9 @@ impl AnchorSlot {
         if self.id.trim().is_empty() {
             return Err(invalid(format!("{path}.id 不能为空")));
         }
+        if self.label.trim().is_empty() {
+            return Err(invalid(format!("{path}.label 不能为空")));
+        }
         if !valid_scale(self.sensitivity_scale) {
             return Err(invalid(format!(
                 "{path}.sensitivityScale 必须大于 0 且不超过 16"
@@ -331,7 +334,7 @@ impl TriggerConfig {
         }
     }
 
-    fn validate(&self, path: &str) -> io::Result<()> {
+    fn validate<'a>(&'a self, path: &str, layer_ids: &mut BTreeSet<&'a str>) -> io::Result<()> {
         match self {
             Self::Instant { action } => validate_steps(action, &format!("{path}.action")),
             Self::TapHold {
@@ -350,7 +353,7 @@ impl TriggerConfig {
                     validate_steps(steps, &format!("{path}.onDoubleTap"))?;
                 }
                 if let Some(HoldLayerTrigger::HoldLayer(layer)) = on_hold_layer.as_deref() {
-                    layer.validate(&format!("{path}.onHoldLayer"))?;
+                    layer.validate(&format!("{path}.onHoldLayer"), layer_ids)?;
                 }
                 Ok(())
             }
@@ -361,7 +364,7 @@ impl TriggerConfig {
                 validate_steps(on_press, &format!("{path}.onPress"))?;
                 validate_steps(on_release, &format!("{path}.onRelease"))
             }
-            Self::HoldLayer(layer) => layer.validate(path),
+            Self::HoldLayer(layer) => layer.validate(path, layer_ids),
         }
     }
 }
@@ -412,9 +415,18 @@ fn validate_steps(steps: &[MacroStep], path: &str) -> io::Result<()> {
 }
 
 impl HoldLayerConfig {
-    fn validate(&self, path: &str) -> io::Result<()> {
+    fn validate<'a>(&'a self, path: &str, layer_ids: &mut BTreeSet<&'a str>) -> io::Result<()> {
         if self.layer_id.trim().is_empty() {
             return Err(invalid(format!("{path}.layerId 不能为空")));
+        }
+        if !layer_ids.insert(&self.layer_id) {
+            return Err(invalid(format!(
+                "{path}.layerId {:?} 在当前映射表中重复",
+                self.layer_id
+            )));
+        }
+        if self.layer_label.trim().is_empty() {
+            return Err(invalid(format!("{path}.layerLabel 不能为空")));
         }
         if !valid_scale(self.sensitivity_scale) {
             return Err(invalid(format!(
@@ -436,12 +448,13 @@ fn valid_scale(scale: Option<f64>) -> bool {
 }
 
 fn validate_bindings(bindings: &Bindings, path: &str) -> io::Result<()> {
+    let mut layer_ids = BTreeSet::new();
     for (key, binding) in bindings {
         let field = format!("{path}.{key}");
         if !crate::input::xinput::supports_button(key) {
             return Err(invalid(format!("{field} 不是标准 XInput 键名")));
         }
-        binding.validate(&field)?;
+        binding.validate(&field, &mut layer_ids)?;
     }
     Ok(())
 }
@@ -662,8 +675,11 @@ impl AppProfile {
         if matches!(self.hud_position, Some(HudPosition::Custom{x,y}) if x>1000 || y>1000) {
             return Err(invalid("hudPosition 超出工作区".into()));
         }
-        for sample in &self.panel_samples {
-            validate_point(sample.pos, "panelSamples.pos")?;
+        for (i, sample) in self.panel_samples.iter().enumerate() {
+            if sample.layout_id.trim().is_empty() {
+                return Err(invalid(format!("panelSamples[{i}].layoutId 不能为空")));
+            }
+            validate_point(sample.pos, &format!("panelSamples[{i}].pos"))?;
         }
         if self.version != PROFILE_VERSION {
             return Err(invalid("version 不受支持".into()));
@@ -709,6 +725,9 @@ impl AppProfile {
         for (p, page) in self.pages.iter().enumerate() {
             if page.id.trim().is_empty() || !page_ids.insert(&page.id) {
                 return Err(invalid(format!("pages[{p}].id 为空或重复")));
+            }
+            if page.name.trim().is_empty() {
+                return Err(invalid(format!("pages[{p}].name 不能为空")));
             }
             for (n, slot) in page.slots.iter().enumerate() {
                 if !slot_ids.insert(&slot.id) {
@@ -1090,6 +1109,54 @@ pub(crate) fn default_profile() -> AppProfile {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rejects_blank_display_names_and_sample_layout_ids() {
+        let mut base = serde_json::to_value(default_profile()).unwrap();
+        base["panelSamples"] = json!([{
+            "layoutId":"default", "pos":{"relX":0.1,"relY":0.2}, "rgb":[1,2,3]
+        }]);
+        for (pointer, path) in [
+            ("/pages/0/name", "pages[0].name"),
+            ("/pages/0/slots/0/label", "pages[0].slots[0].label"),
+            ("/bindings/LS/layerLabel", "bindings.LS.layerLabel"),
+            (
+                "/bindings/A/onHoldLayer/layerLabel",
+                "bindings.A.onHoldLayer.layerLabel",
+            ),
+            ("/panelSamples/0/layoutId", "panelSamples[0].layoutId"),
+        ] {
+            let mut invalid = base.clone();
+            *invalid.pointer_mut(pointer).unwrap() = json!(" \t ");
+            let profile: AppProfile = serde_json::from_value(invalid).unwrap();
+            assert!(profile.validate().unwrap_err().to_string().contains(path));
+        }
+    }
+
+    #[test]
+    fn layer_ids_are_unique_per_table_across_both_trigger_forms() {
+        let mut value = serde_json::to_value(default_profile()).unwrap();
+        let layer = value["bindings"]["LS"].clone();
+        value["cursorOverrides"]["B"] = layer.clone();
+        value["bindings"]["LS"]["overrides"]["B"] = layer.clone();
+        let validate = |value| {
+            serde_json::from_value::<AppProfile>(value)
+                .unwrap()
+                .validate()
+        };
+        validate(value.clone()).unwrap();
+        let mut nested = value.clone();
+        nested["bindings"]["LS"]["overrides"]["Y"] = layer;
+        assert!(validate(nested)
+            .unwrap_err()
+            .to_string()
+            .contains("overrides.Y.layerId"));
+        value["bindings"]["A"]["onHoldLayer"]["layerId"] = json!("ls_precision");
+        assert!(validate(value)
+            .unwrap_err()
+            .to_string()
+            .contains("bindings.LS.layerId"));
+    }
 
     #[test]
     fn invalid_bindings_report_the_exact_nested_wire_path() {

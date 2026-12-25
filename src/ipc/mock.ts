@@ -155,16 +155,35 @@ function createMockDefaultProfile(): AppProfile {
   return profile;
 }
 
+function readInitialMockQuery(): {
+  scenario: MockScenarioId;
+  staticTelemetry: boolean;
+} {
+  if (typeof window === "undefined") {
+    return { scenario: "anchor", staticTelemetry: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawScenario = params.get("scenario");
+  const validScenario = MOCK_SCENARIOS.some((s) => s.id === rawScenario)
+    ? (rawScenario as MockScenarioId)
+    : "anchor";
+  const staticTelemetry = params.get("static") === "1";
+  return { scenario: validScenario, staticTelemetry };
+}
+
+const INITIAL_MOCK_QUERY = readInitialMockQuery();
+
 class MockBackendEngine {
-  private scenario: MockScenarioId = "anchor";
-  private state: RuntimeState = createScenarioState("anchor");
+  private scenario: MockScenarioId = INITIAL_MOCK_QUERY.scenario;
+  private state: RuntimeState = createScenarioState(INITIAL_MOCK_QUERY.scenario);
   private preCalibrateState: RuntimeState | null = null;
   private calibrationTargetId: string | null = null;
   private profile: AppProfile = createMockDefaultProfile();
   private telemetryTimer: number | null = null;
   private telemetryPhase = 0;
   private mockPressedButtons = new Set<string>();
-  private mockAutoDemo = true;
+  private mockAutoDemo = !INITIAL_MOCK_QUERY.staticTelemetry;
+  private mockStaticTelemetry = INITIAL_MOCK_QUERY.staticTelemetry;
   private mockLtLatched = false;
   private mockRtLatched = false;
   private channel: BroadcastChannel | null = null;
@@ -506,7 +525,7 @@ class MockBackendEngine {
       const totalCycle = demoSequence.reduce((acc, s) => acc + s.duration, 0);
 
       this.telemetryTimer = window.setInterval(() => {
-        if (!this.state.controllerConnected) {
+        if (!this.state.controllerConnected || this.mockStaticTelemetry) {
           this.mockLtLatched = false;
           this.mockRtLatched = false;
           this.emitLocal("telemetry_frame", {
@@ -518,7 +537,7 @@ class MockBackendEngine {
             rawRy: 0,
             rawLt: 0,
             rawRt: 0,
-            pressedButtons: [],
+            pressedButtons: Array.from(this.mockPressedButtons),
           });
           return;
         }

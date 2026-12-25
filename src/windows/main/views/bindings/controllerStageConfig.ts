@@ -119,10 +119,10 @@ export interface StageHotspot {
 }
 
 export const FRONT_HOTSPOTS: StageHotspot[] = [
-  { id: "LT", buttonKey: "LT", badge: "LT", ariaLabel: "左线性扳机 LT", cx: 274, cy: 62, shape: "pill", rx: 34, ry: 13, rotate: -8 },
-  { id: "RT", buttonKey: "RT", badge: "RT", ariaLabel: "右线性扳机 RT", cx: 526, cy: 62, shape: "pill", rx: 34, ry: 13, rotate: 8 },
-  { id: "LB", buttonKey: "LB", badge: "LB", ariaLabel: "左肩键 LB", cx: 248, cy: 84, shape: "pill", rx: 58, ry: 16, rotate: -14 },
-  { id: "RB", buttonKey: "RB", badge: "RB", ariaLabel: "右肩键 RB", cx: 552, cy: 84, shape: "pill", rx: 58, ry: 16, rotate: 14 },
+  { id: "LB", buttonKey: "LB", badge: "LB", ariaLabel: "左肩键 LB", cx: 248, cy: 94, shape: "pill", rx: 58, ry: 14, rotate: -14 },
+  { id: "RB", buttonKey: "RB", badge: "RB", ariaLabel: "右肩键 RB", cx: 552, cy: 94, shape: "pill", rx: 58, ry: 14, rotate: 14 },
+  { id: "LT", buttonKey: "LT", badge: "LT", ariaLabel: "左线性扳机 LT", cx: 274, cy: 56, shape: "pill", rx: 34, ry: 12, rotate: -8 },
+  { id: "RT", buttonKey: "RT", badge: "RT", ariaLabel: "右线性扳机 RT", cx: 526, cy: 56, shape: "pill", rx: 34, ry: 12, rotate: 8 },
   { id: "LS", buttonKey: "LS", badge: "LS", ariaLabel: "左摇杆 LS", cx: 234, cy: 175, shape: "circle", rx: 45, ry: 45 },
   { id: "RS", buttonKey: "RS", badge: "RS", ariaLabel: "右摇杆 RS", cx: 483, cy: 273, shape: "circle", rx: 45, ry: 45 },
   { id: "VIEW", buttonKey: "VIEW", badge: "View", ariaLabel: "视图键 VIEW", cx: 353, cy: 176, shape: "circle", rx: 16, ry: 16 },
@@ -147,8 +147,8 @@ export const BACK_HOTSPOTS: StageHotspot[] = [
   { id: "BACK_LT", buttonKey: "LT", badge: "LT", ariaLabel: "左线性扳机 LT", cx: 578, cy: 92, shape: "pill", rx: 42, ry: 26, rotate: 16 },
   { id: "BACK_RB", buttonKey: "RB", badge: "RB", ariaLabel: "右肩键 RB", cx: 280, cy: 72, shape: "pill", rx: 34, ry: 14, rotate: -6 },
   { id: "BACK_LB", buttonKey: "LB", badge: "LB", ariaLabel: "左肩键 LB", cx: 520, cy: 72, shape: "pill", rx: 34, ry: 14, rotate: 6 },
-  { id: "P1", buttonKey: "RB", badge: "P1 · RB", ariaLabel: "右上背键 P1（联动 RB）", cx: 300, cy: 278, shape: "pill", rx: 26, ry: 14, rotate: 0, isPaddle: true },
-  { id: "P2", buttonKey: "RS", badge: "P2 · RS", ariaLabel: "右下背键 P2（联动 RS）", cx: 300, cy: 310, shape: "pill", rx: 26, ry: 14, rotate: 0, isPaddle: true },
-  { id: "P3", buttonKey: "LB", badge: "P3 · LB", ariaLabel: "左上背键 P3（联动 LB）", cx: 500, cy: 278, shape: "pill", rx: 26, ry: 14, rotate: 0, isPaddle: true },
-  { id: "P4", buttonKey: "LS", badge: "P4 · LS", ariaLabel: "左下背键 P4（联动 LS）", cx: 500, cy: 310, shape: "pill", rx: 26, ry: 14, rotate: 0, isPaddle: true },
+  { id: "P1", buttonKey: "RB", badge: "P1 · RB", ariaLabel: "右上背键 P1（联动 RB）", cx: 300, cy: 278, shape: "pill", rx: 26, ry: 12, rotate: 0, isPaddle: true },
+  { id: "P2", buttonKey: "RS", badge: "P2 · RS", ariaLabel: "右下背键 P2（联动 RS）", cx: 300, cy: 310, shape: "pill", rx: 26, ry: 12, rotate: 0, isPaddle: true },
+  { id: "P3", buttonKey: "LB", badge: "P3 · LB", ariaLabel: "左上背键 P3（联动 LB）", cx: 500, cy: 278, shape: "pill", rx: 26, ry: 12, rotate: 0, isPaddle: true },
+  { id: "P4", buttonKey: "LS", badge: "P4 · LS", ariaLabel: "左下背键 P4（联动 LS）", cx: 500, cy: 310, shape: "pill", rx: 26, ry: 12, rotate: 0, isPaddle: true },
 ];

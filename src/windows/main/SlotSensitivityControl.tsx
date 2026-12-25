@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   formatSlotSensitivityScale,
   normalizeSlotSensitivityEdit,
@@ -17,7 +17,7 @@ interface SlotSensitivityControlProps {
    */
   commitMode?: "release" | "immediate";
   compact?: boolean;
-  onCommit: (nextScale: number | undefined) => void;
+  onCommit: (nextScale: number | undefined) => void | Promise<boolean>;
 }
 
 export function SlotSensitivityControl({
@@ -31,10 +31,13 @@ export function SlotSensitivityControl({
     scale === undefined || !Number.isFinite(scale) ? 1.0 : scale;
   const [draftValue, setDraftValue] = useState<number | null>(null);
   const draftRef = useRef<number | null>(null);
+  const committedTargetRef = useRef<number | null>(null);
+  const commitSeqRef = useRef(0);
 
   useEffect(() => {
-    setDraftValue(null);
     draftRef.current = null;
+    committedTargetRef.current = null;
+    setDraftValue(null);
   }, [scale]);
 
   const displayValue = draftValue ?? actualValue;
@@ -52,19 +55,60 @@ export function SlotSensitivityControl({
 
   const commitValue = (raw: number) => {
     const normalized = normalizeSlotSensitivityEdit(raw);
+    const effectiveTarget = normalized ?? 1.0;
     const currentNormalized =
       scale === undefined || Math.abs(scale - 1) < 0.005 ? undefined : scale;
-    draftRef.current = null;
-    setDraftValue(null);
-    if (normalized === currentNormalized) return;
     if (
-      normalized !== undefined &&
-      currentNormalized !== undefined &&
-      Math.abs(normalized - currentNormalized) < 0.005
+      normalized === currentNormalized ||
+      (normalized !== undefined &&
+        currentNormalized !== undefined &&
+        Math.abs(normalized - currentNormalized) < 0.005)
     ) {
+      draftRef.current = null;
+      committedTargetRef.current = null;
+      setDraftValue(null);
       return;
     }
-    onCommit(normalized);
+
+    if (commitMode === "release") {
+      // Guard against duplicate commit when onBlur fires right after onPointerUp
+      if (
+        committedTargetRef.current !== null &&
+        Math.abs(committedTargetRef.current - effectiveTarget) < 0.005
+      ) {
+        return;
+      }
+      const seq = ++commitSeqRef.current;
+      committedTargetRef.current = effectiveTarget;
+      draftRef.current = null;
+      // Keep draftValue displayed until `scale` prop updates or commit fails
+      setDraftValue(effectiveTarget);
+      const result = onCommit(normalized);
+      if (
+        typeof result === "object" &&
+        result !== null &&
+        typeof (result as PromiseLike<boolean>).then === "function"
+      ) {
+        void Promise.resolve(result)
+          .then((ok) => {
+            if (commitSeqRef.current !== seq) return;
+            if (ok === false) {
+              committedTargetRef.current = null;
+              setDraftValue(null);
+            }
+          })
+          .catch(() => {
+            if (commitSeqRef.current !== seq) return;
+            committedTargetRef.current = null;
+            setDraftValue(null);
+          });
+      }
+      return;
+    }
+
+    draftRef.current = null;
+    setDraftValue(null);
+    void onCommit(normalized);
   };
 
   const flushReleaseDraft = () => {
@@ -84,11 +128,14 @@ export function SlotSensitivityControl({
 
   return (
     <div
-      style={{
-        backgroundColor: compact
-          ? "var(--m3-surface-card)"
-          : "var(--m3-surface-recessed)",
-      }}
+      style={
+        {
+          backgroundColor: compact
+            ? "var(--m3-surface-card)"
+            : "var(--m3-surface-recessed)",
+          ...(compact ? { "--m3-slider-ring": "var(--m3-surface-card)" } : {}),
+        } as CSSProperties
+      }
       className={`flex flex-col gap-2 ${
         compact ? "rounded-[14px] px-3 py-2" : "rounded-[14px] px-3.5 py-2.5"
       }`}
@@ -183,6 +230,8 @@ export function SlotSensitivityControl({
             if (commitMode === "immediate") {
               commitValue(nextVal);
             } else {
+              commitSeqRef.current += 1;
+              committedTargetRef.current = null;
               draftRef.current = nextVal;
               setDraftValue(nextVal);
             }

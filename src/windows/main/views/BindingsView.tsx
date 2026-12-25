@@ -24,7 +24,7 @@ import {
   collectHoldLayers,
   createDefaultTrigger,
   deleteLayerBinding,
-  getUsedLayerIdsInScope,
+  getUsedLayerIdsAcrossScopes,
   mergeExternalLayoutIntoDraft,
   PADDLE_HINTS,
   setLayerBinding,
@@ -474,9 +474,8 @@ export function BindingsView({
   const modalUsedLayerIds = useMemo(() => {
     if (!draft || !modal) return new Set<string>();
     if (modal.scope.kind === "base" || modal.scope.kind === "cursor") {
-      return getUsedLayerIdsInScope(
+      return getUsedLayerIdsAcrossScopes(
         draft,
-        modal.scope.kind,
         modal.mode === "edit" ? modal.buttonKey : undefined
       );
     }
@@ -524,6 +523,24 @@ export function BindingsView({
       XINPUT_BUTTON_CATALOG.length
     );
   }, [draft, effectiveLayer, activeHoldLayer]);
+
+  const canAddCursorInHoldLayer = useMemo(() => {
+    if (!activeHoldLayer) return false;
+    return (
+      Object.keys(activeHoldLayer.layer.cursorOverrides ?? {}).length <
+      XINPUT_BUTTON_CATALOG.length
+    );
+  }, [activeHoldLayer]);
+
+  const lastModalRef = useRef<ModalState | null>(null);
+  const lastModalButtonsRef = useRef<string[]>([]);
+  const lastModalUsedLayerIdsRef = useRef<Set<string>>(new Set());
+  if (modal) {
+    lastModalRef.current = modal;
+    lastModalButtonsRef.current = modalAvailableButtons;
+    lastModalUsedLayerIdsRef.current = modalUsedLayerIds;
+  }
+  const activeOrExitingModal = modal ?? lastModalRef.current;
 
   const handleSave = useCallback(async (): Promise<boolean> => {
     if (!draft || validationError) return false;
@@ -656,12 +673,13 @@ export function BindingsView({
                 {activeHoldLayer && (
                   <button
                     type="button"
+                    disabled={!canAddCursorInHoldLayer}
                     onClick={() => openCreateModal(true)}
                     style={{
                       backgroundColor: "var(--m3-cyan-bg)",
                       color: "var(--m3-cyan-text)",
                     }}
-                    className="m3-morph-pill px-3 py-1.5 text-[11.5px] font-semibold"
+                    className="m3-morph-pill px-3 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
                   >
                     + 光标覆写
                   </button>
@@ -744,63 +762,6 @@ export function BindingsView({
           </div>
         </div>
 
-        {/* Floating Unsaved Changes Bar (only rendered when dirty) */}
-        <AnimatePresence>
-          {isDirty && (
-            <motion.div
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={SPRING_EXPRESSIVE}
-              style={{
-                backgroundColor: validationError
-                  ? "var(--m3-danger-banner-bg)"
-                  : "var(--m3-primary-container)",
-                color: validationError
-                  ? "var(--m3-danger-text)"
-                  : "var(--m3-on-primary-container)",
-              }}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-full px-5 py-2"
-            >
-              <div className="text-[12px] font-semibold">
-                {validationError
-                  ? `配置校验未通过：${validationError}`
-                  : "检测到未保存的键位或槽位改动"}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleRevert}
-                  style={{
-                    backgroundColor: "var(--m3-surface-card)",
-                    color: "var(--m3-text)",
-                  }}
-                  className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1 text-[11.5px] font-semibold disabled:opacity-55"
-                >
-                  <IconRotateCcw className="h-3.5 w-3.5" />
-                  <span>放弃</span>
-                </button>
-                <motion.button
-                  type="button"
-                  disabled={saving || Boolean(validationError)}
-                  whileTap={{ scale: 0.96 }}
-                  transition={SPRING_SNAPPY}
-                  onClick={() => void handleSave()}
-                  style={{
-                    backgroundColor: "var(--m3-primary)",
-                    color: "var(--m3-on-primary)",
-                  }}
-                  className="m3-morph-pill inline-flex items-center gap-1.5 px-4 py-1 text-[12px] font-semibold disabled:opacity-45"
-                >
-                  <IconCheck className="h-3.5 w-3.5" />
-                  <span>{saving ? "保存中..." : "保存并热更新"}</span>
-                </motion.button>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
         {/* Whisper-quiet Hold Layer Metadata Line (no heavy white rectangle) */}
         {section === "bindings" && activeHoldLayer && (
           <div
@@ -880,6 +841,64 @@ export function BindingsView({
         )}
       </div>
 
+      {/* Sticky Floating Unsaved Changes / Validation Bar */}
+      <AnimatePresence>
+        {isDirty && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={SPRING_EXPRESSIVE}
+            style={{
+              backgroundColor: validationError
+                ? "var(--m3-danger-banner-bg)"
+                : "var(--m3-primary-container)",
+              color: validationError
+                ? "var(--m3-danger-text)"
+                : "var(--m3-on-primary-container)",
+              boxShadow: "var(--m3-float-shadow)",
+            }}
+            className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 rounded-full px-5 py-2"
+          >
+            <div className="text-[12px] font-semibold">
+              {validationError
+                ? `配置校验未通过：${validationError}`
+                : "检测到未保存的键位或槽位改动"}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleRevert}
+                style={{
+                  backgroundColor: "var(--m3-surface-card)",
+                  color: "var(--m3-text)",
+                }}
+                className="m3-morph-pill inline-flex items-center gap-1.5 px-3 py-1 text-[11.5px] font-semibold disabled:opacity-55"
+              >
+                <IconRotateCcw className="h-3.5 w-3.5" />
+                <span>放弃</span>
+              </button>
+              <motion.button
+                type="button"
+                disabled={saving || Boolean(validationError)}
+                whileTap={{ scale: 0.96 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => void handleSave()}
+                style={{
+                  backgroundColor: "var(--m3-primary)",
+                  color: "var(--m3-on-primary)",
+                }}
+                className="m3-morph-pill inline-flex items-center gap-1.5 px-4 py-1 text-[12px] font-semibold disabled:opacity-45"
+              >
+                <IconCheck className="h-3.5 w-3.5" />
+                <span>{saving ? "保存中..." : "保存并热更新"}</span>
+              </motion.button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Section 1: Bindings & Macros */}
       {section === "bindings" && (
         <>
@@ -903,7 +922,7 @@ export function BindingsView({
             >
               {query.trim()
                 ? `未找到匹配「${query}」的键位配置`
-                : "当前分层暂无绑定，点击右上角「+ 新增绑定」添加"}
+                : "当前分层暂无绑定，点击右上角「+ 新增」添加"}
             </div>
           ) : (
             /* Mode B: Decluttered Card Grid List View */
@@ -980,45 +999,44 @@ export function BindingsView({
         <SlotManagerSection profile={draft} onChangeProfile={setDraft} />
       )}
 
-      {/* Binding Edit Modal */}
-      {modal && draft && (
+      {/* Binding Edit Modal (stays mounted during exit animation) */}
+      {activeOrExitingModal && draft && (
         <BindingEditModal
-          open
-          mode={modal.mode}
-          scopeLabel={modal.scopeLabel}
-          allowHoldLayer={modal.allowHoldLayer}
-          availableButtons={modalAvailableButtons}
-          usedLayerIds={modalUsedLayerIds}
+          open={modal !== null}
+          mode={activeOrExitingModal.mode}
+          scopeLabel={activeOrExitingModal.scopeLabel}
+          allowHoldLayer={activeOrExitingModal.allowHoldLayer}
+          availableButtons={modal ? modalAvailableButtons : lastModalButtonsRef.current}
+          usedLayerIds={modal ? modalUsedLayerIds : lastModalUsedLayerIdsRef.current}
           runtimeMode={runtimeMode}
           slotCoordPresets={slotCoordPresets}
-          initialKey={modal.buttonKey}
-          initialTrigger={modal.trigger}
+          initialKey={activeOrExitingModal.buttonKey}
+          initialTrigger={activeOrExitingModal.trigger}
           onApply={(key, nextTrigger) => {
+            const targetScope = activeOrExitingModal.scope;
             const oldId = activeHoldLayer?.layer.layerId;
-            setDraft((prev) => {
-              if (!prev) return prev;
-              const updated = setLayerBinding(prev, modal.scope, key, nextTrigger);
-              if (oldId) {
-                const newId =
-                  nextTrigger.type === "hold_layer"
-                    ? nextTrigger.layerId
-                    : nextTrigger.type === "tap_hold"
-                      ? nextTrigger.onHoldLayer?.layerId
-                      : undefined;
-                if (newId && newId !== oldId && activeLayer === `layer:${oldId}`) {
-                  setActiveLayer(`layer:${newId}`);
-                }
-              }
-              return updated;
-            });
+            const newId =
+              nextTrigger.type === "hold_layer"
+                ? nextTrigger.layerId.trim()
+                : nextTrigger.type === "tap_hold"
+                  ? nextTrigger.onHoldLayer?.layerId.trim()
+                  : undefined;
+            setDraft((prev) =>
+              prev ? setLayerBinding(prev, targetScope, key, nextTrigger) : prev
+            );
+            if (oldId && newId && newId !== oldId && activeLayer === `layer:${oldId}`) {
+              setActiveLayer(`layer:${newId}`);
+            }
             setModal(null);
           }}
           onDelete={
-            modal.mode === "edit"
+            activeOrExitingModal.mode === "edit"
               ? () => {
+                  const targetScope = activeOrExitingModal.scope;
+                  const targetKey = activeOrExitingModal.buttonKey;
                   setDraft((prev) =>
                     prev
-                      ? deleteLayerBinding(prev, modal.scope, modal.buttonKey)
+                      ? deleteLayerBinding(prev, targetScope, targetKey)
                       : prev
                   );
                   setModal(null);

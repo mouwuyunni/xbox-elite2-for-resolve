@@ -7,7 +7,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
     async_runtime::{channel, Mutex},
@@ -113,14 +113,50 @@ fn report(
 }
 
 const PACKAGE_LIMIT: usize = 256 * 1024 * 1024;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(60);
+
+struct DownloadProgress {
+    downloaded: u64,
+    total: Option<u64>,
+    reported: u64,
+    last_report: Instant,
+}
+
+impl DownloadProgress {
+    fn new() -> Self {
+        Self {
+            downloaded: 0,
+            total: None,
+            reported: 0,
+            last_report: Instant::now(),
+        }
+    }
+
+    fn should_report(&mut self, now: Instant, eof: bool) -> bool {
+        if self.downloaded == self.reported {
+            return false;
+        }
+        if eof
+            || Some(self.downloaded) == self.total
+            || now.duration_since(self.last_report) >= PROGRESS_INTERVAL
+        {
+            self.reported = self.downloaded;
+            self.last_report = now;
+            return true;
+        }
+        false
+    }
+}
 
 async fn read_package(
     response: reqwest::Response,
     limit: usize,
+    state: &mut DownloadProgress,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, String> {
     let mut response = response.error_for_status().map_err(|e| e.to_string())?;
     let total = response.content_length();
+    state.total = total;
     if total.is_some_and(|n| n > limit as u64) {
         return Err("更新包超过大小限制".into());
     }
@@ -133,7 +169,14 @@ async fn read_package(
             .try_reserve(chunk.len())
             .map_err(|_| "无法分配更新包缓冲区")?;
         bytes.extend_from_slice(&chunk);
-        progress(bytes.len() as u64, total);
+        state.downloaded = bytes.len() as u64;
+        if state.should_report(Instant::now(), false) {
+            progress(state.downloaded, total);
+        }
+    }
+    // Chunked responses may have no Content-Length. Flush the final bytes once.
+    if state.should_report(Instant::now(), true) {
+        progress(state.downloaded, total);
     }
     Ok(bytes)
 }
@@ -155,8 +198,7 @@ pub(crate) async fn install_update(
 ) -> Result<(), String> {
     // A duplicate request must not interrupt the active download's event stream.
     let pending = pending.try_lock().map_err(|_| "更新操作正在进行中")?;
-    let mut downloaded = 0;
-    let mut total = None;
+    let mut progress = DownloadProgress::new();
     let result: Result<(), String> = async {
         if app
             .state::<crate::SessionSlot>()
@@ -183,15 +225,21 @@ pub(crate) async fn install_update(
             .send()
             .await
             .map_err(|e| e.to_string())?;
-        let bytes = read_package(response, PACKAGE_LIMIT, |size, length| {
-            downloaded = size;
-            total = length;
+        let bytes = read_package(response, PACKAGE_LIMIT, &mut progress, |size, length| {
             report(&app, "downloading", size, length, None);
         })
         .await?;
         verify_package(&candidate.public_key, &candidate.update.signature, &bytes)?;
-        candidate.verified_size.store(downloaded, Ordering::Relaxed);
-        report(&app, "installing", downloaded, total, None);
+        candidate
+            .verified_size
+            .store(progress.downloaded, Ordering::Relaxed);
+        report(
+            &app,
+            "installing",
+            progress.downloaded,
+            progress.total,
+            None,
+        );
         let update = candidate.update.clone();
         let (sender, mut receiver) = channel(1);
         let owner = app.clone();
@@ -226,7 +274,13 @@ pub(crate) async fn install_update(
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.show();
         }
-        report(&app, "error", downloaded, total, Some(&error));
+        report(
+            &app,
+            "error",
+            progress.downloaded,
+            progress.total,
+            Some(&error),
+        );
         return Err(error);
     }
     Ok(())
@@ -235,6 +289,26 @@ pub(crate) async fn install_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_progress_throttles_bursts_and_flushes_once() {
+        for total in [Some(1002), None] {
+            let mut progress = DownloadProgress::new();
+            progress.total = total;
+            let start = progress.last_report;
+            for size in 1..=1000 {
+                progress.downloaded = size;
+                assert!(!progress.should_report(start + Duration::from_millis(59), false));
+            }
+            progress.downloaded += 1;
+            assert!(progress.should_report(start + Duration::from_millis(60), false));
+            progress.downloaded += 1;
+            let end = start + Duration::from_millis(61);
+            assert_eq!(progress.should_report(end, false), total.is_some());
+            assert_eq!(progress.should_report(end, true), total.is_none());
+            assert!(!progress.should_report(end, true));
+        }
+    }
 
     #[test]
     fn download_bounds_unknown_length_and_fails_on_stalled_body() {
@@ -278,11 +352,26 @@ mod tests {
                         .send()
                         .await
                         .map_err(|e| e.to_string())?;
-                    read_package(response, 4, |_, _| {}).await
+                    let mut progress = DownloadProgress::new();
+                    let mut events = vec![];
+                    let result = read_package(response, 4, &mut progress, |n, total| {
+                        events.push((n, total))
+                    })
+                    .await;
+                    if result.is_ok() {
+                        assert_eq!(events.last(), Some(&(4, progress.total)));
+                    } else if stall {
+                        assert_eq!((progress.downloaded, progress.total), (1, Some(4)));
+                    }
+                    result
                 })
             })
         }
         assert_eq!(fetch("", b"test", false).unwrap(), b"test");
+        assert_eq!(
+            fetch("Content-Length: 4\r\n", b"test", false).unwrap(),
+            b"test"
+        );
         assert!(fetch("", b"extra", false).unwrap_err().contains("大小"));
         assert!(fetch("Content-Length: 5\r\n", b"extra", false)
             .unwrap_err()

@@ -43,7 +43,6 @@ interface NavRailProps {
   updateResult: UpdateCheckResult | null;
   onSelect: (view: MainViewId) => void;
   onToggleCollapse: () => void;
-  onQuickCalibrate: () => void;
   onCheckUpdate: () => void;
 }
 
@@ -201,19 +200,11 @@ export function NavRail({
               ? `发现新版本 ${updateResult.latestVersion}`
               : "检查更新"
           }
-          style={
+          className={`relative flex h-9 cursor-pointer items-center rounded-[11px] text-[12px] font-medium transition-all disabled:opacity-55 ${
             hasUpdate
-              ? {
-                  backgroundColor: "var(--m3-primary-container)",
-                  color: "var(--m3-on-primary-container)",
-                }
-              : {
-                  color: "var(--m3-text-muted)",
-                }
-          }
-          className={`relative flex h-9 cursor-pointer items-center rounded-[11px] text-[12px] font-medium transition-colors hover:bg-black/[0.04] disabled:opacity-55 dark:hover:bg-white/[0.06] ${
-            collapsed ? "justify-center px-0" : "justify-between px-3"
-          }`}
+              ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)] hover:bg-[var(--m3-secondary-container)] hover:brightness-[0.97] dark:hover:brightness-110"
+              : "text-[var(--m3-text-muted)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+          } ${collapsed ? "justify-center px-0" : "justify-between px-3"}`}
         >
           <span className="inline-flex min-w-0 items-center gap-2.5">
             <IconRefresh

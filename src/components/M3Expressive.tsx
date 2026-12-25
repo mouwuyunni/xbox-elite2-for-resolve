@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import { SPRING_SNAPPY, SPRING_SPATIAL } from "../styles";
 
@@ -71,7 +71,7 @@ export function M3CookieButton({
       >
         <path
           d={COOKIE_10_PATH}
-          fill={active ? "var(--m3-primary)" : "var(--m3-warn-text)"}
+          fill={active ? "var(--m3-primary)" : "var(--m3-warn-solid)"}
           style={{
             filter: active
               ? "drop-shadow(0 8px 18px rgba(22, 119, 255, 0.34))"
@@ -80,7 +80,12 @@ export function M3CookieButton({
           }}
         />
       </motion.svg>
-      <span className="relative z-10 flex items-center justify-center text-white">
+      <span
+        style={{
+          color: active ? "var(--m3-on-primary)" : "var(--m3-on-warn-solid)",
+        }}
+        className="relative z-10 flex items-center justify-center transition-colors duration-200"
+      >
         {children}
       </span>
     </motion.button>
@@ -148,12 +153,49 @@ export function M3WavyProgressBar({
   percent,
   height = 14,
 }: M3WavyProgressBarProps) {
-  const clamped = Math.min(100, Math.max(0, percent));
-  const width = 260;
-  const midY = 7;
-  const amp = 3.2;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState(260);
+
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+
+    const updateWidth = (rawWidth: number) => {
+      if (Number.isFinite(rawWidth) && rawWidth > 0) {
+        const next = Math.max(48, Math.round(rawWidth));
+        setMeasuredWidth((prev) => (prev === next ? prev : next));
+      }
+    };
+
+    updateWidth(node.getBoundingClientRect().width);
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        updateWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const safePercent = Number.isFinite(percent) ? percent : 0;
+  const clamped = Math.min(100, Math.max(0, safePercent));
+  const safeHeight = Number.isFinite(height) && height > 0 ? height : 14;
+  const width = measuredWidth;
+  const midY = safeHeight / 2;
+  const amp = Math.min(3.2, Math.max(1.5, (safeHeight - 5) / 2));
   const wavelength = 16;
-  const fillEndX = Math.max(0, (clamped / 100) * width);
+
+  const dotR = 2.2;
+  const dotCx = Math.max(dotR + 1, width - dotR - 1);
+  const maxWaveEndX =
+    clamped >= 100 ? Math.max(2, width - 2) : Math.max(2, dotCx - dotR - 6);
+  const fillEndX =
+    clamped >= 100
+      ? maxWaveEndX
+      : Math.min(maxWaveEndX, Math.max(0, (clamped / 100) * width));
 
   let wavePath = "";
   if (fillEndX > 2) {
@@ -170,56 +212,58 @@ export function M3WavyProgressBar({
     wavePath = pts.join(" ");
   }
 
-  const trackStartX = Math.min(width - 6, fillEndX > 0 ? fillEndX + 8 : 2);
-  const trackEndX = width - 8;
+  const trackEndX = dotCx - dotR - 6;
+  const trackStartX = Math.min(trackEndX, fillEndX > 0 ? fillEndX + 8 : 2);
 
   return (
-    <svg
-      viewBox={`0 0 ${width} 14`}
-      preserveAspectRatio="none"
-      style={{ height }}
-      className="w-full overflow-visible"
-      role="progressbar"
-      aria-valuenow={Math.round(clamped)}
-      aria-valuemin={0}
-      aria-valuemax={100}
-    >
-      {/* Flat inactive remaining track */}
-      {clamped < 99 && trackEndX > trackStartX && (
-        <line
-          x1={trackStartX}
-          y1={midY}
-          x2={trackEndX}
-          y2={midY}
-          stroke="var(--m3-track)"
-          strokeWidth="3.5"
-          strokeLinecap="round"
-        />
-      )}
+    <div ref={containerRef} style={{ height: safeHeight }} className="w-full">
+      <svg
+        width={width}
+        height={safeHeight}
+        viewBox={`0 0 ${width} ${safeHeight}`}
+        className="block w-full overflow-visible"
+        role="progressbar"
+        aria-valuenow={Math.round(clamped)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        {/* Flat inactive remaining track */}
+        {clamped < 100 && trackEndX > trackStartX + 1 && (
+          <line
+            x1={trackStartX}
+            y1={midY}
+            x2={trackEndX}
+            y2={midY}
+            stroke="var(--m3-track)"
+            strokeWidth="3.5"
+            strokeLinecap="round"
+          />
+        )}
 
-      {/* Trailing stop indicator dot */}
-      {clamped < 100 && (
-        <circle
-          cx={width - 2.5}
-          cy={midY}
-          r="2.2"
-          fill="var(--m3-primary)"
-          opacity="0.72"
-        />
-      )}
+        {/* Trailing stop indicator dot */}
+        {clamped < 100 && (
+          <circle
+            cx={dotCx}
+            cy={midY}
+            r={dotR}
+            fill="var(--m3-primary)"
+            opacity="0.72"
+          />
+        )}
 
-      {/* Expressive sine-wave filled progress */}
-      {wavePath && (
-        <path
-          d={wavePath}
-          fill="none"
-          stroke="var(--m3-primary)"
-          strokeWidth="3.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      )}
-    </svg>
+        {/* Expressive sine-wave filled progress */}
+        {wavePath && (
+          <path
+            d={wavePath}
+            fill="none"
+            stroke="var(--m3-primary)"
+            strokeWidth="3.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+      </svg>
+    </div>
   );
 }
 
@@ -253,10 +297,10 @@ export function M3Switch({
       className="relative inline-flex h-[28px] w-[48px] shrink-0 cursor-pointer items-center rounded-full p-[3px] transition-colors duration-200 outline-none disabled:cursor-not-allowed disabled:opacity-45"
     >
       <motion.span
-        layout
+        initial={false}
+        animate={{ x: checked ? 20 : 0 }}
         transition={SPRING_SNAPPY}
         style={{
-          marginLeft: checked ? "auto" : "0px",
           boxShadow: "0 1px 4px rgba(15, 23, 42, 0.22)",
         }}
         className="block h-[22px] w-[22px] rounded-full bg-white"

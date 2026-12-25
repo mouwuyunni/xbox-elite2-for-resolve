@@ -69,6 +69,7 @@ export function UpdateModal({
   useEffect(() => {
     if (!open || installing) return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
@@ -256,7 +257,7 @@ export function UpdateModal({
                           backgroundColor: "var(--m3-surface-card)",
                           color: "var(--m3-text-muted)",
                         }}
-                        className="max-h-[120px] overflow-y-auto rounded-[16px] px-3.5 py-2.5 text-[12px] leading-relaxed whitespace-pre-wrap"
+                        className="m3-scroll max-h-[120px] overflow-y-auto rounded-[16px] px-3.5 py-2.5 text-[12px] leading-relaxed whitespace-pre-wrap"
                       >
                         {result.notes}
                       </div>
@@ -322,7 +323,7 @@ export function UpdateModal({
                       {result.canAutoInstall ? (
                         <button
                           type="button"
-                          disabled={installing}
+                          disabled={isBusy}
                           onClick={onInstallUpdate}
                           style={{
                             backgroundColor: "var(--m3-primary)",

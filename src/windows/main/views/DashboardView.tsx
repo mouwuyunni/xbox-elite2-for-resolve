@@ -42,8 +42,11 @@ interface DashboardViewProps {
   onSwitchLayout: (layoutId: string) => void;
   onExportProfile: () => void;
   onImportProfileText: (raw: string) => Promise<void>;
+  onImportError?: (title: string, detail?: string) => void;
   onResetDefault: () => Promise<boolean>;
 }
+
+const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 
 const MODE_LABELS: Record<
   RuntimeState["mode"],
@@ -74,6 +77,7 @@ export function DashboardView({
   onSwitchLayout,
   onExportProfile,
   onImportProfileText,
+  onImportError,
   onResetDefault,
 }: DashboardViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -98,14 +102,35 @@ export function DashboardView({
   ).length;
   const totalSlots = calibratableSlots.length;
   const calibrationPct =
-    totalSlots > 0 ? Math.round((calibratedCount / totalSlots) * 100) : 100;
+    profile && totalSlots > 0
+      ? Math.round((calibratedCount / totalSlots) * 100)
+      : 0;
 
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    const text = await file.text();
-    await onImportProfileText(text);
+    if (file.size > MAX_IMPORT_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+      const detail = `文件大小 ${sizeMb} MiB，超过 2 MiB 上限`;
+      if (onImportError) {
+        onImportError("配置文件过大", detail);
+      } else {
+        console.warn("[import] file too large:", detail);
+      }
+      return;
+    }
+    try {
+      const text = await file.text();
+      await onImportProfileText(text);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (onImportError) {
+        onImportError("读取配置文件失败", message);
+      } else {
+        console.warn("[import] read failed:", message);
+      }
+    }
   };
 
   return (
@@ -264,7 +289,7 @@ export function DashboardView({
               <div className="mb-1.5 text-[10.5px] font-medium text-[#8B93A3]">
                 达芬奇暗场悬浮预览
               </div>
-              <div className="flex items-center">
+              <div className="flex min-w-0 max-w-full items-center overflow-hidden">
                 <HudCapsule state={state} alert={alert} />
               </div>
             </div>
@@ -315,7 +340,7 @@ export function DashboardView({
             <div className="flex items-baseline justify-between gap-2">
               <div className="flex items-baseline gap-1.5">
                 <span className="text-[32px] font-bold leading-none tracking-[-0.03em] tabular-nums">
-                  {calibrationPct}%
+                  {profile ? `${calibrationPct}%` : "—"}
                 </span>
                 <span
                   style={{ color: "var(--m3-text-subtle)" }}
@@ -326,9 +351,9 @@ export function DashboardView({
               </div>
               <span
                 style={{ color: "var(--m3-text-muted)" }}
-                className="text-[12px] font-medium tabular-nums"
+                className="shrink-0 whitespace-nowrap text-[12px] font-medium tabular-nums"
               >
-                {calibratedCount} / {totalSlots} 锚点
+                {profile ? `${calibratedCount} / ${totalSlots} 锚点` : "—"}
               </span>
             </div>
 
@@ -608,15 +633,15 @@ export function DashboardView({
             {confirmReset ? (
               <div
                 style={{ backgroundColor: "var(--m3-danger-banner-bg)" }}
-                className="flex items-center justify-between gap-2 rounded-full px-4 py-2"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[18px] px-3.5 py-2"
               >
                 <span
                   style={{ color: "var(--m3-danger-text)" }}
-                  className="text-[11.5px] font-semibold"
+                  className="shrink-0 whitespace-nowrap text-[11.5px] font-semibold"
                 >
-                  确认清空标定并恢复默认？
+                  确认重置？
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
                     disabled={saving}
@@ -625,10 +650,10 @@ export function DashboardView({
                       if (ok) setConfirmReset(false);
                     }}
                     style={{
-                      backgroundColor: "var(--m3-danger-text)",
-                      color: "#FFFFFF",
+                      backgroundColor: "var(--m3-danger-solid)",
+                      color: "var(--m3-on-danger-solid)",
                     }}
-                    className="m3-morph-pill cursor-pointer px-3 py-1 text-[11px] font-semibold"
+                    className="m3-morph-pill shrink-0 cursor-pointer whitespace-nowrap px-3 py-1 text-[11px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-55"
                   >
                     确认
                   </button>
@@ -639,7 +664,7 @@ export function DashboardView({
                       backgroundColor: "var(--m3-surface-card)",
                       color: "var(--m3-text-muted)",
                     }}
-                    className="m3-morph-pill cursor-pointer px-2.5 py-1 text-[11px] font-medium"
+                    className="m3-morph-pill shrink-0 cursor-pointer whitespace-nowrap px-2.5 py-1 text-[11px] font-medium transition-opacity hover:opacity-85"
                   >
                     取消
                   </button>
@@ -705,15 +730,17 @@ function MetricTile({ label, value }: { label: string; value: string }) {
   return (
     <div
       style={{ backgroundColor: "var(--m3-surface-recessed)" }}
-      className="rounded-[15px] px-3 py-2.5"
+      className="min-w-0 rounded-[15px] px-3 py-2.5"
     >
       <div
         style={{ color: "var(--m3-text-subtle)" }}
-        className="text-[10.5px] font-medium"
+        className="truncate text-[10.5px] font-medium"
       >
         {label}
       </div>
-      <div className="mt-0.5 text-[14px] font-bold tabular-nums">{value}</div>
+      <div className="mt-0.5 shrink-0 whitespace-nowrap text-[13.5px] font-bold tabular-nums">
+        {value}
+      </div>
     </div>
   );
 }

@@ -64,10 +64,10 @@ const BACK_GRIP_LEFT_PATH = `
 `;
 
 const FACE_BUTTONS = [
-  { key: "Y", cx: 552, cy: 159 },
-  { key: "B", cx: 591, cy: 198 },
-  { key: "A", cx: 552, cy: 237 },
-  { key: "X", cx: 513, cy: 198 },
+  { key: "Y", cx: 566, cy: 134 },
+  { key: "B", cx: 609, cy: 177 },
+  { key: "A", cx: 566, cy: 219 },
+  { key: "X", cx: 524, cy: 177 },
 ] as const;
 
 const DPAD_DIRECTIONS = [
@@ -192,8 +192,8 @@ function FrontView(props: Omit<EliteControllerSvgProps, "side">) {
     const trigActive = pressed.has(trigKey) || v >= triggerDeadzone;
     const bumpDown = pressed.has(bumpKey);
 
-    const triggerPath = "M 218 98 Q 226 70 254 66 Q 280 62 296 76 L 310 95 L 306 108 Z";
-    const bumperPath = "M 176 138 Q 186 112 218 98 C 248 86 286 80 306 90 L 318 99 V 111 C 288 103 214 110 176 138 Z";
+    const triggerPath = "M 224 90 Q 232 50 264 46 Q 290 42 304 58 L 312 86 L 224 90 Z";
+    const bumperPath = "M 176 138 Q 186 108 218 93 C 248 81 286 76 306 86 L 318 96 V 111 C 288 103 214 110 176 138 Z";
 
     return (
       <g transform={right ? `translate(${STAGE_VIEWBOX_WIDTH} 0) scale(-1 1)` : undefined}>
@@ -370,12 +370,12 @@ function FrontView(props: Omit<EliteControllerSvgProps, "side">) {
 
       {/* View & Menu buttons */}
       {[
-        { key: "VIEW", cx: 352 },
-        { key: "MENU", cx: 448 },
+        { key: "VIEW", cx: 353 },
+        { key: "MENU", cx: 447 },
       ].map(({ key, cx }) => {
         const down = pressed.has(key);
         return (
-          <g key={key} transform={`translate(${cx} 200) scale(${down ? 0.92 : 1})`}>
+          <g key={key} transform={`translate(${cx} 176) scale(${down ? 0.92 : 1})`}>
             <circle
               r="14.5"
               fill={down ? PRIMARY : "var(--elite-cap-bg)"}
@@ -398,7 +398,7 @@ function FrontView(props: Omit<EliteControllerSvgProps, "side">) {
       })}
 
       {/* 9-Faceted Brushed Metal D-Pad */}
-      <g transform="translate(318 294)">
+      <g transform="translate(315 281)">
         <circle
           r="46"
           fill="url(#elite-front-metal)"
@@ -437,8 +437,8 @@ function FrontView(props: Omit<EliteControllerSvgProps, "side">) {
       </g>
 
       {/* Left & Right Thumbsticks */}
-      {renderStick("LS", 248, 198, lx, ly, leftDeadzone)}
-      {renderStick("RS", 482, 294, rx, ry, rightDeadzone)}
+      {renderStick("LS", 234, 175, lx, ly, leftDeadzone)}
+      {renderStick("RS", 483, 273, rx, ry, rightDeadzone)}
 
       {/* Clear Glossy ABXY Buttons */}
       {FACE_BUTTONS.map(({ key, cx, cy }) => {
@@ -487,8 +487,8 @@ function BackView(props: Omit<EliteControllerSvgProps, "side">) {
     const trigActive = pressed.has(trigKey) || v >= triggerDeadzone;
     const bumpDown = pressed.has(bumpKey);
 
-    const triggerPath = "M 218 112 Q 224 68 256 64 Q 286 64 298 88 L 306 114 Z";
-    const bumperPath = "M 182 146 Q 196 118 228 106 C 254 98 286 96 306 106 L 314 122 C 276 116 218 124 182 146 Z";
+    const triggerPath = "M 182 122 Q 190 78 226 68 Q 254 64 266 96 L 268 118 C 236 110 206 114 182 122 Z";
+    const bumperPath = "M 234 94 Q 254 62 288 60 Q 308 60 318 82 L 324 102 Z";
 
     return (
       <g
@@ -530,12 +530,12 @@ function BackView(props: Omit<EliteControllerSvgProps, "side">) {
 
     // Drawn in left-of-back space (P1/P2), mirrored horizontally around X=400 for right-of-back (P3/P4)
     const upperPath =
-      "M 342 268 H 276 Q 262 268 260 280 Q 260 292 276 292 H 342 Q 348 292 348 280 Q 348 268 342 268 Z";
+      "M 342 266 H 276 Q 262 266 260 278 Q 260 290 276 290 H 342 Q 348 290 348 278 Q 348 266 342 266 Z";
     const lowerPath =
-      "M 342 308 H 286 Q 272 308 262 320 L 240 356 Q 234 368 246 374 Q 258 378 268 366 L 288 334 Q 294 326 308 326 H 342 Q 348 326 348 317 Q 348 308 342 308 Z";
+      "M 342 298 H 286 Q 272 298 262 310 L 240 348 Q 234 360 246 366 Q 258 370 268 358 L 288 326 Q 294 318 308 318 H 342 Q 348 318 348 308 Q 348 298 342 298 Z";
 
-    const labelX = rightSideOfBack ? (upper ? 444 : 444) : (upper ? 356 : 356);
-    const labelY = upper ? 284 : 321;
+    const labelX = rightSideOfBack ? 444 : 356;
+    const labelY = upper ? 282 : 313;
 
     return (
       <g key={paddleCode}>
@@ -553,7 +553,7 @@ function BackView(props: Omit<EliteControllerSvgProps, "side">) {
           {/* Subtle brushed metal bevel */}
           {!down && (
             <path
-              d={upper ? "M 272 275 H 338" : "M 284 315 H 338"}
+              d={upper ? "M 272 273 H 338" : "M 284 305 H 338"}
               stroke="rgba(255,255,255,0.55)"
               strokeWidth="1.2"
               strokeLinecap="round"

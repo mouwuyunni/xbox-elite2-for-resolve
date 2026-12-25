@@ -69,12 +69,12 @@ const FRONT_LEADER_IDS = [
 ] as const;
 
 const BACK_LEADER_IDS = [
-  "BACK_RT",
   "BACK_RB",
+  "BACK_RT",
   "P1",
   "P2",
-  "BACK_LT",
   "BACK_LB",
+  "BACK_LT",
   "P3",
   "P4",
 ] as const;
@@ -177,6 +177,8 @@ export function ControllerDiagramPanel({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const helpRef = useRef<HTMLDivElement | null>(null);
+  const prevSideRef = useRef<ControllerSide>(side);
+  const flippingRef = useRef(false);
   const mockMode = isMockMode();
 
   const pressed = useMemo(() => normalizePressedButtons(telemetry), [telemetry]);
@@ -220,10 +222,13 @@ export function ControllerDiagramPanel({
   const recomputeLeaders = useCallback(() => {
     const container = stageRef.current;
     if (!container) return;
-    const wide = container.clientWidth >= 760;
+    const wide = container.clientWidth >= 680;
     setStageWide(wide);
     if (!wide) {
       setLeaders([]);
+      return;
+    }
+    if (flippingRef.current) {
       return;
     }
     const rect = container.getBoundingClientRect();
@@ -259,7 +264,30 @@ export function ControllerDiagramPanel({
     setLeaders(next);
   }, [side]);
 
+  const handleFlipComplete = useCallback(() => {
+    flippingRef.current = false;
+    recomputeLeaders();
+  }, [recomputeLeaders]);
+
   useLayoutEffect(() => {
+    const sideChanged = prevSideRef.current !== side;
+    if (sideChanged) {
+      prevSideRef.current = side;
+      flippingRef.current = true;
+      setLeaders([]);
+      const fallbackTimer = window.setTimeout(() => {
+        flippingRef.current = false;
+        recomputeLeaders();
+      }, 420);
+      const settleTimer = window.setTimeout(() => {
+        flippingRef.current = false;
+        recomputeLeaders();
+      }, 760);
+      return () => {
+        window.clearTimeout(fallbackTimer);
+        window.clearTimeout(settleTimer);
+      };
+    }
     recomputeLeaders();
     const raf = window.requestAnimationFrame(recomputeLeaders);
     const timer = window.setTimeout(recomputeLeaders, 260);
@@ -278,8 +306,32 @@ export function ControllerDiagramPanel({
   }, [recomputeLeaders]);
 
   const handleEdit = useCallback(
-    (key: string) => onEditKey(key, effectiveLayer),
+    (key: string) => {
+      setHoveredKey(null);
+      onEditKey(key, effectiveLayer);
+    },
     [onEditKey, effectiveLayer]
+  );
+
+  const handleEditCursor = useCallback(
+    (key: string) => {
+      setHoveredKey(null);
+      onEditKey(key, effectiveLayer, { cursorOnly: true });
+    },
+    [onEditKey, effectiveLayer]
+  );
+
+  const isHoldLayerView = effectiveLayer.startsWith("layer:");
+
+  const handleSwitchSide = useCallback(
+    (nextSide: ControllerSide) => {
+      if (nextSide === side) return;
+      setHoveredKey(null);
+      flippingRef.current = true;
+      setLeaders([]);
+      setSide(nextSide);
+    },
+    [side]
   );
 
   // Active states
@@ -296,15 +348,6 @@ export function ControllerDiagramPanel({
   const anyDpadPressed = DPAD_KEYS.some((d) => pressed.has(d.key));
   const anyFacePressed = FACE_KEYS.some((k) => pressed.has(k));
   const activeButtonList = useMemo(() => Array.from(pressed), [pressed]);
-
-  // Spotlight depth: when hovering or pressing anything, dim non-focused items
-  const hasSpotlight =
-    hoveredKey !== null ||
-    activeButtonList.length > 0 ||
-    ltActive ||
-    rtActive ||
-    leftStickMoved ||
-    rightStickMoved;
 
   const isGroupFocused = (id: string): boolean => {
     if (hoveredKey) {
@@ -334,11 +377,13 @@ export function ControllerDiagramPanel({
       case "P1":
         return rbActive;
       case "LS":
-      case "P4":
         return lsActive || leftStickMoved;
+      case "P4":
+        return lsActive;
       case "RS":
-      case "P2":
         return rsActive || rightStickMoved;
+      case "P2":
+        return rsActive;
       case "DPAD":
         return anyDpadPressed;
       case "ABXY":
@@ -352,15 +397,9 @@ export function ControllerDiagramPanel({
     }
   };
 
-  const isTertiaryAccent = (id: string): boolean =>
-    id === "P1" ||
-    id === "P2" ||
-    id === "P3" ||
-    id === "P4" ||
-    (id === "LB" && lbActive) ||
-    (id === "RB" && rbActive) ||
-    (id === "LS" && lsActive) ||
-    (id === "RS" && rsActive);
+  // Spotlight depth: only dim when a visible group on the current side is active or hovered
+  const visibleGroupIds = side === "front" ? FRONT_LEADER_IDS : BACK_LEADER_IDS;
+  const hasSpotlight = visibleGroupIds.some((id) => isGroupFocused(id));
 
   // Summaries
   const ltSummary = summarizeLayerKeyTrigger("LT", layerCtx);
@@ -371,6 +410,28 @@ export function ControllerDiagramPanel({
   const rsSummary = summarizeLayerKeyTrigger("RS", layerCtx);
   const viewSummary = summarizeLayerKeyTrigger("VIEW", layerCtx);
   const menuSummary = summarizeLayerKeyTrigger("MENU", layerCtx);
+
+  const ltInfo = formatCleanSummary(ltSummary);
+  const rtInfo = formatCleanSummary(rtSummary);
+  const lbInfo = formatCleanSummary(lbSummary);
+  const rbInfo = formatCleanSummary(rbSummary);
+  const lsInfo = formatCleanSummary(lsSummary);
+  const rsInfo = formatCleanSummary(rsSummary);
+  const viewInfo = formatCleanSummary(viewSummary);
+  const menuInfo = formatCleanSummary(menuSummary);
+
+  const isTertiaryAccent = (id: string): boolean => {
+    if (id === "P1" || id === "P2" || id === "P3" || id === "P4") return true;
+    if ((id === "LB" || id === "BACK_LB") && (lbActive || lbInfo.accentLayer)) return true;
+    if ((id === "RB" || id === "BACK_RB") && (rbActive || rbInfo.accentLayer)) return true;
+    if (id === "LS" && (lsActive || lsInfo.accentLayer)) return true;
+    if (id === "RS" && (rsActive || rsInfo.accentLayer)) return true;
+    if ((id === "LT" || id === "BACK_LT") && ltInfo.accentLayer) return true;
+    if ((id === "RT" || id === "BACK_RT") && rtInfo.accentLayer) return true;
+    if (id === "VIEW" && viewInfo.accentLayer) return true;
+    if (id === "MENU" && menuInfo.accentLayer) return true;
+    return false;
+  };
 
   const leftStickPush = summarizeStickPushRole(draft, "left", layerCtx);
   const rightStickPush = summarizeStickPushRole(draft, "right", layerCtx);
@@ -394,20 +455,21 @@ export function ControllerDiagramPanel({
     const focused = isGroupFocused(opts.anchorId);
     const activeAccent = opts.tertiary ? "var(--m3-tertiary)" : "var(--m3-primary)";
     const isRightAligned = opts.align === "right";
+    const hasCursorOverride =
+      isHoldLayerView && Boolean(layerCtx.cursorSubTriggers[opts.buttonKey]);
+    const analogVisible = opts.analogValue !== undefined && opts.analogValue > 0.01;
+    const analogPct =
+      opts.analogValue !== undefined ? Math.round(opts.analogValue * 100) : 0;
 
     return (
-      <button
-        type="button"
-        onMouseEnter={() => setHoveredKey(opts.buttonKey)}
-        onMouseLeave={() => setHoveredKey(null)}
-        onClick={() => handleEdit(opts.buttonKey)}
+      <div
         style={{
           opacity: calloutOpacity(focused),
           transform: focused
             ? `translateX(${isRightAligned ? "3px" : "-3px"})`
             : "translateX(0px)",
         }}
-        className={`group relative flex w-full cursor-pointer flex-col gap-0.5 py-1 transition-all duration-200 outline-none ${
+        className={`relative flex w-full flex-col gap-0.5 py-1 transition-all duration-200 ${
           isRightAligned ? "items-end text-right" : "items-start text-left"
         }`}
       >
@@ -418,96 +480,117 @@ export function ControllerDiagramPanel({
           }`}
         />
 
-        {/* Key title line */}
-        <div
-          className={`flex items-baseline gap-2 ${
-            isRightAligned ? "flex-row-reverse" : "flex-row"
+        <button
+          type="button"
+          onMouseEnter={() => setHoveredKey(opts.buttonKey)}
+          onMouseLeave={() => setHoveredKey(null)}
+          onClick={() => handleEdit(opts.buttonKey)}
+          className={`group flex w-full cursor-pointer flex-col gap-0.5 outline-none ${
+            isRightAligned ? "items-end text-right" : "items-start text-left"
           }`}
         >
-          <span
-            style={{
-              color: focused ? activeAccent : "var(--m3-text-subtle)",
-            }}
-            className="text-[11px] font-semibold tracking-wide transition-colors"
+          {/* Key title line */}
+          <div
+            className={`flex items-baseline gap-2 ${
+              isRightAligned ? "flex-row-reverse" : "flex-row"
+            }`}
           >
-            {opts.keyLabel}
-          </span>
-          {opts.subTag && (
             <span
               style={{
-                color: focused ? "var(--m3-tertiary)" : "var(--m3-text-subtle)",
-                opacity: focused ? 0.95 : 0.65,
+                color: focused ? activeAccent : "var(--m3-text-subtle)",
               }}
-              className="text-[10.5px] font-medium"
+              className="text-[11px] font-semibold tracking-wide transition-colors"
             >
-              {opts.subTag}
+              {opts.keyLabel}
             </span>
-          )}
-          {opts.analogValue !== undefined && opts.analogValue > 0.02 && (
-            <span
-              style={{ color: activeAccent }}
-              className="text-[10.5px] font-semibold tabular-nums"
-            >
-              {Math.round(opts.analogValue * 100)}%
-            </span>
-          )}
-        </div>
-
-        {/* Primary Action — bold, clear, zero box */}
-        <div
-          style={{
-            color: focused
-              ? "var(--m3-text)"
-              : opts.muted
-                ? "var(--m3-text-subtle)"
-                : "var(--m3-text)",
-          }}
-          className={`max-w-full truncate text-[13.5px] leading-snug transition-colors ${
-            opts.muted ? "font-medium opacity-75" : "font-bold"
-          }`}
-          title={opts.primaryText}
-        >
-          {opts.primaryText}
-        </div>
-
-        {/* Optional concise secondary detail */}
-        {opts.secondaryText && (
-          <div
-            style={{ color: "var(--m3-text-muted)" }}
-            className="max-w-full truncate text-[11.5px] leading-snug opacity-85"
-            title={opts.secondaryText}
-          >
-            {opts.secondaryText}
+            {opts.subTag && (
+              <span
+                style={{
+                  color: focused ? "var(--m3-tertiary)" : "var(--m3-text-subtle)",
+                  opacity: focused ? 0.95 : 0.65,
+                }}
+                className="text-[10.5px] font-medium"
+              >
+                {opts.subTag}
+              </span>
+            )}
+            {opts.analogValue !== undefined && opts.analogValue > 0.02 && (
+              <span
+                style={{ color: activeAccent }}
+                className="text-[10.5px] font-semibold tabular-nums"
+              >
+                {analogPct}%
+              </span>
+            )}
           </div>
-        )}
 
-        {/* Whisper-thin analog trigger line ONLY when pulled */}
-        {opts.analogValue !== undefined && opts.analogValue > 0.01 && (
+          {/* Primary Action — bold, clear, zero box */}
           <div
-            style={{ backgroundColor: "var(--m3-track)" }}
-            className="mt-1 h-[2px] w-24 overflow-hidden rounded-full"
+            style={{
+              color: focused
+                ? "var(--m3-text)"
+                : opts.muted
+                  ? "var(--m3-text-subtle)"
+                  : "var(--m3-text)",
+            }}
+            className={`max-w-full truncate text-[13.5px] leading-snug transition-colors ${
+              opts.muted ? "font-medium opacity-75" : "font-bold"
+            }`}
+            title={opts.primaryText}
           >
+            {opts.primaryText}
+          </div>
+
+          {/* Optional concise secondary detail */}
+          {opts.secondaryText && (
+            <div
+              style={{ color: "var(--m3-text-muted)" }}
+              className="max-w-full truncate text-[11.5px] leading-snug opacity-85"
+              title={opts.secondaryText}
+            >
+              {opts.secondaryText}
+            </div>
+          )}
+
+          {/* Fixed-height analog trigger track (opacity toggle prevents layout shift) */}
+          {opts.analogValue !== undefined && (
             <div
               style={{
-                width: `${Math.round(opts.analogValue * 100)}%`,
-                backgroundColor: activeAccent,
+                backgroundColor: "var(--m3-track)",
+                opacity: analogVisible ? 1 : 0,
               }}
-              className="h-full rounded-full"
-            />
-          </div>
+              className="mt-1 h-[2px] w-24 overflow-hidden rounded-full transition-opacity duration-150"
+            >
+              <div
+                style={{
+                  width: `${analogPct}%`,
+                  backgroundColor: activeAccent,
+                }}
+                className="h-full rounded-full"
+              />
+            </div>
+          )}
+        </button>
+
+        {hasCursorOverride && (
+          <button
+            type="button"
+            onMouseEnter={() => setHoveredKey(opts.buttonKey)}
+            onMouseLeave={() => setHoveredKey(null)}
+            onClick={() => handleEditCursor(opts.buttonKey)}
+            style={{
+              backgroundColor: "var(--m3-cyan-bg)",
+              color: "var(--m3-cyan-text)",
+            }}
+            className="mt-0.5 cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-semibold transition-opacity hover:opacity-85"
+            title={`编辑 ${opts.buttonKey} 在当前修饰层下的光标模式覆写`}
+          >
+            编辑光标覆写
+          </button>
         )}
-      </button>
+      </div>
     );
   };
-
-  const ltInfo = formatCleanSummary(ltSummary);
-  const rtInfo = formatCleanSummary(rtSummary);
-  const lbInfo = formatCleanSummary(lbSummary);
-  const rbInfo = formatCleanSummary(rbSummary);
-  const lsInfo = formatCleanSummary(lsSummary);
-  const rsInfo = formatCleanSummary(rsSummary);
-  const viewInfo = formatCleanSummary(viewSummary);
-  const menuInfo = formatCleanSummary(menuSummary);
 
   return (
     <section className="relative flex min-h-[540px] flex-col justify-between py-2">
@@ -523,7 +606,7 @@ export function ControllerDiagramPanel({
         {/* Whisper-thin Hairline Leaders (desktop wide canvas only) */}
         {stageWide && leaders.length > 0 && (
           <svg
-            className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible"
+            className="pointer-events-none absolute inset-0 z-30 h-full w-full overflow-visible"
             aria-hidden="true"
           >
             {leaders.map((seg) => {
@@ -572,41 +655,76 @@ export function ControllerDiagramPanel({
               ] as const
             ).map(({ id, label, info }) => {
               const focused = isGroupFocused(id);
+              const accent = info.accentLayer ? "var(--m3-tertiary)" : "var(--m3-primary)";
+              const hasCursorOverride =
+                isHoldLayerView && Boolean(layerCtx.cursorSubTriggers[id]);
+              const titleText = info.secondary
+                ? `${info.primary} · ${info.secondary}`
+                : info.primary;
               return (
-                <button
+                <div
                   key={id}
-                  type="button"
-                  onMouseEnter={() => setHoveredKey(id)}
-                  onMouseLeave={() => setHoveredKey(null)}
-                  onClick={() => handleEdit(id)}
                   style={{ opacity: calloutOpacity(focused) }}
-                  className="relative flex cursor-pointer flex-col items-center gap-0.5 py-1 transition-all duration-200 outline-none"
+                  className="relative flex max-w-[180px] flex-col items-center gap-0.5 py-1 transition-all duration-200"
                 >
-                  <span
-                    style={{
-                      color: focused ? "var(--m3-primary)" : "var(--m3-text-subtle)",
-                    }}
-                    className="font-mono text-[10.5px] font-bold tracking-wider uppercase"
+                  <button
+                    type="button"
+                    onMouseEnter={() => setHoveredKey(id)}
+                    onMouseLeave={() => setHoveredKey(null)}
+                    onClick={() => handleEdit(id)}
+                    title={titleText}
+                    className="flex max-w-full cursor-pointer flex-col items-center gap-0.5 outline-none"
                   >
-                    {label}
-                  </span>
-                  <span
-                    style={{
-                      color: info.muted
-                        ? "var(--m3-text-subtle)"
-                        : "var(--m3-text)",
-                    }}
-                    className={`text-[13px] ${
-                      info.muted ? "font-medium opacity-75" : "font-bold"
-                    }`}
-                  >
-                    {info.primary}
-                  </span>
+                    <span
+                      style={{
+                        color: focused ? accent : "var(--m3-text-subtle)",
+                      }}
+                      className="font-mono text-[10.5px] font-bold tracking-wider uppercase"
+                    >
+                      {label}
+                    </span>
+                    <span
+                      style={{
+                        color: info.muted
+                          ? "var(--m3-text-subtle)"
+                          : "var(--m3-text)",
+                      }}
+                      className={`max-w-full truncate text-[13px] ${
+                        info.muted ? "font-medium opacity-75" : "font-bold"
+                      }`}
+                    >
+                      {info.primary}
+                    </span>
+                    {info.secondary && (
+                      <span
+                        style={{ color: "var(--m3-text-muted)" }}
+                        className="max-w-full truncate text-[11px] leading-snug opacity-85"
+                      >
+                        {info.secondary}
+                      </span>
+                    )}
+                  </button>
+                  {hasCursorOverride && (
+                    <button
+                      type="button"
+                      onMouseEnter={() => setHoveredKey(id)}
+                      onMouseLeave={() => setHoveredKey(null)}
+                      onClick={() => handleEditCursor(id)}
+                      style={{
+                        backgroundColor: "var(--m3-cyan-bg)",
+                        color: "var(--m3-cyan-text)",
+                      }}
+                      className="mt-0.5 cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-semibold hover:opacity-85"
+                      title={`编辑 ${id} 在当前修饰层下的光标模式覆写`}
+                    >
+                      光标覆写
+                    </button>
+                  )}
                   <span
                     data-callout-anchor={id}
                     className="pointer-events-none absolute -bottom-2 left-1/2 h-1.5 w-1.5 -translate-x-1/2"
                   />
-                </button>
+                </div>
               );
             })}
           </div>
@@ -616,7 +734,7 @@ export function ControllerDiagramPanel({
         <div
           className={
             stageWide
-              ? "relative z-20 grid grid-cols-[minmax(185px,235px)_minmax(340px,1fr)_minmax(185px,235px)] items-center gap-6 px-2"
+              ? "relative z-20 grid grid-cols-[minmax(160px,225px)_minmax(310px,1fr)_minmax(160px,225px)] items-center gap-4 px-2"
               : "relative z-20 flex flex-col gap-6"
           }
         >
@@ -640,8 +758,13 @@ export function ControllerDiagramPanel({
                       ? ltInfo.primary
                       : triggerAnalogRole,
                   secondaryText:
-                    ltSummary.state !== "unbound" ? triggerAnalogRole : undefined,
-                  muted: false,
+                    ltSummary.state !== "unbound"
+                      ? [ltInfo.secondary, triggerAnalogRole]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : undefined,
+                  muted: ltSummary.state !== "unbound" ? ltInfo.muted : false,
+                  tertiary: ltInfo.accentLayer,
                   analogValue: rawLt,
                 })}
 
@@ -654,7 +777,7 @@ export function ControllerDiagramPanel({
                   primaryText: lbInfo.primary,
                   secondaryText: lbInfo.secondary,
                   muted: lbInfo.muted,
-                  tertiary: lbActive,
+                  tertiary: lbActive || lbInfo.accentLayer,
                 })}
 
                 {renderSingleCallout({
@@ -664,8 +787,10 @@ export function ControllerDiagramPanel({
                   keyLabel: "LS",
                   subTag: PADDLE_META.LS.paddleCode,
                   primaryText: leftStickPush,
-                  secondaryText: `下压 · ${lsInfo.primary}`,
-                  muted: false,
+                  secondaryText: lsInfo.secondary
+                    ? `下压 · ${lsInfo.primary} · ${lsInfo.secondary}`
+                    : `下压 · ${lsInfo.primary}`,
+                  muted: lsInfo.muted && !leftStickPush,
                   tertiary: lsActive || lsInfo.accentLayer,
                 })}
 
@@ -697,52 +822,94 @@ export function ControllerDiagramPanel({
                       summarizeLayerKeyTrigger(key, layerCtx)
                     );
                     const rowActive = pressed.has(key) || hoveredKey === key;
+                    const text = info.secondary
+                      ? `${info.primary} · ${info.secondary}`
+                      : info.primary;
+                    const hasCursorOverride =
+                      isHoldLayerView && Boolean(layerCtx.cursorSubTriggers[key]);
                     return (
-                      <button
+                      <div
                         key={key}
-                        type="button"
-                        onMouseEnter={() => setHoveredKey(key)}
-                        onMouseLeave={() => setHoveredKey(null)}
-                        onClick={() => handleEdit(key)}
-                        className={`flex max-w-full cursor-pointer items-center gap-2 py-0.5 transition-all duration-150 outline-none ${
+                        className={`flex max-w-full items-center gap-1.5 ${
                           stageWide ? "flex-row-reverse" : "flex-row"
                         }`}
                       >
-                        <span
-                          style={{
-                            color: rowActive
-                              ? "var(--m3-primary)"
-                              : "var(--m3-text-subtle)",
-                          }}
-                          className="w-3.5 text-center font-mono text-[12px] font-bold"
-                        >
-                          {symbol}
-                        </span>
-                        <span
-                          style={{
-                            color: rowActive
-                              ? "var(--m3-primary)"
-                              : info.muted
-                                ? "var(--m3-text-subtle)"
-                                : "var(--m3-text)",
-                          }}
-                          className={`truncate text-[12.5px] ${
-                            rowActive || !info.muted
-                              ? "font-semibold"
-                              : "font-medium opacity-70"
+                        <button
+                          type="button"
+                          onMouseEnter={() => setHoveredKey(key)}
+                          onMouseLeave={() => setHoveredKey(null)}
+                          onClick={() => handleEdit(key)}
+                          className={`flex min-w-0 cursor-pointer items-center gap-2 py-0.5 transition-all duration-150 outline-none ${
+                            stageWide ? "flex-row-reverse" : "flex-row"
                           }`}
-                          title={info.primary}
                         >
-                          {info.primary}
-                        </span>
-                      </button>
+                          <span
+                            style={{
+                              color: rowActive
+                                ? info.accentLayer
+                                  ? "var(--m3-tertiary)"
+                                  : "var(--m3-primary)"
+                                : "var(--m3-text-subtle)",
+                            }}
+                            className="w-3.5 shrink-0 text-center font-mono text-[12px] font-bold"
+                          >
+                            {symbol}
+                          </span>
+                          <span
+                            style={{
+                              color: rowActive
+                                ? info.accentLayer
+                                  ? "var(--m3-tertiary)"
+                                  : "var(--m3-primary)"
+                                : info.muted
+                                  ? "var(--m3-text-subtle)"
+                                  : "var(--m3-text)",
+                            }}
+                            className={`truncate text-[12.5px] ${
+                              rowActive || !info.muted
+                                ? "font-semibold"
+                                : "font-medium opacity-70"
+                            }`}
+                            title={text}
+                          >
+                            {text}
+                          </span>
+                        </button>
+                        {hasCursorOverride && (
+                          <button
+                            type="button"
+                            onMouseEnter={() => setHoveredKey(key)}
+                            onMouseLeave={() => setHoveredKey(null)}
+                            onClick={() => handleEditCursor(key)}
+                            style={{
+                              backgroundColor: "var(--m3-cyan-bg)",
+                              color: "var(--m3-cyan-text)",
+                            }}
+                            className="shrink-0 cursor-pointer rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold hover:opacity-85"
+                            title={`编辑 ${key} 在当前修饰层下的光标模式覆写`}
+                          >
+                            光标
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
               </>
             ) : (
-              /* BACK VIEW LEFT COLUMN: RT / RB / P1 (RB) / P2 (RS) */
+              /* BACK VIEW LEFT COLUMN: RB / RT / P1 (RB) / P2 (RS) */
               <>
+                {renderSingleCallout({
+                  anchorId: "BACK_RB",
+                  buttonKey: "RB",
+                  align: stageWide ? "right" : "left",
+                  keyLabel: "RB",
+                  primaryText: rbInfo.primary,
+                  secondaryText: rbInfo.secondary,
+                  muted: rbInfo.muted,
+                  tertiary: rbActive || rbInfo.accentLayer,
+                })}
+
                 {renderSingleCallout({
                   anchorId: "BACK_RT",
                   buttonKey: "RT",
@@ -752,17 +919,15 @@ export function ControllerDiagramPanel({
                     rtSummary.state !== "unbound"
                       ? rtInfo.primary
                       : triggerAnalogRole,
+                  secondaryText:
+                    rtSummary.state !== "unbound"
+                      ? [rtInfo.secondary, triggerAnalogRole]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : undefined,
+                  muted: rtSummary.state !== "unbound" ? rtInfo.muted : false,
+                  tertiary: rtInfo.accentLayer,
                   analogValue: rawRt,
-                })}
-
-                {renderSingleCallout({
-                  anchorId: "BACK_RB",
-                  buttonKey: "RB",
-                  align: stageWide ? "right" : "left",
-                  keyLabel: "RB",
-                  primaryText: rbInfo.primary,
-                  secondaryText: rbInfo.secondary,
-                  muted: rbInfo.muted,
                 })}
 
                 {renderSingleCallout({
@@ -810,7 +975,7 @@ export function ControllerDiagramPanel({
               controllerConnected={controllerConnected}
               onHoverKey={setHoveredKey}
               onSelectKey={handleEdit}
-              onFlipComplete={recomputeLeaders}
+              onFlipComplete={handleFlipComplete}
             />
           </div>
 
@@ -834,8 +999,13 @@ export function ControllerDiagramPanel({
                       ? rtInfo.primary
                       : triggerAnalogRole,
                   secondaryText:
-                    rtSummary.state !== "unbound" ? triggerAnalogRole : undefined,
-                  muted: false,
+                    rtSummary.state !== "unbound"
+                      ? [rtInfo.secondary, triggerAnalogRole]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : undefined,
+                  muted: rtSummary.state !== "unbound" ? rtInfo.muted : false,
+                  tertiary: rtInfo.accentLayer,
                   analogValue: rawRt,
                 })}
 
@@ -848,7 +1018,7 @@ export function ControllerDiagramPanel({
                   primaryText: rbInfo.primary,
                   secondaryText: rbInfo.secondary,
                   muted: rbInfo.muted,
-                  tertiary: rbActive,
+                  tertiary: rbActive || rbInfo.accentLayer,
                 })}
 
                 {/* ABXY 4 clean borderless lines */}
@@ -878,43 +1048,69 @@ export function ControllerDiagramPanel({
                     const text = info.secondary
                       ? `${info.primary} · ${info.secondary}`
                       : info.primary;
+                    const hasCursorOverride =
+                      isHoldLayerView && Boolean(layerCtx.cursorSubTriggers[key]);
                     return (
-                      <button
+                      <div
                         key={key}
-                        type="button"
-                        onMouseEnter={() => setHoveredKey(key)}
-                        onMouseLeave={() => setHoveredKey(null)}
-                        onClick={() => handleEdit(key)}
-                        className="flex max-w-full cursor-pointer items-center gap-2 py-0.5 transition-all duration-150 outline-none"
+                        className="flex max-w-full items-center gap-1.5"
                       >
-                        <span
-                          style={{
-                            color: rowActive
-                              ? "var(--m3-primary)"
-                              : "var(--m3-text-subtle)",
-                          }}
-                          className="w-3.5 text-center font-mono text-[11.5px] font-bold"
+                        <button
+                          type="button"
+                          onMouseEnter={() => setHoveredKey(key)}
+                          onMouseLeave={() => setHoveredKey(null)}
+                          onClick={() => handleEdit(key)}
+                          className="flex min-w-0 cursor-pointer items-center gap-2 py-0.5 transition-all duration-150 outline-none"
                         >
-                          {key}
-                        </span>
-                        <span
-                          style={{
-                            color: rowActive
-                              ? "var(--m3-primary)"
-                              : info.muted
-                                ? "var(--m3-text-subtle)"
-                                : "var(--m3-text)",
-                          }}
-                          className={`truncate text-[12.5px] ${
-                            rowActive || !info.muted
-                              ? "font-semibold"
-                              : "font-medium opacity-70"
-                          }`}
-                          title={text}
-                        >
-                          {text}
-                        </span>
-                      </button>
+                          <span
+                            style={{
+                              color: rowActive
+                                ? info.accentLayer
+                                  ? "var(--m3-tertiary)"
+                                  : "var(--m3-primary)"
+                                : "var(--m3-text-subtle)",
+                            }}
+                            className="w-3.5 shrink-0 text-center font-mono text-[11.5px] font-bold"
+                          >
+                            {key}
+                          </span>
+                          <span
+                            style={{
+                              color: rowActive
+                                ? info.accentLayer
+                                  ? "var(--m3-tertiary)"
+                                  : "var(--m3-primary)"
+                                : info.muted
+                                  ? "var(--m3-text-subtle)"
+                                  : "var(--m3-text)",
+                            }}
+                            className={`truncate text-[12.5px] ${
+                              rowActive || !info.muted
+                                ? "font-semibold"
+                                : "font-medium opacity-70"
+                            }`}
+                            title={text}
+                          >
+                            {text}
+                          </span>
+                        </button>
+                        {hasCursorOverride && (
+                          <button
+                            type="button"
+                            onMouseEnter={() => setHoveredKey(key)}
+                            onMouseLeave={() => setHoveredKey(null)}
+                            onClick={() => handleEditCursor(key)}
+                            style={{
+                              backgroundColor: "var(--m3-cyan-bg)",
+                              color: "var(--m3-cyan-text)",
+                            }}
+                            className="shrink-0 cursor-pointer rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold hover:opacity-85"
+                            title={`编辑 ${key} 在当前修饰层下的光标模式覆写`}
+                          >
+                            光标
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -927,15 +1123,26 @@ export function ControllerDiagramPanel({
                   subTag: PADDLE_META.RS.paddleCode,
                   primaryText: rightStickPush,
                   secondaryText: rsInfo.secondary
-                    ? `${rsInfo.primary} · ${rsInfo.secondary}`
+                    ? `下压 · ${rsInfo.primary} · ${rsInfo.secondary}`
                     : `下压 · ${rsInfo.primary}`,
-                  muted: false,
-                  tertiary: rsActive,
+                  muted: rsInfo.muted && !rightStickPush,
+                  tertiary: rsActive || rsInfo.accentLayer,
                 })}
               </>
             ) : (
-              /* BACK VIEW RIGHT COLUMN: LT / LB / P3 (LB) / P4 (LS) */
+              /* BACK VIEW RIGHT COLUMN: LB / LT / P3 (LB) / P4 (LS) */
               <>
+                {renderSingleCallout({
+                  anchorId: "BACK_LB",
+                  buttonKey: "LB",
+                  align: "left",
+                  keyLabel: "LB",
+                  primaryText: lbInfo.primary,
+                  secondaryText: lbInfo.secondary,
+                  muted: lbInfo.muted,
+                  tertiary: lbActive || lbInfo.accentLayer,
+                })}
+
                 {renderSingleCallout({
                   anchorId: "BACK_LT",
                   buttonKey: "LT",
@@ -945,17 +1152,15 @@ export function ControllerDiagramPanel({
                     ltSummary.state !== "unbound"
                       ? ltInfo.primary
                       : triggerAnalogRole,
+                  secondaryText:
+                    ltSummary.state !== "unbound"
+                      ? [ltInfo.secondary, triggerAnalogRole]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : undefined,
+                  muted: ltSummary.state !== "unbound" ? ltInfo.muted : false,
+                  tertiary: ltInfo.accentLayer,
                   analogValue: rawLt,
-                })}
-
-                {renderSingleCallout({
-                  anchorId: "BACK_LB",
-                  buttonKey: "LB",
-                  align: "left",
-                  keyLabel: "LB",
-                  primaryText: lbInfo.primary,
-                  secondaryText: lbInfo.secondary,
-                  muted: lbInfo.muted,
                 })}
 
                 {renderSingleCallout({
@@ -988,7 +1193,7 @@ export function ControllerDiagramPanel({
       </div>
 
       {/* ==================== MINIMAL FLOATING BOTTOM DOCK ==================== */}
-      <div className="relative z-30 mt-4 flex flex-wrap items-center justify-center gap-4 text-[11.5px]">
+      <div className="relative z-40 mt-4 flex flex-wrap items-center justify-center gap-4 text-[11.5px]">
         {/* Front / Back Camera Switch */}
         <div className="flex items-center gap-0.5">
           {(
@@ -1003,7 +1208,7 @@ export function ControllerDiagramPanel({
                 key={tab.id}
                 type="button"
                 data-active={active ? "true" : "false"}
-                onClick={() => setSide(tab.id)}
+                onClick={() => handleSwitchSide(tab.id)}
                 style={{
                   backgroundColor: active
                     ? "var(--m3-primary)"
