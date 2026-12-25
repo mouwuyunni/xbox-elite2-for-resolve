@@ -6,7 +6,7 @@ import {
 
 export type { UpdateCheckResult, UpdateProgressEvent };
 
-export const APP_VERSION = "0.2.5";
+export const APP_VERSION = "0.2.6";
 export const GITHUB_REPO = "mouwuyunni/xbox-elite2-for-resolve";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -24,6 +24,18 @@ export interface ChangelogRelease {
  * 简短面向用户的功能更新日志（只记录功能添加与修改）
  */
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "v0.2.6",
+    date: "2026-12-25",
+    items: [
+      { kind: "修复", text: "修复键位映射与手感调校切页触发的无限重渲染报错，并修复曲线自定义控制点拖拽与双击加点的坐标偏移问题" },
+      { kind: "修复", text: "修复精英二代正面 LT/RT 热区被 LB/RB 遮挡、正背面引导线与端点圆点被手柄图裁切、背面顶部引线交叉及摇杆误点亮 P2/P4 的问题，默认 1080×720 展开侧栏即可完整展示三栏引导线" },
+      { kind: "修复", text: "重构键盘快捷键单实例录制并支持按物理键码识别 Shift+数字/符号与中文输入法按键，修复连续标定暂停丢点、快速切换拾取竞态、灵敏度滑块回弹闪烁及关闭修饰层时拾取复活" },
+      { kind: "优化", text: "优化深色模式挂起态花瓣按钮与危险确认按钮的高对比度及防折行排版，改进 HUD 360px 精调层提示防裁切、波浪进度条正圆动态缩放与手感页底部悬浮保存条" },
+      { kind: "优化", text: "后端 30Hz 遥测定向推送至主窗口并在隐藏/最小化到托盘时自动休眠，修复切页图标采样残留覆盖与中断无提示、提权重启不静默缩盘、更新下载进度 60ms 节流与主窗最小 880×620 约束" },
+      { kind: "新增", text: "新增面向新用户的完整图文保姆级使用指南（docs/USER_GUIDE.md），附带 12 张全局与局部界面高清图解" },
+    ],
+  },
   {
     version: "v0.2.5",
     date: "2026-12-20",
